@@ -655,6 +655,8 @@ let package = Package(
                 "ViewModelTests/ViewerFindEnginesTests.swift",
                 "ViewModelTests/ViewerFindWiringTests.swift",
                 "ViewModelTests/SpreadsheetPreviewTests.swift",
+                "ViewModelTests/VideoClickToPauseTests.swift",
+                "ViewModelTests/SingleStreamArchiveTests.swift",
                 "ViewModelTests/BackspaceGraceTests.swift",
                 "ViewModelTests/SelectionMaskTests.swift",
                 "ViewModelTests/UndoTests.swift",

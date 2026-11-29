@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "fcxl/archive/archive_ops.h"
 #include "fcxl/archive/archive_reader.h"
 #include "fcxl/archive/archive_writer.h"
 
@@ -913,4 +914,136 @@ TEST_F(ArchiveReaderTest, should_plan_bytes_per_entry) {
     const auto planned = reader.planned_bytes({"docs", "docs/", "./docs.txt", "missing"});
     ASSERT_TRUE(planned.has_value());
     EXPECT_EQ(planned.value(), (std::vector<uint64_t>{15, 15, 7, 0}));
+}
+
+// ── Одиночный сжатый файл: .gz / .bz2 без tar внутри ─────────────────────────────────────
+// Текст внутри (таблица CSV) libarchive принимал за опись mtree: записей ноль, ошибки нет —
+// распаковка давала пустую папку. Внутри такого файла ровно один файл — он сам, без расширения
+// сжатия.
+
+namespace {
+
+auto csv_rows() -> std::string {
+    std::string text;
+    for (int i = 0; i < 400; ++i) {
+        text += "NET,7,2," + std::to_string(1000 + i) + ",500,0,10.1234,20.5678,250,12,1,"
+              + std::to_string(1700000000 + i) + ",1700000500,0\n";
+    }
+    return text;
+}
+
+} // namespace
+
+class SingleStreamTest : public ArchiveReaderTest {
+protected:
+    // Сжимает текст системной программой (gzip, bzip2) — так, как файл приходит со стороны.
+    auto compress(std::string_view tool_and_flags, std::string_view name,
+                  const std::string& content) -> stdfs::path {
+        const auto source = test_dir_ / "plain" / "cells.csv";
+        write_file(source, content);
+        const auto archive_path = test_dir_ / name;
+        const std::string command = std::string(tool_and_flags) + " -c " + shell_quote(source.string())
+            + " > " + shell_quote(archive_path.string());
+        EXPECT_EQ(std::system(command.c_str()), 0) << command;
+        return archive_path;
+    }
+};
+
+TEST_F(SingleStreamTest, should_list_plain_gzip_as_the_one_file_inside) {
+    const auto content = csv_rows();
+    const auto archive_path = compress("/usr/bin/gzip", "cells.csv.gz", content);
+
+    archive::ArchiveReader reader;
+    ASSERT_TRUE(reader.open(archive_path.string()).has_value());
+    const auto entries = reader.list_entries();
+    ASSERT_TRUE(entries.has_value()) << entries.error().message;
+    ASSERT_EQ(entries.value().size(), 1u);
+    EXPECT_EQ(entries.value()[0].path, "cells.csv");
+    EXPECT_FALSE(entries.value()[0].is_directory);
+    EXPECT_EQ(entries.value()[0].uncompressed_size, content.size());
+}
+
+TEST_F(SingleStreamTest, should_extract_plain_gzip_to_one_file) {
+    const auto content = csv_rows();
+    const auto archive_path = compress("/usr/bin/gzip", "cells.csv.gz", content);
+    const auto out = test_dir_ / "out";
+    stdfs::create_directories(out);
+
+    archive::ArchiveReader reader;
+    ASSERT_TRUE(reader.open(archive_path.string()).has_value());
+    const auto result = reader.extract_all(out.string());
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(read_file(out / "cells.csv"), content);
+}
+
+TEST_F(SingleStreamTest, should_name_file_after_archive_not_after_gzip_header) {
+    // Переименованный файл: в заголовке gzip осталось старое имя, человек видит новое.
+    const auto content = csv_rows();
+    const auto first = compress("/usr/bin/gzip", "cells.csv.gz", content);
+    const auto renamed = test_dir_ / "report.csv.gz";
+    stdfs::rename(first, renamed);
+
+    archive::ArchiveReader reader;
+    ASSERT_TRUE(reader.open(renamed.string()).has_value());
+    EXPECT_EQ(list_paths(&reader), std::vector<std::string>{"report.csv"});
+}
+
+TEST_F(SingleStreamTest, should_name_bzip2_content_after_archive) {
+    // В bzip2 имени нет вовсе — libarchive назвал бы файл «data».
+    const auto content = csv_rows();
+    const auto archive_path = compress("/usr/bin/bzip2", "cells.csv.bz2", content);
+    const auto out = test_dir_ / "out";
+    stdfs::create_directories(out);
+
+    archive::ArchiveReader reader;
+    ASSERT_TRUE(reader.open(archive_path.string()).has_value());
+    EXPECT_EQ(list_paths(&reader), std::vector<std::string>{"cells.csv"});
+    const auto result = reader.extract_all(out.string());
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(read_file(out / "cells.csv"), content);
+}
+
+TEST_F(SingleStreamTest, should_extract_single_entry_of_plain_gzip) {
+    const auto content = csv_rows();
+    const auto archive_path = compress("/usr/bin/gzip", "cells.csv.gz", content);
+    const auto out = test_dir_ / "out";
+    stdfs::create_directories(out);
+
+    archive::ArchiveReader reader;
+    ASSERT_TRUE(reader.open(archive_path.string()).has_value());
+    const auto result = reader.extract_entry("cells.csv", out.string());
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(read_file(out / "cells.csv"), content);
+}
+
+TEST_F(SingleStreamTest, should_still_read_tarball_named_plain_gz) {
+    // Tar, сжатый в файл с именем «.gz», остаётся архивом со своими файлами.
+    const auto source = test_dir_ / "tree";
+    write_file(source / "a.txt", "A");
+    write_file(source / "b.txt", "B");
+    const auto archive_path = test_dir_ / "bundle.gz";
+    const std::string command = "/usr/bin/tar -czf " + shell_quote(archive_path.string())
+        + " -C " + shell_quote(source.string()) + " a.txt b.txt";
+    ASSERT_EQ(std::system(command.c_str()), 0);
+
+    archive::ArchiveReader reader;
+    ASSERT_TRUE(reader.open(archive_path.string()).has_value());
+    auto paths = list_paths(&reader);
+    std::sort(paths.begin(), paths.end());
+    EXPECT_EQ(paths, (std::vector<std::string>{"a.txt", "b.txt"}));
+}
+
+TEST_F(SingleStreamTest, should_tell_whole_plain_gzip_from_cut_one) {
+    // «Проверить архив»: целый одиночный .gz — цел, обрезанный — повреждён.
+    const auto archive_path = compress("/usr/bin/gzip", "cells.csv.gz", csv_rows());
+    archive::ArchiveOps ops;
+    const auto whole = ops.test_integrity(archive_path.string());
+    ASSERT_TRUE(whole.has_value());
+    EXPECT_TRUE(whole.value());
+
+    const auto bytes = read_file(archive_path);
+    const auto cut = test_dir_ / "cut.csv.gz";
+    write_file(cut, bytes.substr(0, bytes.size() / 2));
+    const auto damaged = ops.test_integrity(cut.string());
+    EXPECT_TRUE(!damaged.has_value() || !damaged.value()) << "обрезанный .gz не может быть целым";
 }

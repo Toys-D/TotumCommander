@@ -231,7 +231,7 @@ macOS does not write to NTFS; the program can: on the first write it asks for th
 
 An archive opens with ↩ like an ordinary folder; inside you can browse, view and edit files (edits are offered to be written back), and copy out. A nested archive inside an archive is read-only.
 
-**Formats**: ZIP, TAR, TAR.GZ, 7Z, TAR.BZ2, TAR.XZ, TAR.ZST, TAR.LZ, TAR.LZ4, ISO, DMG; read-only — RAR and PKG installer packages.
+**Formats**: ZIP, TAR, TAR.GZ, 7Z, TAR.BZ2, TAR.XZ, TAR.ZST, TAR.LZ, TAR.LZ4, ISO, DMG; read-only — RAR and PKG installer packages. A single compressed file (say, "table.csv.gz", or .bz2, .xz, .zst, .lz, .lz4) opens and unpacks as one file, named without the compression extension.
 
 **Pack** (⌘F5, context menu): name and destination folder, archiver, compression level, preserve paths, include subfolders, delete source files after packing, separate archives for every file, **password (AES-256)** — for ZIP the contents are encrypted and the names stay visible; for DMG everything is encrypted. The progress shows the compression ratio and the estimated result.
 
@@ -266,7 +266,7 @@ The pack and unpack dialogs can be turned off in the "Confirmation dialogs" sett
 | Documents | Word and Excel spreadsheets (XLS, XLSX) — as a page of our own: the text can be selected and searched; a workbook shows all its sheets one under another, with a strip of their names on top (a click jumps to the sheet). Pages, Numbers, presentations and the rest — through the system engine. |
 | Text | Encoding choice, a big file is shown a million characters at a time — the **Show more** link at the bottom adds the next portion, binaries suggest HEX. **Text theme** on the viewer bar: "System" (follows the app's theme and repaints at once), "Light", "Dark", "High contrast"; the choice is remembered. Markdown is shown formatted: headings, lists, quotes, code blocks. |
 | HTML | Shown as a page, as in a browser: styles, pictures and scripts from the same folder work, and the page never goes online — it loads nothing and sends nothing. The **HTML code** button next to the modes shows the markup and back. Links open in the browser on a click, ⌘+ / ⌘− / ⌘0 zoom. |
-| Video and audio | Built-in player. |
+| Video and audio | Built-in player. Click the picture to pause, click again to resume; a finished clip starts over. |
 | Fonts | TTF, OTF, TTC — a glyph table. |
 | Drawings | DXF (text variant). |
 | 3D models | OBJ, STL, PLY, USD/USDZ, DAE, SCN are read by macOS itself; glTF/GLB, FBX, 3DS, Blender, 3MF, STEP and dozens more — by the built-in library. Rotate and zoom with the mouse, "Show the wireframe", "Put the camera back", the number of meshes, vertices and faces. At the side (the panel button) — **size** in the model's own units (extent, surface area, volume), **nodes** with an eye to show or hide them, and **materials**. The light bulb — **light** (standard, studio, flat) and **background** (window colour, dark, light, studio gradient), remembered. An animated model gets a **playback bar** with pause. **Save as** — a copy beside it in USDZ, OBJ, STL or PLY. In the "Thumbnails" view a model shows a picture of itself. |

@@ -6,6 +6,7 @@
 
 #include "fcxl/archive/archive_reader.h"
 #include "fcxl/archive/archive_writer.h"
+#include "single_stream.h"
 
 #include "mz.h"
 #include "mz_strm.h"
@@ -156,7 +157,7 @@ auto configure_reader(struct archive* reader, const std::string& path) -> common
     if (archive_read_support_filter_all(reader) < ARCHIVE_OK) {
         return to_archive_error("Failed to enable archive filters", path, reader);
     }
-    if (archive_read_support_format_all(reader) < ARCHIVE_OK) {
+    if (detail::enable_read_formats(reader, path) < ARCHIVE_OK) {
         return to_archive_error("Failed to enable archive formats", path, reader);
     }
     return {};

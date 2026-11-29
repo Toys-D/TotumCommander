@@ -1,4 +1,5 @@
 #include "fcxl/archive/archive_reader.h"
+#include "single_stream.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -351,7 +352,7 @@ auto configure_reader(struct archive* reader, const std::string& password, const
     if (archive_read_support_filter_all(reader) < ARCHIVE_OK) {
         return to_result_error("Failed to enable archive filters", path, reader);
     }
-    if (archive_read_support_format_all(reader) < ARCHIVE_OK) {
+    if (detail::enable_read_formats(reader, path) < ARCHIVE_OK) {
         return to_result_error("Failed to enable archive formats", path, reader);
     }
     if (!password.empty() && archive_read_add_passphrase(reader, password.c_str()) < ARCHIVE_OK) {
@@ -1425,6 +1426,32 @@ auto is_warning_status(int status) -> bool {
     return status == ARCHIVE_WARN;
 }
 
+/// Сколько байт в сыром потоке (одиночный .gz, .bz2): заголовка с размером у него нет, узнать
+/// можно, только прочитав его. Читает, если сжатый файл не больше 64 МБ — это доли секунды;
+/// больше — размер остаётся неизвестным (0), как и раньше. Читатель стоит в конце записи.
+auto count_raw_stream_bytes(struct archive* reader,
+                            const std::string& archive_path,
+                            std::atomic<bool>* cancelled) -> uint64_t {
+    constexpr uintmax_t kMaxCompressedBytes = 64ull * 1024 * 1024;
+    std::error_code ec;
+    const auto compressed = stdfs::file_size(stdfs::path(archive_path), ec);
+    if (ec || compressed > kMaxCompressedBytes) {
+        return 0;
+    }
+    uint64_t total = 0;
+    std::array<char, 64 * 1024> buffer{};
+    for (;;) {
+        if (should_cancel(cancelled)) {
+            return 0;
+        }
+        const la_ssize_t got = archive_read_data(reader, buffer.data(), buffer.size());
+        if (got <= 0) {
+            return got == 0 ? total : 0;
+        }
+        total += static_cast<uint64_t>(got);
+    }
+}
+
 auto extract_entries(const ReaderSession& session,
                      std::string_view destination,
                      const std::optional<std::string>& target_entry,
@@ -1559,8 +1586,8 @@ auto extract_entries(const ReaderSession& session,
             continue;
         }
 
-        const char* raw_entry_path = archive_entry_pathname(entry);
-        const std::string entry_path = normalize_entry_path(raw_entry_path == nullptr ? "" : raw_entry_path);
+        const std::string entry_path =
+            normalize_entry_path(detail::entry_pathname(reader.get(), entry, session.path));
         if (entry_path.empty()) {
             const int skip_status = skip_entry_data(reader.get());
             if (skip_status < ARCHIVE_WARN) {
@@ -1620,7 +1647,8 @@ auto extract_entries(const ReaderSession& session,
             return to_result_error("Failed to write extracted entry header", output_path_string, writer.get());
         }
 
-        if (entry_size > 0) {
+        // Размер сырого потока (одиночный .gz) заранее неизвестен — данные есть, читать их.
+        if (entry_size > 0 || archive_entry_size_is_set(entry) == 0) {
             const int copy_status = copy_data(
                 reader.get(),
                 writer.get(),
@@ -1815,8 +1843,8 @@ auto ArchiveReader::list_entries(std::atomic<bool>* cancelled) const
             continue;
         }
 
-        const char* raw_path = archive_entry_pathname(raw_entry);
-        const std::string path = normalize_entry_path(raw_path == nullptr ? "" : raw_path);
+        const std::string path =
+            normalize_entry_path(detail::entry_pathname(reader.get(), raw_entry, session->path));
         if (path.empty()) {
             const int skip_status = skip_entry_data(reader.get());
             if (skip_status < ARCHIVE_WARN) {
@@ -1838,6 +1866,11 @@ auto ArchiveReader::list_entries(std::atomic<bool>* cancelled) const
 
         const char* method = archive_format_name(reader.get());
         entry.method = method == nullptr ? "" : method;
+
+        if (detail::is_raw_stream(reader.get()) && archive_entry_size_is_set(raw_entry) == 0) {
+            entry.uncompressed_size = count_raw_stream_bytes(reader.get(), session->path, cancelled);
+            entry.compressed_size = entry.uncompressed_size;
+        }
 
         entries.push_back(std::move(entry));
 
