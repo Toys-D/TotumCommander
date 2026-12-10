@@ -92,7 +92,8 @@ enum InlineRenameLook {
 }
 
 /// Поле переименования во всех трёх видах списка: подложку и рамку рисует его ячейка.
-class InlineRenameTextField: NSTextField {
+/// Вставленное многострочное имя становится одной строкой (`OneLineTextField`).
+class InlineRenameTextField: OneLineTextField {
     override class var cellClass: AnyClass? {
         get { InlineRenameCell.self }
         set {}

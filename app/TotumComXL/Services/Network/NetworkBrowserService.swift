@@ -7,16 +7,25 @@ import os
 
 struct DiscoveredHost: Hashable {
     let name: String
-    let host: String
+    /// Адрес, на котором компьютер найден последним. Меняется — см. `move(to:)`; помнить
+    /// что-либо под ним нельзя, для этого `identity`.
+    var host: String
     let proto: String // "SMB" or "AFP"
-    let endpoint: NWEndpoint
+    var endpoint: NWEndpoint
     /// true = found by the subnet port-445 scan (Windows/NAS); false = Bonjour.
     /// Lets a Bonjour refresh avoid wiping scan-discovered hosts.
     var viaScan: Bool = false
     /// The numeric address, once known. Bonjour gives a ".local" name and the sweep gives an IP:
-    /// the SAME machine arrives twice under two different names ("MacBook Air — Ania" and
-    /// "MACBOOK-ANIA"), and only the address can tell that it is one machine.
+    /// the SAME machine arrives twice under two different names ("MacBook Air — Anna" and
+    /// "MACBOOK-ANNA") — see `NetworkHostList`.
     var resolvedIP: String?
+    /// Имя службы Bonjour — у компьютера, который объявил себя сам.
+    var bonjourName: String?
+    /// Имя .local, которое назвал Bonjour («MacBook-Anna.local.»): по нему компьютер находится
+    /// на любом адресе.
+    var localHostName: String?
+    /// Имя NetBIOS — так компьютер назвался обходу.
+    var netbiosName: String?
 
     var displayName: String { name.isEmpty ? host : name }
 
@@ -35,13 +44,16 @@ struct DiscoveredHost: Hashable {
     }
 }
 
-/// Singleton service for browsing the local network.
-/// Discovers SMB/AFP hosts via Bonjour, lists shares, mounts via NetFS.
+/// Обзор локальной сети: компьютеры, их общие папки, подключение папок.
 ///
-/// Key optimizations (based on Apple developer forums research):
-/// - NO IP resolution needed — NetFS resolves .local hostnames at kernel level
-/// - NO manual Keychain reading — macOS handles credentials via session/Keychain automatically
-/// - Share listing via smbutil; if no cached auth, triggers system auth dialog via NetFS
+/// Как устроено (как у Finder):
+/// - Компьютеры — Bonjour и обход подсети; один компьютер — одна строка (`NetworkHostList`).
+/// - Компьютер помнится по имени, не по адресу (`NetworkServerIdentity`): адрес меняется.
+/// - Папки сервера читает СИСТЕМА (NetAuth), как для Finder: пароль, сохранённый в Finder,
+///   программе не прочесть, а системе можно — `NetworkSystemSession`.
+/// - Папку подключает тоже система (NetFS) — тем же сохранённым паролем.
+/// - Вход, набранный в нашем окне, и гость — через `smbutil view`.
+/// - Своё окно входа — только когда система пароля не знает.
 @MainActor
 final class NetworkBrowserService {
     static let shared = NetworkBrowserService()
@@ -60,10 +72,17 @@ final class NetworkBrowserService {
     private(set) var discoveredHosts: [DiscoveredHost] = []
     private(set) var isScanning = false
     private var lanScanInProgress = false
-    /// Resolutions in flight, keyed by service name. NetService is retained by nobody else, and
+    /// Resolutions in flight, keyed by `serviceKey`. NetService is retained by nobody else, and
     /// an unretained one is deallocated before its delegate ever fires.
     private var resolvers: [String: NetService] = [:]
     private var resolverDelegate: BonjourResolver?
+    /// Службы, которые Bonjour объявляет сейчас, — чтобы спросить их адрес снова: после неудачи
+    /// и при каждом заходе в «Сеть» (компьютер мог сменить адрес).
+    private var advertised: [String: (name: String, type: String, domain: String, proto: String)] = [:]
+    /// Сколько раз подряд адрес службы не узнали.
+    private var resolveFailures: [String: Int] = [:]
+
+    private static func serviceKey(name: String, proto: String) -> String { "\(proto)|\(name)" }
 
     /// Hosts the last sweep found, kept between visits so the list is not empty for the seconds
     /// a fresh sweep takes. Same trust-then-verify shape as the folder-size cache: shown at once,
@@ -74,7 +93,7 @@ final class NetworkBrowserService {
     /// should we — it answers its own port 445 like any other host.
     private lazy var ownAddresses: Set<String> = Set(LANScanner.localAddresses())
 
-    /// This machine's own network name, e.g. "Dmitriis-MBP (2)". Bonjour advertises the Mac's
+    /// This machine's own network name, e.g. "Office-MBP (2)". Bonjour advertises the Mac's
     /// SMB service under exactly this string, so the self-check has to work on names too — the
     /// address is not known until the .local name has been resolved, which happens later.
     private lazy var ownName: String = Host.current().localizedName ?? ""
@@ -132,6 +151,7 @@ final class NetworkBrowserService {
     /// when nothing is scanning. Used to drive the per-tab spinner without blocking anything.
     func refreshAndWaitForLANScan() async {
         startScanning()   // idempotent — sets up the Bonjour browsers once
+        reresolveAdvertised()
         startLANScan()    // self-guarded — re-sweeps unless a sweep is already running
         while lanScanInProgress {
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -176,7 +196,7 @@ final class NetworkBrowserService {
                 let mounted = NetworkMountInfo.mountedHosts()
                 let suspects = self.discoveredHosts.filter {
                     $0.viaScan && !confirmed.contains($0.host)
-                        && !mounted.contains($0.host.lowercased())
+                        && mounted.isDisjoint(with: $0.identity.aliases)
                 }.map(\.host)
                 LANScanner.recheck(ips: suspects) { alive in
                     DispatchQueue.main.async {
@@ -199,122 +219,119 @@ final class NetworkBrowserService {
                                         mounted: Set<String>, aliveOnRecheck: Set<String>) -> Set<String> {
         Set(hosts.filter {
             $0.viaScan && !confirmed.contains($0.host) && !aliveOnRecheck.contains($0.host)
-                && !mounted.contains($0.host.lowercased())
+                && mounted.isDisjoint(with: $0.identity.aliases)
         }.map(\.host))
     }
 
-    /// Merge a scan-discovered SMB host into the list, deduped against the
-    /// Bonjour results (by name, case-insensitive) and against itself (by IP).
+    /// Обход нашёл компьютер: в список — одной строкой на компьютер (см. `NetworkHostList`).
     private func addScannedHost(ip: String, name: String) {
         // Never list the machine the user is sitting at — it answers its own port 445, and
         // Finder does not show it either.
         if ownAddresses.contains(ip) { return }
-        // Already shown by Bonjour under the same name? Skip (avoid duplicates
-        // of Macs/NAS that advertise AND answer the port scan).
-        if discoveredHosts.contains(where: {
-            $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
-        }) { return }
-        // Same physical host already added by a previous scan tick? Skip by IP.
-        if discoveredHosts.contains(where: { $0.host == ip }) { return }
-        // The same machine under its OTHER name: Bonjour called it "MacBook Air — Ania", the
-        // sweep calls it "MACBOOK-ANIA". Names never match; the address does. The Bonjour entry
-        // wins — its name is the human one — and simply learns the IP.
-        if let index = discoveredHosts.firstIndex(where: { $0.resolvedIP == ip }) {
-            NetworkMountInfo.record(host: ip, name: discoveredHosts[index].name)
-            return
+        let result = NetworkHostList.addingScanned(discoveredHosts, ip: ip, name: name)
+        // Адрес → имя, под которым компьютер виден в списке: подключённая папка покажет его же.
+        if let row = result.hosts.first(where: { $0.host == ip }) {
+            NetworkMountInfo.record(host: ip, name: row.name)
         }
-
-        // Remember IP → computer name so mounted shares can show the name, not the IP.
-        NetworkMountInfo.record(host: ip, name: name)
-
-        let host = DiscoveredHost(
-            name: name,
-            host: ip,            // SMB mount / smbutil use the IP directly
-            proto: "SMB",
-            endpoint: .hostPort(host: NWEndpoint.Host(ip), port: 445),
-            viaScan: true
-        )
-        discoveredHosts.append(host)
-        discoveredHosts.sort { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        guard result.changed else { return }
+        discoveredHosts = result.hosts
+        saveCache()
         NotificationCenter.default.post(name: .networkBrowserDidUpdate, object: nil)
     }
 
     private func handleResults(_ results: Set<NWBrowser.Result>, proto: String) {
         // Names currently advertised. A host is listed ONLY once its address is known — see
         // adoptResolved — so this is what may exist, not what is shown.
-        var advertised = Set<String>()
+        var names = Set<String>()
         for result in results {
             guard case .service(let name, let type, let domain, _) = result.endpoint else { continue }
             // The Mac we are sitting at advertises its own SMB service; Finder does not list it
             // and neither do we. Reaching your own files never needs the network.
             if Self.isSelf(name: name, address: nil,
                            ownName: ownName, ownAddresses: ownAddresses) { continue }
-            advertised.insert(name)
+            names.insert(name)
+            let key = Self.serviceKey(name: name, proto: proto)
+            advertised[key] = (name, type, domain, proto)
             let listed = discoveredHosts.contains { $0.name == name && $0.proto == proto && !$0.viaScan }
-            guard !listed, resolvers[name] == nil else { continue }
-            startResolving(name: name, type: type, domain: domain, proto: proto)
+            guard !listed, resolvers[key] == nil else { continue }
+            startResolving(key: key)
+        }
+        for (key, service) in advertised where service.proto == proto && !names.contains(service.name) {
+            advertised[key] = nil
+            resolveFailures[key] = nil
         }
         // A service that stopped advertising goes; one still resolving is left alone.
         let before = discoveredHosts.count
         discoveredHosts.removeAll {
-            $0.proto == proto && !$0.viaScan && !advertised.contains($0.name)
+            $0.proto == proto && !$0.viaScan && !names.contains($0.name)
         }
         if discoveredHosts.count != before {
             NotificationCenter.default.post(name: .networkBrowserDidUpdate, object: nil)
         }
     }
 
-    /// Ask mDNS for the service's REAL address.
+    /// Спросить снова адрес каждой объявленной службы — и тех, что уже в списке: компьютер мог
+    /// перейти с провода на Wi-Fi, и адрес у него другой.
+    private func reresolveAdvertised() {
+        for key in advertised.keys where resolvers[key] == nil {
+            resolveFailures[key] = nil
+            startResolving(key: key)
+        }
+    }
+
+    /// Ask mDNS for the service's REAL address and .local name.
     ///
     /// What this replaces: the hostname used to be INVENTED from the advertised label — "MacBook
-    /// Air — Ania" run through a sanitiser gave "MacBook-Air-Ania.local", while the machine
-    /// actually answers to "MacBook-Ania.local". No such host existed, so opening that row failed
-    /// with "server not found", and its address could never be learned — which is exactly why one
-    /// machine sat in the list twice, under its Bonjour name and its SMB name.
+    /// Air — Anna" run through a sanitiser gave "MacBook-Air-Anna.local", while the machine
+    /// actually answers to "MacBook-Anna.local". No such host existed, so opening that row failed
+    /// with "server not found".
     ///
     /// NetService needs a live run loop. An app has one; that is why this works here and why the
     /// same call in a blocking command-line helper returned nothing at all.
-    private func startResolving(name: String, type: String, domain: String, proto: String) {
+    private func startResolving(key: String) {
+        guard let service = advertised[key] else { return }
         if resolverDelegate == nil {
-            resolverDelegate = BonjourResolver { [weak self] serviceName, ip, serviceProto in
-                self?.adoptResolved(name: serviceName, ip: ip, proto: serviceProto)
+            resolverDelegate = BonjourResolver { [weak self] key, hostName, ip in
+                self?.adoptResolved(key: key, hostName: hostName, ip: ip)
             }
         }
-        let service = NetService(domain: domain, type: type, name: name)
-        service.delegate = resolverDelegate
-        resolverDelegate?.protocolByName[name] = proto
-        resolvers[name] = service
-        service.schedule(in: .main, forMode: .common)
-        service.resolve(withTimeout: 5)
-        Self.log.info("resolve start: \(name, privacy: .public)")
+        let resolver = NetService(domain: service.domain, type: service.type, name: service.name)
+        resolver.delegate = resolverDelegate
+        resolverDelegate?.keys[ObjectIdentifier(resolver)] = key
+        resolvers[key] = resolver
+        resolver.schedule(in: .main, forMode: .common)
+        resolver.resolve(withTimeout: 5)
+        Self.log.info("resolve start: \(service.name, privacy: .public)")
     }
 
-    /// A resolution came back. `ip` nil means it failed — the row is then NOT listed: a row that
-    /// cannot be opened is worse than no row, and the subnet sweep lists the same machine by
-    /// address anyway.
-    private func adoptResolved(name: String, ip: String?, proto: String) {
-        resolvers[name] = nil
+    /// A resolution came back. `ip` nil means it failed — the row is then NOT listed yet: a row
+    /// that cannot be opened is worse than no row. Но и не забыт: раньше одна неудача (Mac как
+    /// раз переходил на Wi-Fi) оставляла компьютер без строки до перезапуска программы — теперь
+    /// адрес спрашивается снова, через 2, 4 и 6 секунд, и при каждом заходе в «Сеть».
+    private func adoptResolved(key: String, hostName: String?, ip: String?) {
+        resolvers[key] = nil
+        guard let service = advertised[key] else { return }
         guard let ip else {
-            Self.log.error("resolve failed: \(name, privacy: .public)")
+            let failures = (resolveFailures[key] ?? 0) + 1
+            resolveFailures[key] = failures
+            Self.log.error("resolve failed (\(failures, privacy: .public)): \(service.name, privacy: .public)")
+            guard failures < 4 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2 * failures)) { [weak self] in
+                guard let self, self.advertised[key] != nil, self.resolvers[key] == nil else { return }
+                self.startResolving(key: key)
+            }
             return
         }
-        Self.log.info("resolve ok: \(name, privacy: .public) -> \(ip, privacy: .public)")
+        resolveFailures[key] = nil
+        Self.log.info("resolve ok: \(service.name, privacy: .public) -> \(ip, privacy: .public)")
         guard !ownAddresses.contains(ip) else { return }
 
-        NetworkMountInfo.record(host: ip, name: name)
-        // The ADDRESS is the host: mounting by it works (mounting the invented name did not),
-        // and it is what makes a sweep row recognisably the same machine.
-        var host = DiscoveredHost(
-            name: name,
-            host: ip,
-            proto: proto,
-            endpoint: .hostPort(host: NWEndpoint.Host(ip), port: proto == "AFP" ? 548 : 445))
-        host.resolvedIP = ip
-        guard !discoveredHosts.contains(host) else { return }
-        // The same machine found by the sweep, under its SMB name — one machine, one row.
-        discoveredHosts.removeAll { $0.viaScan && $0.host == ip }
-        discoveredHosts.append(host)
-        discoveredHosts.sort { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        NetworkMountInfo.record(host: ip, name: service.name)
+        if let hostName { NetworkMountInfo.record(host: NetworkServerIdentity.trimmedHostName(hostName), name: service.name) }
+        let result = NetworkHostList.addingResolved(discoveredHosts, bonjourName: service.name,
+                                                    proto: service.proto, hostName: hostName, ip: ip)
+        guard result.changed else { return }
+        discoveredHosts = result.hosts
         saveCache()
         NotificationCenter.default.post(name: .networkBrowserDidUpdate, object: nil)
     }
@@ -340,9 +357,9 @@ final class NetworkBrowserService {
             discoveredHosts.append(DiscoveredHost(
                 name: name, host: ip, proto: "SMB",
                 endpoint: .hostPort(host: NWEndpoint.Host(ip), port: 445),
-                viaScan: true, resolvedIP: ip))
+                viaScan: true, resolvedIP: ip, netbiosName: name == ip ? nil : name))
         }
-        discoveredHosts.sort { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        discoveredHosts = NetworkHostList.sorted(discoveredHosts)
     }
 
     func listComputers() -> [FileItem] {
@@ -375,10 +392,12 @@ final class NetworkBrowserService {
     private var connectHosts: [String: String] = [:]
 
     func connectHost(for host: DiscoveredHost) async -> String {
+        // Mac из Bonjour — по имени .local: адрес сменится (провод, Wi-Fi), имя — нет.
+        if let stable = host.stableConnectHost { return stable }
         let address = host.host
         if let known = connectHosts[address] { return known }
-        guard Self.looksLikeIPv4(address), !host.name.isEmpty, host.name != address else { return address }
-        let name = host.name
+        guard Self.looksLikeIPv4(address), let name = host.netbiosName, !name.isEmpty, name != address
+        else { return address }
         let resolved = await Task.detached(priority: .userInitiated) { Self.netBIOSAddress(of: name) }.value
         let chosen = resolved == address ? name : address
         connectHosts[address] = chosen
@@ -412,7 +431,7 @@ final class NetworkBrowserService {
         return parseNetBIOSLookup(output)
     }
 
-    /// "IP address of server_so: 192.168.0.169" → "192.168.0.169".
+    /// "IP address of server_fs: 192.168.77.169" → "192.168.77.169".
     nonisolated static func parseNetBIOSLookup(_ output: String) -> String? {
         for line in output.components(separatedBy: "\n") {
             guard let colon = line.range(of: ":", options: .backwards),
@@ -425,39 +444,103 @@ final class NetworkBrowserService {
 
     // MARK: - List Shares
 
-    /// List SMB shares on a host via `smbutil view`.
-    /// Chain: what the Keychain holds → guest → a login typed in OUR window. The system's own
-    /// "You are attempting to connect to server" sheet used to be the third step: it belongs to
-    /// another process, cannot be restyled, and after Cancel the listing ran again and put it
-    /// straight back up — a spinner and the same sheet, without end.
+    /// Папки компьютера.
+    ///
+    /// Молча, как Finder: вход, который программа уже знает (набранный за эту работу, сохранённый
+    /// ею), потом система (паролем, сохранённым в Finder), потом гость. Сервер ответил, но папок не показал — папки, которые
+    /// он показывал раньше, без окна (подключит их система тем входом, что сохранён в Finder).
+    /// Окно входа — только когда показать нечего. Всё это помнится под постоянным именем
+    /// компьютера, не под адресом (см. `NetworkServerIdentity`).
     func listShares(computerName: String) async -> SharesResult {
-        guard let host = discoveredHosts.first(where: { $0.name == computerName }) else {
+        guard let host = NetworkHostList.host(named: computerName, in: discoveredHosts) else {
             return SharesResult(shares: [], cancelled: false)
         }
-        let hostname = await connectHost(for: host)
+        let identity = host.identity
         let started = Date()
 
-        // Гостем сразу там, где входили гостем: первый запрос по связке ключей ушёл бы впустую.
-        let guestFirst = NetworkGuestMemory.isGuest(hostname)
-        var listing = await Task.detached(priority: .userInitiated) {
-            Self.runSmbutil(host: hostname, asGuest: guestFirst)
-        }.value
-        if listing.shares.isEmpty, !guestFirst {
-            listing = await Task.detached(priority: .userInitiated) {
-                Self.runSmbutil(host: hostname, asGuest: true)
-            }.value
+        // Уснувший или ушедший компьютер Bonjour ещё какое-то время показывает, а каждая попытка
+        // к нему ждёт до конца (утилита — 5 с, вход системой — 8 с, и всё это дважды: по имени и
+        // по адресу). Полторы секунды на стук в дверь общих папок — и сразу ответ.
+        guard await Self.answers(host.host) else {
+            MountTrace.log("Папки \(host.name) (\(host.host)): не отвечает", since: started)
+            return SharesResult(shares: [], cancelled: false)
         }
-        // Only a server that turned the login down is worth a login window; a server that is
-        // silent, gone or simply has no shares is not.
+
+        let guestFirst = NetworkLoginMemory.isGuest(identity)
+        let sessionLogin = guestFirst ? nil : NetworkLoginMemory.sessionLogin(identity)
+        let saved = guestFirst ? nil : await Task.detached(priority: .userInitiated) {
+            NetworkLoginMemory.savedLogin(identity, scheme: "smb")
+        }.value
+        let attempts = Self.listingAttempts(guestFirst: guestFirst, sessionLogin: sessionLogin, saved: saved)
+
+        var listing = SmbListing(shares: [], failure: nil)
+        var how = ""
+        let byName = await connectHost(for: host)
+        var hostname = byName
+        // По имени не дозвались (mDNS на Wi-Fi бывает нем) — тем же порядком по адресу.
+        for target in byName == host.host ? [byName] : [byName, host.host] {
+            if target != byName {
+                MountTrace.log("Папки \(byName): не отвечает, снова по адресу \(target)")
+            }
+            hostname = target
+            var guestAnswered = false
+            for attempt in attempts {
+                if attempt == .guest && guestAnswered { continue }
+                if attempt == .system {
+                    // Папки читает система — как для Finder: паролем из связки ключей, без окна.
+                    let server = Self.systemHost(for: host, target: target, byName: byName)
+                    guard let url = Self.serverURL(scheme: "smb", host: server) else { continue }
+                    let asked = Date()
+                    let outcome = await NetworkSystemSession.list(url: url)
+                    MountTrace.log("Система \(host.name) (\(server)): \(outcome.traceText)", since: asked)
+                    guard let step = Self.systemStep(outcome) else { continue }
+                    listing = step.listing
+                    guestAnswered = step.guestAnswered
+                    how = step.guestAnswered ? "система, гость" : attempt.traceName
+                    if Self.stopsTrying(after: listing) { break }
+                    continue
+                }
+                listing = await Task.detached(priority: .userInitiated) {
+                    Self.runSmbutil(host: target, attempt: attempt)
+                }.value
+                how = attempt.traceName
+                if case .login(let account, let password) = attempt {
+                    if !listing.shares.isEmpty {
+                        // Тем же входом подключится и папка — второй раз пароль не нужен.
+                        NetworkLoginMemory.rememberSession(identity, account: account, password: password)
+                    } else if listing.failure == .authentication,
+                              sessionLogin == NetworkSessionLogin.Login(account: account, password: password) {
+                        NetworkLoginMemory.forgetSession(identity)
+                    }
+                }
+                if Self.stopsTrying(after: listing) { break }
+            }
+            if listing.failure != .other { break }
+        }
+
+        // A login window when the server answered but showed nothing: turned the guest down, or
+        // let the guest in and showed it no folders (a Mac does exactly that). A server that is
+        // silent or gone is not worth one.
         var cancelled = false
-        if listing.shares.isEmpty, listing.failure == .authentication {
-            if guestFirst { NetworkGuestMemory.forget(hostname) }
-            let answered = await Self.listSharesWithOwnAuth(host: hostname)
-            listing.shares = answered.shares
-            cancelled = answered.cancelled
+        var fromMemory = false
+        let shareCache = NetworkShareCache()
+        if Self.asksForLogin(afterGuest: listing) {
+            if guestFirst { NetworkLoginMemory.forgetGuest(identity) }
+            if let remembered = Self.rememberedShares(after: listing, cached: shareCache.shares(for: identity)) {
+                listing.shares = remembered
+                fromMemory = true
+                how = "запомненные"
+            } else {
+                let answered = await Self.listSharesWithOwnAuth(host: hostname, identity: identity,
+                                                                displayName: host.name)
+                listing.shares = answered.shares
+                cancelled = answered.cancelled
+                how = "окно входа"
+            }
         }
         let shares = listing.shares
-        MountTrace.log("Папки \(hostname): \(shares.count)", since: started)
+        if !fromMemory { shareCache.store(shares, for: identity) }
+        MountTrace.log("Папки \(host.name) (\(hostname)): \(shares.count) (\(cancelled ? "отмена" : how))", since: started)
 
         let items = shares.map { name in
             FileItem(
@@ -482,14 +565,30 @@ final class NetworkBrowserService {
         var cancelled: Bool
     }
 
+    /// Открыта ли у компьютера дверь общих папок (445 или 139). Не адрес — не проверяем.
+    nonisolated static func answers(_ address: String) async -> Bool {
+        guard looksLikeIPv4(address) else { return true }
+        return await Task.detached(priority: .userInitiated) {
+            !LANDiscovery.openPorts([(ip: address, port: 445), (ip: address, port: 139)], timeout: 1.5).open.isEmpty
+        }.value
+    }
+
+    /// Сервер ответил, но без входа папок не показал — показать те, что он показывал раньше.
+    /// Сервер молчит — нет: его нет, и запомненные папки были бы неправдой.
+    nonisolated static func rememberedShares(after listing: SmbListing, cached: [String]?) -> [String]? {
+        guard asksForLogin(afterGuest: listing), let cached, !cached.isEmpty else { return nil }
+        return cached
+    }
+
     /// Up to three logins typed in our window, each tried at once; the one that works is saved
     /// when asked. Cancel ends it — no second sheet, no spinner, no loop.
-    static func listSharesWithOwnAuth(host: String) async -> (shares: [String], cancelled: Bool) {
-        let saved = NetworkCredentialStore.lookup(server: host, scheme: "smb")
-        var suggested = saved?.account ?? NetworkAuthDialog.defaultAccount
+    static func listSharesWithOwnAuth(host: String, identity: NetworkServerIdentity? = nil,
+                                      displayName: String? = nil) async -> (shares: [String], cancelled: Bool) {
+        let identity = identity ?? .forServer(host)
+        var suggested = NetworkLoginMemory.knownAccount(identity, scheme: "smb") ?? NetworkAuthDialog.defaultAccount
         var rejection = NetworkAuthDialog.Rejection.none
         for _ in 0..<3 {
-            guard let answer = NetworkAuthDialog.ask(server: host, share: nil,
+            guard let answer = NetworkAuthDialog.ask(server: displayName ?? host, share: nil,
                                                      suggestedAccount: suggested,
                                                      rejection: rejection)
             else { return ([], true) }
@@ -498,56 +597,136 @@ final class NetworkBrowserService {
                     ? runSmbutil(host: host, asGuest: true)
                     : runSmbutil(host: host, account: answer.account, password: answer.password)
             }.value
-            if !listing.shares.isEmpty {
-                if answer.asGuest {
-                    NetworkGuestMemory.remember(host)
-                } else if answer.remember {
-                    NetworkCredentialStore.save(server: host, scheme: "smb",
-                                                account: answer.account, password: answer.password)
+            switch authStep(after: listing, asGuest: answer.asGuest) {
+            case .done(let shares):
+                if !shares.isEmpty {
+                    if answer.asGuest {
+                        NetworkLoginMemory.rememberGuest(identity)
+                    } else {
+                        NetworkLoginMemory.rememberSession(identity, account: answer.account, password: answer.password)
+                        if answer.remember {
+                            NetworkLoginMemory.save(identity, scheme: "smb",
+                                                    account: answer.account, password: answer.password)
+                        }
+                    }
                 }
-                return (listing.shares, false)
+                return (shares, false)
+            case .askAgain(let reason):
+                suggested = answer.asGuest ? suggested : answer.account
+                rejection = reason
             }
-            guard listing.failure == .authentication else { return ([], false) }
-            suggested = answer.asGuest ? suggested : answer.account
-            rejection = answer.asGuest ? .guest : .credentials
         }
         return ([], false)
     }
 
+    /// Чем пробовать прочитать папки компьютера, по порядку.
+    enum SmbAttempt: Equatable {
+        /// Имя и пароль — утилите прямо в адресе: в связку ключей она сама не ходит.
+        case login(account: String, password: String)
+        /// Папки читает система (`NetworkSystemSession`) — паролем из связки ключей, как Finder.
+        case system
+        case guest
+
+        /// Для журнала — без секретов.
+        var traceName: String {
+            switch self {
+            case .login: return "вход"
+            case .system: return "система"
+            case .guest: return "гость"
+            }
+        }
+    }
+
+    /// Порядок попыток — молча, как Finder берёт сохранённый вход: набранный за эту работу
+    /// программы, сохранённый ею в связке ключей, система (пароль Finder), гость. Где входили
+    /// гостем — сразу гость. Окно входа — после всех, и только если сервер отозвался.
+    nonisolated static func listingAttempts(guestFirst: Bool, sessionLogin: NetworkSessionLogin.Login?,
+                                            saved: NetworkCredentialStore.Credentials?) -> [SmbAttempt] {
+        guard !guestFirst else { return [.guest] }
+        var attempts: [SmbAttempt] = []
+        if let sessionLogin {
+            attempts.append(.login(account: sessionLogin.account, password: sessionLogin.password))
+        }
+        if let saved {
+            let login = SmbAttempt.login(account: saved.account, password: saved.password)
+            if !attempts.contains(login) { attempts.append(login) }
+        }
+        return attempts + [.system, .guest]
+    }
+
+    /// Дальше не пробовать: папки уже есть — или сервер не ответил (гостю он не ответит так же,
+    /// а каждая попытка — до пяти секунд).
+    nonisolated static func stopsTrying(after listing: SmbListing) -> Bool {
+        !listing.shares.isEmpty || listing.failure == .other
+    }
+
+    /// После гостя: просить ли имя и пароль. Да — если сервер отозвался, но папок не показал:
+    /// отказал гостю или пустил и ничего не дал (так отвечает Mac: гостю — один служебный IPC$).
+    /// Нет — если папки есть или сервер молчит.
+    nonisolated static func asksForLogin(afterGuest listing: SmbListing) -> Bool {
+        listing.shares.isEmpty && listing.failure != .other
+    }
+
+    /// Ответ системы среди попыток. Папки — ответ. Вошла гостем — гостю уже ответили, утилитой
+    /// его не повторять. Не смогла (или вызова нет) — шаг пропускается, дальше гость, как было.
+    nonisolated static func systemStep(_ outcome: NetworkSystemSession.Outcome)
+        -> (listing: SmbListing, guestAnswered: Bool)? {
+        guard case .listed(let listed) = outcome else { return nil }
+        return (SmbListing(shares: listed.shares, failure: nil), listed.asGuest)
+    }
+
+    /// Под каким именем спрашивать систему. Mac из Bonjour — под именем службы: под ним Finder
+    /// записал пароль, и под ним сервер системе «знаком» (знакомому она отдаёт пароль без окна;
+    /// по имени .local или адресу входит гостем). Когда по имени не дозвались — по адресу.
+    nonisolated static func systemHost(for host: DiscoveredHost, target: String, byName: String) -> String {
+        guard target == byName, host.proto != "AFP", let server = host.systemServer else { return target }
+        return server
+    }
+
+    enum AuthStep: Equatable {
+        case done([String])
+        case askAgain(NetworkAuthDialog.Rejection)
+    }
+
+    /// Что делать после ответа, данного в нашем окне входа. Гость, который ничего не увидел, —
+    /// не конец: окно спросит имя и пароль. Вошедший под именем без папок — так и есть.
+    nonisolated static func authStep(after listing: SmbListing, asGuest: Bool) -> AuthStep {
+        if !listing.shares.isEmpty || listing.failure == .other { return .done(listing.shares) }
+        if asGuest { return .askAgain(.guest) }
+        return listing.failure == .authentication ? .askAgain(.credentials) : .done([])
+    }
+
     // MARK: - Mount Share (NetFS)
 
-    /// Mount a specific share via NetFS.
-    /// - Passes nil for user/password → system uses Keychain automatically
-    /// - Uses .local hostname → kernel mDNS resolver (fast, same as Finder)
-    /// - If no Keychain entry → system shows native auth dialog
+    /// Mount a specific share via NetFS — молча, как Finder (см. `mountAttempts`), окно входа —
+    /// только если сервер отказал всему, что известно.
     func mountShare(computerName: String, shareName: String) async -> String? {
-        guard let host = discoveredHosts.first(where: { $0.name == computerName }) else { return nil }
+        guard let host = NetworkHostList.host(named: computerName, in: discoveredHosts) else { return nil }
         let scheme = host.proto == "AFP" ? "afp" : "smb"
+        let identity = host.identity
         let hostname = await connectHost(for: host)
 
-        func url(host: String) -> URL? {
-            var components = URLComponents()
-            components.scheme = scheme
-            components.host = host
-            components.path = "/\(shareName)"
-            return components.url
-        }
-        guard let shareURL = url(host: hostname) else {
+        guard let shareURL = Self.shareURL(scheme: scheme, host: hostname, share: shareName) else {
             NSLog("[NetworkBrowser] Invalid URL for %@/%@", hostname, shareName)
             return nil
         }
+        // Пароль, сохранённый в Finder, система находит по тому имени, под которым Finder его
+        // записал, — по имени службы Bonjour. Попытка «из связки ключей» идёт по нему.
+        let keychainURL = host.systemServer.flatMap { Self.shareURL(scheme: scheme, host: $0, share: shareName) }
 
         NSLog("[NetworkBrowser] Mounting %@", shareURL.absoluteString)
 
-        // Through the one mount that asks for a login in our own window.
-        var result = await Self.mountWithOwnAuth(url: shareURL, shareName: shareName)
+        var result = await Self.mountWithOwnAuth(url: shareURL, shareName: shareName, identity: identity,
+                                                 keychainURL: keychainURL, displayName: host.name)
         // The name did not get through (not a login problem — the server was not found by it):
-        // once more by the address, and the address from now on.
+        // once more by the address.
         if result.path == nil, result.status != 0, !Self.isAuthFailure(result.status),
-           result.status != Int32(ECANCELED), hostname != host.host, let byAddress = url(host: host.host) {
-            connectHosts[host.host] = host.host
+           result.status != Int32(ECANCELED), hostname != host.host,
+           let byAddress = Self.shareURL(scheme: scheme, host: host.host, share: shareName) {
+            if host.stableConnectHost == nil { connectHosts[host.host] = host.host }
             MountTrace.log("Подключение \(hostname): не вышло (\(result.status)), снова по адресу \(host.host)")
-            result = await Self.mountWithOwnAuth(url: byAddress, shareName: shareName)
+            result = await Self.mountWithOwnAuth(url: byAddress, shareName: shareName, identity: identity,
+                                                 keychainURL: nil, displayName: host.name)
         }
         if let mp = result.path {
             NSLog("[NetworkBrowser] Mounted at %@", mp)
@@ -560,6 +739,22 @@ final class NetworkBrowserService {
         }
         NSLog("[NetworkBrowser] Mount failed: %d", result.status)
         return nil
+    }
+
+    /// Адрес папки на сервере. Имя службы Bonjour — с пробелами, тире и неразрывным пробелом:
+    /// оно кодируется, а не ломает адрес (так подключает и Finder).
+    /// Адрес самого сервера, без папки.
+    nonisolated static func serverURL(scheme: String, host: String) -> URL? {
+        guard let encodedHost = host.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) else { return nil }
+        return URL(string: "\(scheme)://\(encodedHost)")
+    }
+
+    /// URLComponents такое имя не принимает вовсе, поэтому адрес собирается строкой.
+    nonisolated static func shareURL(scheme: String, host: String, share: String) -> URL? {
+        guard let encodedHost = host.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed),
+              let encodedShare = share.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        else { return nil }
+        return URL(string: "\(scheme)://\(encodedHost)/\(encodedShare)")
     }
 
     // MARK: - Logging in through our own window
@@ -621,29 +816,68 @@ final class NetworkBrowserService {
     /// user types goes straight into the next attempt. A login that works is saved (if asked for);
     /// a saved login that the server rejects is deleted, so a stale password cannot go on failing
     /// silently every time the share is opened.
-    static func mountWithOwnAuth(url: URL, shareName: String?) async -> (path: String?, status: Int32) {
+    static func mountWithOwnAuth(url: URL, shareName: String?, identity: NetworkServerIdentity? = nil,
+                                 keychainURL: URL? = nil, displayName: String? = nil) async -> (path: String?, status: Int32) {
         let server = url.host ?? ""
         let scheme = url.scheme ?? "smb"
+        let identity = identity ?? .forServer(server)
 
         // Гостем сразу, если сюда входили гостем: иначе первая попытка (по связке ключей)
-        // уходит впустую, а человек каждый раз снова нажимает «Гость».
-        let rememberedGuest = NetworkGuestMemory.isGuest(server)
-        var result = await Task.detached(priority: .userInitiated) {
-            mountAttempt(url: url, account: nil, password: nil, asGuest: rememberedGuest)
+        // уходит впустую, а человек каждый раз снова нажимает «Гость». Вход, набранный в нашем
+        // окне ради списка папок, — им же и подключать: иначе пароль спрашивался второй раз.
+        let guestFirst = NetworkLoginMemory.isGuest(identity)
+        let sessionLogin = guestFirst ? nil : NetworkLoginMemory.sessionLogin(identity)
+        let saved = guestFirst ? nil : await Task.detached(priority: .userInitiated) {
+            NetworkLoginMemory.savedLogin(identity, scheme: scheme)
         }.value
-        if result.status == 0 { return result }
-        guard isAuthFailure(result.status), !server.isEmpty else { return result }
-        // Гостя не пустили в ЭТУ папку — память о сервере остаётся: в остальные его папки гость
-        // по-прежнему входит. Раньше она стиралась, и после одной закрытой папки каждая
-        // следующая снова шла через связку ключей (секунды впустую) и окно входа.
 
-        let saved = NetworkCredentialStore.lookup(server: server, scheme: scheme)
-        var suggested = saved?.account ?? NetworkAuthDialog.defaultAccount
+        var result: (path: String?, status: Int32) = (nil, Int32(EAUTH))
+        for attempt in mountAttempts(guestFirst: guestFirst, sessionLogin: sessionLogin, saved: saved) {
+            switch attempt {
+            case .guest:
+                result = await Task.detached(priority: .userInitiated) {
+                    mountAttempt(url: url, account: nil, password: nil, asGuest: true)
+                }.value
+            case .login(let account, let password):
+                result = await Task.detached(priority: .userInitiated) {
+                    mountAttempt(url: url, account: account, password: password, asGuest: false)
+                }.value
+            case .keychain:
+                // Сначала по имени, под которым пароль записал Finder; не нашлось такого
+                // сервера — по обычному адресу.
+                if let keychainURL {
+                    result = await Task.detached(priority: .userInitiated) {
+                        mountAttempt(url: keychainURL, account: nil, password: nil, asGuest: false)
+                    }.value
+                }
+                if keychainURL == nil || (result.status != 0 && !isAuthFailure(result.status)) {
+                    result = await Task.detached(priority: .userInitiated) {
+                        mountAttempt(url: url, account: nil, password: nil, asGuest: false)
+                    }.value
+                }
+            }
+            if result.status == 0 {
+                if case .login(let account, let password) = attempt {
+                    NetworkLoginMemory.rememberSession(identity, account: account, password: password)
+                }
+                return result
+            }
+            guard isAuthFailure(result.status) else { return result }
+            if case .login(let account, let password) = attempt,
+               sessionLogin == NetworkSessionLogin.Login(account: account, password: password) {
+                NetworkLoginMemory.forgetSession(identity)
+            }
+            // Гостя не пустили в ЭТУ папку — память о сервере остаётся: в остальные его папки
+            // гость по-прежнему входит.
+        }
+        guard !server.isEmpty else { return result }
+
+        var suggested = NetworkLoginMemory.knownAccount(identity, scheme: scheme) ?? NetworkAuthDialog.defaultAccount
         var rejection = NetworkAuthDialog.Rejection.none
 
         // Three goes at it: the usual typo, a second thought, then out of the way.
         for _ in 0..<3 {
-            guard let answer = NetworkAuthDialog.ask(server: server, share: shareName,
+            guard let answer = NetworkAuthDialog.ask(server: displayName ?? server, share: shareName,
                                                      suggestedAccount: suggested,
                                                      rejection: rejection)
             else { return (nil, Int32(ECANCELED)) }
@@ -656,13 +890,14 @@ final class NetworkBrowserService {
 
             if result.status == 0 {
                 if answer.asGuest {
-                    NetworkGuestMemory.remember(server)
+                    NetworkLoginMemory.rememberGuest(identity)
                 } else {
                     // Вошли под логином — дальше первым пробуется он, а не гость.
-                    NetworkGuestMemory.forget(server)
+                    NetworkLoginMemory.forgetGuest(identity)
+                    NetworkLoginMemory.rememberSession(identity, account: answer.account, password: answer.password)
                     if answer.remember {
-                        NetworkCredentialStore.save(server: server, scheme: scheme,
-                                                    account: answer.account, password: answer.password)
+                        NetworkLoginMemory.save(identity, scheme: scheme,
+                                                account: answer.account, password: answer.password)
                     }
                 }
                 return result
@@ -671,12 +906,37 @@ final class NetworkBrowserService {
 
             // What we had stored is wrong — drop it rather than let it fail forever.
             if let saved, saved.account == answer.account {
-                NetworkCredentialStore.remove(server: server, scheme: scheme, account: saved.account)
+                NetworkLoginMemory.removeSaved(identity, scheme: scheme, account: saved.account)
             }
             suggested = answer.asGuest ? suggested : answer.account
             rejection = answer.asGuest ? .guest : .credentials
         }
         return result
+    }
+
+    /// Чем пробовать подключить папку, по порядку.
+    enum MountAttempt: Equatable {
+        case login(account: String, password: String)
+        /// Без имени и пароля: система сама ищет сохранённый вход — и тот, что в Finder.
+        case keychain
+        case guest
+    }
+
+    /// Порядок попыток подключить папку — молча: вход, набранный за эту работу, сохранённый
+    /// программой, потом связка ключей системы (там пароль из Finder). Где входили гостем —
+    /// сразу гость. Окно входа — после всех.
+    nonisolated static func mountAttempts(guestFirst: Bool, sessionLogin: NetworkSessionLogin.Login?,
+                                          saved: NetworkCredentialStore.Credentials?) -> [MountAttempt] {
+        guard !guestFirst else { return [.guest] }
+        var attempts: [MountAttempt] = []
+        if let sessionLogin {
+            attempts.append(.login(account: sessionLogin.account, password: sessionLogin.password))
+        }
+        if let saved {
+            let login = MountAttempt.login(account: saved.account, password: saved.password)
+            if !attempts.contains(login) { attempts.append(login) }
+        }
+        return attempts + [.keychain]
     }
 
     /// Mount an arbitrary server address the user typed (smb://, afp://, nfs://…).
@@ -723,7 +983,7 @@ final class NetworkBrowserService {
 
     // Both parsers blindly chopped off networkRoot.count + 1 characters without checking the
     // path actually starts with /NETWORK. Handed a local path they returned confident garbage —
-    // shareInfo("/Users/dimas/Documents") answered ("mas", "Documents") — which was enough to
+    // shareInfo("/Users/test/Documents") answered ("st", "Documents") — which was enough to
     // send the panel off mounting a share that does not exist.
 
     static func computerName(from path: String) -> String? {
@@ -757,6 +1017,14 @@ final class NetworkBrowserService {
         let refused = ["authentication", "permission denied", "logon failure", "access denied",
                        "password", "eauth"]
         return refused.contains { text.contains($0) } ? .authentication : .other
+    }
+
+    private nonisolated static func runSmbutil(host: String, attempt: SmbAttempt) -> SmbListing {
+        switch attempt {
+        case .login(let account, let password): return runSmbutil(host: host, account: account, password: password)
+        case .system: return SmbListing(shares: [], failure: nil)   // читает не утилита, см. listShares
+        case .guest: return runSmbutil(host: host, asGuest: true)
+        }
     }
 
     private nonisolated static func runSmbutil(host: String, asGuest: Bool) -> SmbListing {
@@ -804,9 +1072,15 @@ final class NetworkBrowserService {
             if trimmed.hasPrefix("Share") && trimmed.contains("Type") { inSection = true; continue }
             if trimmed.hasPrefix("---") || trimmed.hasPrefix("===") { continue }
             if inSection && !trimmed.isEmpty {
-                let parts = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-                if parts.count >= 2, parts[1].lowercased() == "disk", !parts[0].hasSuffix("$") {
-                    shares.append(parts[0])
+                // Столбцы разделены несколькими пробелами, а в имени папки пробел бывает и
+                // одиночный («Macintosh HD»).
+                var columns = trimmed.components(separatedBy: "  ")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                if columns.count < 2 {
+                    columns = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+                }
+                if columns.count >= 2, columns[1].lowercased() == "disk", !columns[0].hasSuffix("$") {
+                    shares.append(columns[0])
                 }
             }
         }
@@ -824,33 +1098,44 @@ extension Notification.Name {
 
 // MARK: - Bonjour resolution
 
-/// Turns NetService's delegate callbacks into one closure: (service name, IPv4 or nil, proto).
+/// Turns NetService's delegate callbacks into one closure: (service key, .local name, IPv4 or nil).
 /// A single shared delegate for every resolution — NetService keeps only an unowned reference,
 /// so one long-lived object is safer than one per service.
 @MainActor
 final class BonjourResolver: NSObject, NetServiceDelegate {
-    /// Which protocol each in-flight name belongs to, so the answer lands in the right row.
-    var protocolByName: [String: String] = [:]
-    private let onResolved: (String, String?, String) -> Void
+    /// Чья это служба: одно и то же имя бывает у SMB и AFP одного компьютера.
+    var keys: [ObjectIdentifier: String] = [:]
+    private let onResolved: (String, String?, String?) -> Void
 
-    init(onResolved: @escaping (String, String?, String) -> Void) {
+    init(onResolved: @escaping (String, String?, String?) -> Void) {
         self.onResolved = onResolved
     }
 
+    /// Адреса приходят порциями: первым бывает один IPv6 — тогда ждать дальше, а не считать
+    /// неудачей. Не пришёл IPv4 до конца отведённого времени — см. `netServiceDidStop`.
     nonisolated func netServiceDidResolveAddress(_ sender: NetService) {
-        let ip = Self.firstIPv4(in: sender.addresses ?? [])
-        let name = sender.name
+        guard let ip = Self.firstIPv4(in: sender.addresses ?? []) else { return }
+        let hostName = sender.hostName
+        let id = ObjectIdentifier(sender)
         Task { @MainActor in
-            let proto = self.protocolByName.removeValue(forKey: name) ?? "SMB"
-            self.onResolved(name, ip, proto)
+            guard let key = self.keys.removeValue(forKey: id) else { return }
+            self.onResolved(key, hostName, ip)
         }
     }
 
     nonisolated func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
-        let name = sender.name
+        fail(sender)
+    }
+
+    nonisolated func netServiceDidStop(_ sender: NetService) {
+        fail(sender)
+    }
+
+    private nonisolated func fail(_ sender: NetService) {
+        let id = ObjectIdentifier(sender)
         Task { @MainActor in
-            let proto = self.protocolByName.removeValue(forKey: name) ?? "SMB"
-            self.onResolved(name, nil, proto)
+            guard let key = self.keys.removeValue(forKey: id) else { return }
+            self.onResolved(key, nil, nil)
         }
     }
 

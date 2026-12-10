@@ -5,8 +5,8 @@ import XCTest
 @testable import TotumComXLApp
 
 /// The network list showed four entries where Finder showed two: the user's own Mac, and one
-/// machine listed twice — once as Bonjour named it ("MacBook Air — Ania") and once as the subnet
-/// sweep did ("MACBOOK-ANIA"). Names never match; the address does. These pin the rules down.
+/// machine listed twice — once as Bonjour named it ("MacBook Air — Anna") and once as the subnet
+/// sweep did ("MACBOOK-ANNA"). Names never match; the address does. These pin the rules down.
 @MainActor
 final class NetworkBrowserDedupTests: XCTestCase {
 
@@ -31,43 +31,43 @@ final class NetworkBrowserDedupTests: XCTestCase {
         }
         let bonjour = DiscoveredHost(name: "Mac", host: "mac.local", proto: "SMB",
                                      endpoint: .hostPort(host: "mac.local", port: 445))
-        let hosts = [scanHost("192.168.0.169"), scanHost("192.168.0.50"), scanHost("192.168.0.77"), bonjour]
+        let hosts = [scanHost("192.168.77.169"), scanHost("192.168.77.50"), scanHost("192.168.77.77"), bonjour]
 
         let drop = NetworkBrowserService.hostsToDrop(hosts, confirmed: [],
-                                                     mounted: ["192.168.0.169"],
-                                                     aliveOnRecheck: ["192.168.0.50"])
-        XCTAssertEqual(drop, ["192.168.0.77"], "ушёл только тот, кто молчит и не смонтирован")
+                                                     mounted: ["192.168.77.169"],
+                                                     aliveOnRecheck: ["192.168.77.50"])
+        XCTAssertEqual(drop, ["192.168.77.77"], "ушёл только тот, кто молчит и не смонтирован")
 
-        let none = NetworkBrowserService.hostsToDrop(hosts, confirmed: ["192.168.0.77"],
-                                                     mounted: [], aliveOnRecheck: ["192.168.0.50", "192.168.0.169"])
+        let none = NetworkBrowserService.hostsToDrop(hosts, confirmed: ["192.168.77.77"],
+                                                     mounted: [], aliveOnRecheck: ["192.168.77.50", "192.168.77.169"])
         XCTAssertTrue(none.isEmpty)
     }
 
     func testAHostRemembersItsResolvedAddress() {
-        let bonjour = host("MacBook Air — Ania", "macbook-air-ania.local",
-                           viaScan: false, resolvedIP: "192.168.0.114")
-        XCTAssertEqual(bonjour.resolvedIP, "192.168.0.114")
-        XCTAssertEqual(bonjour.displayName, "MacBook Air — Ania")
+        let bonjour = host("MacBook Air — Anna", "macbook-air-anna.local",
+                           viaScan: false, resolvedIP: "192.168.77.114")
+        XCTAssertEqual(bonjour.resolvedIP, "192.168.77.114")
+        XCTAssertEqual(bonjour.displayName, "MacBook Air — Anna")
     }
 
     func testAScanHostStartsWithoutAResolvedAddressUnlessGivenOne() {
-        XCTAssertNil(host("MACBOOK-ANIA", "192.168.0.114", viaScan: true).resolvedIP)
-        XCTAssertEqual(host("SERVER_SO", "192.168.0.169", viaScan: true,
-                            resolvedIP: "192.168.0.169").resolvedIP, "192.168.0.169")
+        XCTAssertNil(host("MACBOOK-ANNA", "192.168.77.114", viaScan: true).resolvedIP)
+        XCTAssertEqual(host("SERVER_FS", "192.168.77.169", viaScan: true,
+                            resolvedIP: "192.168.77.169").resolvedIP, "192.168.77.169")
     }
 
     /// The same machine under both names is NOT equal by the model's own rule — which is the
     /// whole reason the service has to compare addresses instead.
     func testTheTwoNamesOfOneMachineAreNotEqualByName() {
-        XCTAssertNotEqual(host("MacBook Air — Ania", "macbook-air-ania.local", viaScan: false),
-                          host("MACBOOK-ANIA", "192.168.0.114", viaScan: true))
+        XCTAssertNotEqual(host("MacBook Air — Anna", "macbook-air-anna.local", viaScan: false),
+                          host("MACBOOK-ANNA", "192.168.77.114", viaScan: true))
     }
 
     func testTheSameNameOverDifferentProtocolsStaysDistinct() {
-        let smb = DiscoveredHost(name: "server_so", host: "server_so.local", proto: "SMB",
-                                 endpoint: .hostPort(host: "server_so.local", port: 445))
-        let afp = DiscoveredHost(name: "server_so", host: "server_so.local", proto: "AFP",
-                                 endpoint: .hostPort(host: "server_so.local", port: 548))
+        let smb = DiscoveredHost(name: "server_fs", host: "server_fs.local", proto: "SMB",
+                                 endpoint: .hostPort(host: "server_fs.local", port: 445))
+        let afp = DiscoveredHost(name: "server_fs", host: "server_fs.local", proto: "AFP",
+                                 endpoint: .hostPort(host: "server_fs.local", port: 548))
         XCTAssertNotEqual(smb, afp, "a machine offering both must not lose one of them")
     }
 
@@ -91,65 +91,65 @@ final class NetworkBrowserDedupTests: XCTestCase {
     /// the advertisement; the address only after resolving it. Either signal must be enough.
     func testOurOwnBonjourNameIsRecognisedBeforeAnyAddressIsKnown() {
         XCTAssertTrue(NetworkBrowserService.isSelf(
-            name: "Dmitriis-MBP (2)", address: nil,
-            ownName: "Dmitriis-MBP (2)", ownAddresses: ["192.168.0.104"]))
+            name: "Office-MBP (2)", address: nil,
+            ownName: "Office-MBP (2)", ownAddresses: ["192.168.77.104"]))
     }
 
     func testOurOwnAddressIsRecognisedEvenUnderAnotherName() {
         XCTAssertTrue(NetworkBrowserService.isSelf(
-            name: "DMITRIIS-MBP", address: "192.168.0.104",
-            ownName: "Dmitriis-MBP (2)", ownAddresses: ["192.168.0.104"]))
+            name: "OFFICE-MBP", address: "192.168.77.104",
+            ownName: "Office-MBP (2)", ownAddresses: ["192.168.77.104"]))
     }
 
     func testTheNameMatchIgnoresCase() {
         XCTAssertTrue(NetworkBrowserService.isSelf(
-            name: "dmitriis-mbp (2)", address: nil,
-            ownName: "Dmitriis-MBP (2)", ownAddresses: []))
+            name: "office-mbp (2)", address: nil,
+            ownName: "Office-MBP (2)", ownAddresses: []))
     }
 
     /// Other people's machines must never be mistaken for us — that would hide a real host.
     func testOtherMachinesAreNotUs() {
         XCTAssertFalse(NetworkBrowserService.isSelf(
-            name: "SERVER_SO", address: "192.168.0.169",
-            ownName: "Dmitriis-MBP (2)", ownAddresses: ["192.168.0.104"]))
+            name: "SERVER_FS", address: "192.168.77.169",
+            ownName: "Office-MBP (2)", ownAddresses: ["192.168.77.104"]))
         XCTAssertFalse(NetworkBrowserService.isSelf(
-            name: "MacBook Air — Ania", address: "192.168.0.114",
-            ownName: "Dmitriis-MBP (2)", ownAddresses: ["192.168.0.104"]))
+            name: "MacBook Air — Anna", address: "192.168.77.114",
+            ownName: "Office-MBP (2)", ownAddresses: ["192.168.77.104"]))
     }
 
     /// A machine with no name of its own must not swallow every unnamed host.
     func testAnEmptyOwnNameMatchesNothing() {
         XCTAssertFalse(NetworkBrowserService.isSelf(
-            name: "", address: nil, ownName: "", ownAddresses: ["192.168.0.104"]))
+            name: "", address: nil, ownName: "", ownAddresses: ["192.168.77.104"]))
         XCTAssertFalse(NetworkBrowserService.isSelf(
-            name: "SERVER_SO", address: nil, ownName: "", ownAddresses: ["192.168.0.104"]))
+            name: "SERVER_FS", address: nil, ownName: "", ownAddresses: ["192.168.77.104"]))
     }
 
     // MARK: - Resolution is asked for, never guessed
 
     /// The bug that hid behind three rounds of dedup patching: the hostname was INVENTED from
-    /// the advertised label. "MacBook Air — Ania" sanitised gives "MacBook-Air-Ania.local"; the
-    /// machine actually answers to "MacBook-Ania.local". No such host existed — opening the row
+    /// the advertised label. "MacBook Air — Anna" sanitised gives "MacBook-Air-Anna.local"; the
+    /// machine actually answers to "MacBook-Anna.local". No such host existed — opening the row
     /// failed with "server not found", and the address could never be learned, so the duplicate
     /// could never be merged. A resolved host must therefore carry an ADDRESS, not a name.
     func testAResolvedHostIsAddressedByIPNotByAName() {
-        let resolved = host("MacBook Air — Ania", "192.168.0.114",
-                            viaScan: false, resolvedIP: "192.168.0.114")
+        let resolved = host("MacBook Air — Anna", "192.168.77.114",
+                            viaScan: false, resolvedIP: "192.168.77.114")
         XCTAssertEqual(resolved.host, resolved.resolvedIP,
                        "the row must be reachable at the address it resolved to")
         XCTAssertFalse(resolved.host.hasSuffix(".local"),
                        "a .local name here means the invented-hostname path came back")
-        XCTAssertEqual(resolved.serverURL, "smb://192.168.0.114")
-        XCTAssertEqual(resolved.displayName, "MacBook Air — Ania",
+        XCTAssertEqual(resolved.serverURL, "smb://192.168.77.114")
+        XCTAssertEqual(resolved.displayName, "MacBook Air — Anna",
                        "the pretty name is still what the user reads")
     }
 
     /// A no-break space sits inside the advertised name (U+00A0 before the dash) — one more
     /// reason no transformation of the label could ever produce the real hostname.
     func testTheAdvertisedNameContainsANoBreakSpace() {
-        let advertised = "MacBook Air\u{00A0}— Ania"
+        let advertised = "MacBook Air\u{00A0}— Anna"
         XCTAssertTrue(advertised.unicodeScalars.contains { $0.value == 0x00A0 })
-        XCTAssertNotEqual(advertised, "MacBook Air — Ania",
+        XCTAssertNotEqual(advertised, "MacBook Air — Anna",
                           "the plain-space version is a different string entirely")
     }
 
@@ -157,8 +157,8 @@ final class NetworkBrowserDedupTests: XCTestCase {
 
     /// Whichever name wins, mounted shares must show it rather than a bare IP.
     func testRecordingANameMakesItRetrievableByAddress() {
-        NetworkMountInfo.record(host: "192.168.0.199", name: "ТЕСТОВЫЙ_ПК")
-        XCTAssertEqual(NetworkMountInfo.computerName(forHost: "192.168.0.199"), "ТЕСТОВЫЙ_ПК")
+        NetworkMountInfo.record(host: "192.168.77.199", name: "ТЕСТОВЫЙ_ПК")
+        XCTAssertEqual(NetworkMountInfo.computerName(forHost: "192.168.77.199"), "ТЕСТОВЫЙ_ПК")
     }
 
     /// An address nobody named falls back to itself — never to an empty label.
@@ -193,7 +193,7 @@ final class NetworkVirtualItemTests: XCTestCase {
                              symlinkTarget: nil, hardlinkCount: 1, permissions: "",
                              dateModified: Date(), dateCreated: nil, dateAdded: nil, owner: "")
         XCTAssertNotNil(store.color(for: fresh, base: NSColor.black, dark: false), "настоящий свежий файл красится")
-        XCTAssertNil(store.color(for: networkFolder("SERVER_SO"), base: NSColor.black, dark: false),
+        XCTAssertNil(store.color(for: networkFolder("SERVER_FS"), base: NSColor.black, dark: false),
                      "компьютер в сети не «новый файл»")
         XCTAssertNil(store.color(for: networkFolder("Users"), base: NSColor.black, dark: false))
     }

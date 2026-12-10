@@ -54,9 +54,9 @@ final class FolderSizeCacheTests: XCTestCase {
 
     func testARememberedSizeComesBack() {
         let cache = FolderSizeCache(fileURL: cacheFile())
-        cache.store(size: 123_456, for: "/Users/dimas/Documents/АВТО")
-        XCTAssertEqual(cache.size(for: "/Users/dimas/Documents/АВТО"), 123_456)
-        XCTAssertNil(cache.size(for: "/Users/dimas/Documents/другая"))
+        cache.store(size: 123_456, for: "/Users/test/Documents/АВТО")
+        XCTAssertEqual(cache.size(for: "/Users/test/Documents/АВТО"), 123_456)
+        XCTAssertNil(cache.size(for: "/Users/test/Documents/другая"))
     }
 
     /// The whole point of persistence: a NEW instance reading the same file knows the answer.

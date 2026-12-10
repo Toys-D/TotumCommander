@@ -186,11 +186,11 @@ enum CloudPlaces {
                      iCloudRoot: String = CloudStatusService.cloudDriveRoot,
                      cloudStorageRoot: String = CloudStorageVolumes.root,
                      home: String = NSHomeDirectory()) -> String? {
-        let std = URL(fileURLWithPath: path).standardizedFileURL.path
+        let std = PlainPath.of(path)
         func holds(_ root: String) -> Bool { std == root || std.hasPrefix(root + "/") }
-        let icloud = URL(fileURLWithPath: iCloudRoot).standardizedFileURL.path
+        let icloud = PlainPath.of(iCloudRoot)
         if holds(icloud) { return icloud }
-        let storage = URL(fileURLWithPath: cloudStorageRoot).standardizedFileURL.path
+        let storage = PlainPath.of(cloudStorageRoot)
         if std.hasPrefix(storage + "/"),
            let folder = std.dropFirst(storage.count + 1).split(separator: "/").first {
             return storage + "/" + folder
@@ -198,7 +198,7 @@ enum CloudPlaces {
         return CloudProvider.allCases.lazy
             .flatMap(\.extraPaths)
             .filter { $0.hasPrefix("~") }
-            .map { URL(fileURLWithPath: $0.replacingOccurrences(of: "~", with: home)).standardizedFileURL.path }
+            .map { PlainPath.of($0.replacingOccurrences(of: "~", with: home)) }
             .first(where: holds)
     }
     static func show(_ provider: CloudProvider) { hidden.remove(provider) }

@@ -32,9 +32,9 @@ The keys you already know: **F3** view, **F4** edit, **F5** copy, **F6** move, *
 - **File operations you can trust.** Copy and move with an operation queue, batch rename, undo for file operations (Cmd+Z), a Trash with restore, folder rules that sort files for you.
 - **Archives as folders.** zip, 7z, tar with every compression (gzip, bzip2, xz, zstd, lzip, lz4), rar (read), iso. Create, add, delete, test integrity, AES-256 password zips.
 - **Disk images and vaults.** Mount images straight from the panel; encrypted vaults (sparsebundle, AES-256) open with Touch ID and lock back into a single file.
-- **Network.** SMB, AFP, FTP, SFTP, WebDAV, cloud storage through rclone (Google Drive, Dropbox, OneDrive, S3 and more), a browser for the local network.
+- **Network.** SMB, AFP, FTP, SFTP, WebDAV, cloud storage through rclone (Google Drive, Dropbox, OneDrive, S3 and more), a browser for the local network that signs in the way Finder does — a password saved in Finder opens the shares with no extra window.
 - **A viewer for nearly everything.** Text and code, Markdown, PDF with bookmarks, DjVu, images, video and audio (WMA, APE, RealAudio and DTS too), PostScript and EPS, DXF drawings, e-books.
-- **Editor and terminal.** An embedded code editor, a terminal in the panel, an external editor of your choice.
+- **Editor and terminal.** An embedded code editor and an external editor of your choice. A terminal in a panel or at the bottom of the window, split into parts, each part with its own tabs (Option+1…9), search in the output, your own colours; Cmd+] walks through every terminal of the window.
 - **Search.** By name and content, Spotlight, a duplicate finder, Unicode-aware for every language.
 - **Git marks** in the file list, colour rules for files, Finder tags.
 - **NTFS** read and write.
@@ -86,7 +86,7 @@ GNU GPL v3, see [LICENSE](LICENSE). The app bundles third-party components: rclo
 
 Клавиши как в Total Commander: **F3** просмотр, **F4** правка, **F5** копировать, **F6** перенести, **F7** новая папка, **F8** удалить, **Tab** в другую панель, **Ctrl+B** — все файлы ветки одним списком. Встроенные наборы клавиш Total Commander и Midnight Commander или свой.
 
-Две панели с вкладками и полкой, очередь операций, переименование группой, Cmd+Z для файловых операций, Корзина с восстановлением; архивы как папки (zip, 7z, tar со всеми сжатиями, rar, iso); образы дисков и зашифрованные хранилища; сеть SMB, AFP, FTP, SFTP, WebDAV и облака через rclone; просмотрщик текста, Markdown, PDF, DjVu, изображений, видео и звука (в том числе WMA, APE, RealAudio, DTS), PostScript, DXF и книг; встроенный редактор и терминал; поиск по имени и содержимому; Git-пометки, цветовые правила, NTFS на чтение и запись; тёмная и светлая темы.
+Две панели с вкладками и полкой, очередь операций, переименование группой, Cmd+Z для файловых операций, Корзина с восстановлением; архивы как папки (zip, 7z, tar со всеми сжатиями, rar, iso); образы дисков и зашифрованные хранилища; сеть SMB, AFP, FTP, SFTP, WebDAV, облака через rclone и обзор локальной сети со входом, как в Finder; просмотрщик текста, Markdown, PDF, DjVu, изображений, видео и звука (в том числе WMA, APE, RealAudio, DTS), PostScript, DXF и книг; встроенный редактор; терминал в панели или внизу окна — с частями, у каждой свои вкладки (⌥1…⌥9), поиском по выводу и своими цветами; поиск по имени и содержимому; Git-пометки, цветовые правила, NTFS на чтение и запись; тёмная и светлая темы.
 
 **Языки:** русский и английский — и интерфейс, и встроенная справка. Программа берёт язык системы, переключить можно в **Настройки ▸ Основные ▸ Язык приложения**.
 

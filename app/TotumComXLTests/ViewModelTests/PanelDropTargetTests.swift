@@ -15,15 +15,15 @@ final class PanelDropTargetTests: XCTestCase {
 
     /// Главное: «..» — цель, и в её пути лежит папка уровнем выше.
     func test_двеТочки_ЭтоЦельИЭтоУровеньВыше() {
-        let up = item("..", path: "/Users/dimas/Documents")
+        let up = item("..", path: "/Users/test/Documents")
         XCTAssertTrue(PanelDropTarget.isDroppable(item: up, insideArchive: false))
         XCTAssertEqual(PanelDropTarget.destination(folder: up,
-                                                   currentPath: "/Users/dimas/Documents/TEMP"),
-                       "/Users/dimas/Documents")
+                                                   currentPath: "/Users/test/Documents/TEMP"),
+                       "/Users/test/Documents")
     }
 
     func test_обычнаяПапка_Цель() {
-        let folder = item("Проекты", path: "/Users/dimas/Документы/Проекты")
+        let folder = item("Проекты", path: "/Users/test/Документы/Проекты")
         XCTAssertTrue(PanelDropTarget.isDroppable(item: folder, insideArchive: false))
     }
 
@@ -43,11 +43,11 @@ final class PanelDropTargetTests: XCTestCase {
     }
 
     func test_поНомеруСтроки() {
-        let items = [item("..", path: "/Users/dimas"),
-                     item("Папка", path: "/Users/dimas/Документы/Папка"),
-                     item("файл.txt", path: "/Users/dimas/Документы/файл.txt", isDirectory: false)]
+        let items = [item("..", path: "/Users/test"),
+                     item("Папка", path: "/Users/test/Документы/Папка"),
+                     item("файл.txt", path: "/Users/test/Документы/файл.txt", isDirectory: false)]
         XCTAssertEqual(PanelDropTarget.folder(at: 0, in: items, insideArchive: false)?.path,
-                       "/Users/dimas")
+                       "/Users/test")
         XCTAssertEqual(PanelDropTarget.folder(at: 1, in: items, insideArchive: false)?.name, "Папка")
         XCTAssertNil(PanelDropTarget.folder(at: 2, in: items, insideArchive: false), "файл — не цель")
         XCTAssertNil(PanelDropTarget.folder(at: 99, in: items, insideArchive: false), "нет такой строки")

@@ -2018,7 +2018,7 @@
 "network.auth.password" = "Пароль:";
 "network.auth.remember" = "Запомнить пароль в связке ключей";
 "network.auth.rejected" = "Сервер не принял это имя или пароль. Попробуйте ещё раз.";
-"network.auth.guestRefused" = "Сервер не пускает гостей. Войдите под именем и паролем.";
+"network.auth.guestRefused" = "Гостю сервер ничего не показывает. Войдите под именем и паролем.";
 
 /* Свой курсор: рисуемая маска */
 "design.cursor.customMask" = "Свой курсор (маска)";
@@ -2985,15 +2985,32 @@ Totum Commander может забирать свои F-клавиши, пока 
 "settings.terminal.splitSideBySide" = "Разделить рядом";
 "settings.terminal.splitStacked" = "Разделить друг под другом";
 "settings.terminal.movePane" = "К соседней части";
-"settings.terminal.closePane" = "Закрыть часть";
-"settings.terminal.newTab" = "Новый терминал во вкладке";
-"settings.terminal.splitHint" = "Клавиши действуют, когда курсор в терминале. Любую часть можно делить снова, границы тянутся мышью, exit закрывает часть. Новый терминал — ещё и в меню вкладки и по правому щелчку на «+».";
+"settings.terminal.closePane" = "Закрыть вкладку, последнюю — с частью";
+"settings.terminal.newTab" = "Новая вкладка в части";
+"settings.terminal.switchTab" = "Соседняя вкладка части";
+"settings.terminal.look" = "Вид терминала";
+"settings.terminal.background" = "Фон";
+"settings.terminal.foreground" = "Текст";
+"settings.terminal.cursor" = "Курсор";
+"settings.terminal.header" = "Полоса с поиском и кнопками";
+"settings.terminal.tabColor" = "Вкладки";
+"settings.terminal.look.hint" = "Один набор для светлой и тёмной темы — как и сам терминал. Вкладки по умолчанию — цвета акцента. «По умолчанию» в окне цвета возвращает исходный.";
+"settings.terminal.tabHeight" = "Высота вкладок";
+"settings.terminal.tabWidth" = "Наибольшая ширина вкладок";
+"terminal.colorDefault" = "По умолчанию";
+"settings.terminal.tabByNumber" = "Вкладка части по номеру";
+"settings.terminal.splitHint" = "Клавиши действуют, когда курсор в терминале. Любую часть можно делить снова, границы тянутся мышью. У каждой части свои вкладки: «+» на её полосе, exit закрывает вкладку, последнюю — вместе с частью. Терминал в новой вкладке панели — в меню вкладки и по правому щелчку на «+» панели.";
 "terminal.copy" = "Копировать";
 "terminal.paste" = "Вставить";
 "terminal.splitSideBySide" = "Разделить рядом";
 "terminal.splitStacked" = "Разделить друг под другом";
-"terminal.newTab" = "Новый терминал";
-"terminal.closePane" = "Закрыть часть";
+"terminal.newTab" = "Новая вкладка";
+"terminal.closeTab" = "Закрыть вкладку";
+"terminal.allTabs" = "Все вкладки";
+"terminal.tabFolderName" = "Имя по папке";
+"terminal.closePane" = "Закрыть";
+"terminal.search.placeholder" = "Поиск";
+"terminal.search.tip" = "Поиск в терминале — %@. ↩ или ↓ — следующее, ⇧↩ или ↑ — предыдущее, ⎋ — закрыть";
 
 /* Тема текста (TextTheme) */
 "textTheme.system" = "Системная";

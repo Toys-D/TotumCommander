@@ -41,7 +41,7 @@ final class FileColorRulesTests: XCTestCase {
                         size: 1, isDirectory: false, isHidden: false, isSymlink: false,
                         isAlias: false, symlinkTarget: nil, hardlinkCount: 1,
                         permissions: "rw-r--r--", dateModified: when, dateCreated: when,
-                        dateAdded: added, owner: "dimas", entryCount: 0)
+                        dateAdded: added, owner: "test", entryCount: 0)
     }
 
     // MARK: - По типу
@@ -106,7 +106,7 @@ final class FileColorRulesTests: XCTestCase {
                             fileExtension: (path as NSString).pathExtension, size: 1, isDirectory: folder,
                             isHidden: false, isSymlink: false, isAlias: false, symlinkTarget: nil,
                             hardlinkCount: 1, permissions: "rw-r--r--", dateModified: now, dateCreated: old,
-                            dateAdded: old, owner: "dimas", entryCount: 0)
+                            dateAdded: old, owner: "test", entryCount: 0)
         }
         let home = NSHomeDirectory()
         XCTAssertNotNil(store.color(for: item(home + "/Documents/отчёт.docx"), base: .labelColor),

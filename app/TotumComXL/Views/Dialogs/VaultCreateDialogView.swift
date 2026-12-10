@@ -35,7 +35,7 @@ struct VaultCreateDialogView: View {
                 FCXLFormCard {
                     FCXLFormRow(label: L("vault.create.name")) {
                         FCXLDialogTextField(text: $name, placeholder: L("vault.create.name.hint"),
-                                            focusOnAppear: true)
+                                            focusOnAppear: true, keepsOneLine: true)
                     }
                     FCXLFormRow(label: L("vault.create.size"), showDivider: false) {
                         FCXLDialogTextField(text: $sizeText, placeholder: "1024")

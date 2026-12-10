@@ -278,22 +278,63 @@ enum VaultService {
     private static var openedMounts: [String: String] = [:]
     private static let mountsLock = NSLock()
 
+    /// Тома, которые не хранилища: ответ hdiutil «нет» живёт до подключения или извлечения
+    /// любого тома. Без этой памяти каждый вход в корень флешки ждал hdiutil в главном потоке.
+    private static var notVaults: Set<String> = []
+    /// Растёт с каждой сменой томов: ответ, полученный до смены, в память не попадает.
+    private static var volumesGeneration = 0
+    private static let watchVolumes: Void = {
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            center.addObserver(forName: name, object: nil, queue: nil) { _ in volumesChanged() }
+        }
+    }()
+
     static func noteOpened(mountPoint: String, vault path: String) {
+        let wanted = (mountPoint as NSString).standardizingPath
         mountsLock.lock()
-        openedMounts[(mountPoint as NSString).standardizingPath] =
-            (path as NSString).standardizingPath
+        openedMounts[wanted] = (path as NSString).standardizingPath
+        notVaults.remove(wanted)
+        mountsLock.unlock()
+    }
+
+    /// Тома подключили или извлекли: «не хранилище» спрашивается заново.
+    static func volumesChanged() {
+        mountsLock.lock()
+        notVaults.removeAll()
+        volumesGeneration += 1
         mountsLock.unlock()
     }
 
     /// The vault whose volume this is — checked in memory first, then against hdiutil, so a
     /// vault mounted before the app started still answers.
     static func vaultPath(forMountPoint mountPoint: String) -> String? {
+        vaultPath(forMountPoint: mountPoint, lookup: vaultFromHdiutil)
+    }
+
+    static func vaultPath(forMountPoint mountPoint: String, lookup: (String) -> String?) -> String? {
+        _ = watchVolumes
         let wanted = (mountPoint as NSString).standardizingPath
         mountsLock.lock()
         let remembered = openedMounts[wanted]
+        let knownNot = notVaults.contains(wanted)
+        let generation = volumesGeneration
         mountsLock.unlock()
         if let remembered { return remembered }
+        if knownNot { return nil }
 
+        let found = lookup(wanted)
+        mountsLock.lock()
+        if let found {
+            openedMounts[wanted] = found
+        } else if generation == volumesGeneration {
+            notVaults.insert(wanted)
+        }
+        mountsLock.unlock()
+        return found
+    }
+
+    private static func vaultFromHdiutil(mountPoint wanted: String) -> String? {
         guard let result = try? hdiutil(["info", "-plist"]), result.status == 0,
               let data = result.output.data(using: .utf8),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
@@ -304,11 +345,7 @@ enum VaultService {
                   let entities = image["system-entities"] as? [[String: Any]] else { continue }
             for entity in entities where (entity["mount-point"] as? String)
                 .map({ ($0 as NSString).standardizingPath }) == wanted {
-                let standardized = (imagePath as NSString).standardizingPath
-                mountsLock.lock()
-                openedMounts[wanted] = standardized
-                mountsLock.unlock()
-                return standardized
+                return (imagePath as NSString).standardizingPath
             }
         }
         return nil

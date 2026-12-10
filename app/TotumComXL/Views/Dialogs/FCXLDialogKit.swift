@@ -1029,6 +1029,9 @@ struct FCXLDialogTextField: NSViewRepresentable {
     var onMoveDown: (() -> Void)?
     /// Dots instead of characters — a password.
     var isSecure: Bool = false
+    /// Имя файла, папки, архива: вставленные переносы строк становятся пробелами
+    /// (`OneLineTextField`).
+    var keepsOneLine: Bool = false
     /// Small inline uses (the octal code in the permissions grid) want their own size,
     /// a monospaced face and centred digits; every existing call site keeps the defaults.
     var fontSize: CGFloat = 13
@@ -1036,7 +1039,8 @@ struct FCXLDialogTextField: NSViewRepresentable {
     var alignment: NSTextAlignment = .natural
 
     func makeNSView(context: Context) -> NSTextField {
-        let field: NSTextField = isSecure ? NSSecureTextField(string: text) : NSTextField(string: text)
+        let field: NSTextField = isSecure ? NSSecureTextField(string: text)
+            : keepsOneLine ? OneLineTextField(string: text) : NSTextField(string: text)
         field.placeholderString = placeholder
         field.font = monospaced
             ? .monospacedSystemFont(ofSize: fontSize, weight: .regular)

@@ -26,6 +26,16 @@ final class ArchiveFormatsTests: XCTestCase {
                        S.onUserOpen)
     }
 
+    /// Папка, где архивов немного, читалась вся сразу — и на сетевом томе тоже: открыл «Загрузки»
+    /// на чужом Mac, и по Wi-Fi пошли целые dmg и zip (до 3 ГБ), а переход на свою вкладку ждал,
+    /// пока сеть освободится. На медленном томе целиком не читается никакая папка.
+    func test_папкаЦеликомЧитаетсяТолькоНаБыстромДиске() {
+        XCTAssertTrue(PanelViewModel.prewarmsWholeFolder(archiveCount: 3, slowVolume: false))
+        XCTAssertFalse(PanelViewModel.prewarmsWholeFolder(archiveCount: 3, slowVolume: true),
+                       "сетевой том — только то, на чём задержался курсор")
+        XCTAssertFalse(PanelViewModel.prewarmsWholeFolder(archiveCount: 11, slowVolume: false))
+    }
+
 
     private var bridge: CoreBridgeService!
     private var tmp: String!

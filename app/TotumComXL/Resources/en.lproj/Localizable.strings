@@ -2012,7 +2012,7 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 "network.auth.password" = "Password:";
 "network.auth.remember" = "Remember this password in my keychain";
 "network.auth.rejected" = "The server did not accept that name or password. Try again.";
-"network.auth.guestRefused" = "The server does not admit guests. Sign in with a name and password.";
+"network.auth.guestRefused" = "The server shows guests nothing. Sign in with a name and password.";
 
 /* Свой курсор: рисуемая маска */
 "design.cursor.customMask" = "Custom cursor (mask)";
@@ -2979,15 +2979,32 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "settings.terminal.splitSideBySide" = "Split side by side";
 "settings.terminal.splitStacked" = "Split one above the other";
 "settings.terminal.movePane" = "Go to neighbouring part";
-"settings.terminal.closePane" = "Close part";
-"settings.terminal.newTab" = "New terminal tab";
-"settings.terminal.splitHint" = "These keys work while the cursor is in the terminal. Any part can be split again, borders are dragged with the mouse, exit closes a part. A new terminal is also in the tab menu and on right-click of “+”.";
+"settings.terminal.closePane" = "Close tab, the last one with its part";
+"settings.terminal.newTab" = "New tab in the part";
+"settings.terminal.switchTab" = "Next or previous tab of the part";
+"settings.terminal.look" = "Terminal appearance";
+"settings.terminal.background" = "Background";
+"settings.terminal.foreground" = "Text";
+"settings.terminal.cursor" = "Cursor";
+"settings.terminal.header" = "Bar with search and buttons";
+"settings.terminal.tabColor" = "Tabs";
+"settings.terminal.look.hint" = "One set for the light and dark theme, like the terminal itself. Tabs use the accent colour by default. “Default” in the colour window brings the original back.";
+"settings.terminal.tabHeight" = "Tab height";
+"settings.terminal.tabWidth" = "Largest tab width";
+"terminal.colorDefault" = "Default";
+"settings.terminal.tabByNumber" = "Tab of the part by number";
+"settings.terminal.splitHint" = "These keys work while the cursor is in the terminal. Any part can be split again, borders are dragged with the mouse. Each part has its own tabs: “+” on its bar, exit closes a tab, the last one together with its part. A terminal in a new panel tab is in the tab menu and on right-click of the panel’s “+”.";
 "terminal.copy" = "Copy";
 "terminal.paste" = "Paste";
 "terminal.splitSideBySide" = "Split side by side";
 "terminal.splitStacked" = "Split one above the other";
-"terminal.newTab" = "New Terminal";
-"terminal.closePane" = "Close part";
+"terminal.newTab" = "New Tab";
+"terminal.closeTab" = "Close Tab";
+"terminal.allTabs" = "All tabs";
+"terminal.tabFolderName" = "Name from folder";
+"terminal.closePane" = "Close";
+"terminal.search.placeholder" = "Search";
+"terminal.search.tip" = "Search the terminal — %@. ↩ or ↓ next, ⇧↩ or ↑ previous, ⎋ close";
 
 /* Тема текста (TextTheme) */
 "textTheme.system" = "System";

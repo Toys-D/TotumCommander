@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
@@ -317,6 +318,9 @@ struct FileListThumbnailsView: NSViewRepresentable {
     final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout, NSMenuDelegate {
         var parent: FileListThumbnailsView
         weak var collectionView: ThumbnailsCollectionView?
+        /// Значок программы с сетевого диска приходит из фона (AppIconCache) — клетка до тех
+        /// пор стоит с общим.
+        private var iconWatch: AnyCancellable?
 
         var lastItemCount: Int
         var lastPath: String
@@ -377,6 +381,20 @@ struct FileListThumbnailsView: NSViewRepresentable {
             lastPictureToken = ""
             lastPaintToken = ""
             super.init()
+            iconWatch = NotificationCenter.default.publisher(for: AppIconCache.didLoad)
+                .sink { [weak self] note in
+                    guard let path = note.userInfo?["path"] as? String else { return }
+                    MainActor.assumeIsolated { self?.redrawItem(atPath: path) }
+                }
+        }
+
+        /// Программа получила настоящий значок — пересобрать её клетку. Переименуемую не
+        /// трогаем: пересборка сняла бы поле с набранным; её значок догонит при следующем чтении.
+        private func redrawItem(atPath path: String) {
+            guard let collectionView, parent.renamingPath != path,
+                  let index = parent.viewModel.items.firstIndex(where: { $0.path == path }) else { return }
+            collectionView.reloadItemsSafely(at: [IndexPath(item: index, section: 0)],
+                                             expectedCount: parent.viewModel.items.count)
         }
 
         func numberOfSections(in collectionView: NSCollectionView) -> Int {
@@ -818,7 +836,9 @@ private final class ThumbnailProvider {
                                     upIconScale: upIconScale)
 
         if item.isDirectory || item.name == ".." {
-            cache[cacheKey] = fallback
+            // Программа с сетевого диска пока с общим значком: его не запоминаем, иначе
+            // настоящий, придя из фона, сюда бы уже не попал.
+            if !AppIconCache.isLoading(item.path) { cache[cacheKey] = fallback }
             return fallback
         }
 
@@ -1577,7 +1597,7 @@ final class ThumbnailItemView: NSView, DropRingCell {
             newScale: PanelAppearanceSettings.cursorFontScale(atDistance: cursorDistance))
         representedPath = item.path
         isItemSelected = isSelected
-        displayedName = item.name
+        displayedName = OneLineText.of(item.name)
         displayedIsDirectory = item.isDirectory
         displayedExtension = item.fileExtension
         displayedRuleColor = FileTypeColorPalette.color(for: item,

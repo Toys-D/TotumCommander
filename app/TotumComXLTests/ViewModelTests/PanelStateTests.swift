@@ -20,7 +20,8 @@ final class PanelStateTests: XCTestCase {
         XCTAssertNil(state.remoteSession)
         XCTAssertNil(state.errorMessage)
         XCTAssertNil(state.launchingFilePath)
-        XCTAssertFalse(state.isLoading)
+        XCTAssertFalse(state.isWaitingForListing)
+        XCTAssertFalse(state.isWaitingForNetwork)
     }
 
     // MARK: - Published Change

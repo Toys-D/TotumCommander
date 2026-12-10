@@ -297,7 +297,7 @@ struct PDFMakeDialogView: View {
 
             FCXLFormCard {
                 FCXLFormRow(label: L("pdf.name")) {
-                    FCXLDialogTextField(text: $name, placeholder: suggestedName)
+                    FCXLDialogTextField(text: $name, placeholder: suggestedName, keepsOneLine: true)
                 }
                 FCXLFormRow(label: L("pdf.make.pageSize"), showDivider: false) {
                     FCXLDropdown(
@@ -406,7 +406,7 @@ struct PDFMergeDialogView: View {
 
             FCXLFormCard {
                 FCXLFormRow(label: L("pdf.name"), showDivider: false) {
-                    FCXLDialogTextField(text: $name, placeholder: suggestedName)
+                    FCXLDialogTextField(text: $name, placeholder: suggestedName, keepsOneLine: true)
                 }
             }
             .padding(.horizontal, 20).padding(.bottom, 10)

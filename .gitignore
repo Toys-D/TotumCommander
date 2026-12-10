@@ -77,6 +77,7 @@ design/icon/build/
 third_party/rclone/
 # ffmpeg собирается скриптом scripts/fetch-ffmpeg.sh из исходников — бинарник в истории не нужен.
 third_party/ffmpeg/
+third_party/freetype-nohvf/
 
 # ============================================
 # Рабочие материалы разработки — не для публичного репозитория

@@ -48,6 +48,8 @@ extension PanelViewModel {
         selectedPaths.removeAll()
         cursorIndex = 0
         errorMessage = nil
+        // Недочитанная местная папка панели уже не в счёт — её кружок гаснет.
+        listingWait.cancel()
 
         // Список просят только у подключённого хранилища. Пока подключение в пути (rclone к
         // Google Drive под ограничением квоты идёт полминуты), чтение отвечало «Нет
@@ -65,6 +67,7 @@ extension PanelViewModel {
     func suspendRemote() {
         remoteLoadTask?.cancel()
         remoteLoadTask = nil
+        listingWait.cancel()
         connectingMessage = nil
         if let session = remoteSession {
             session.currentRemotePath = currentPath
@@ -116,6 +119,7 @@ extension PanelViewModel {
     private func finishExitRemote(_ session: RemoteSession) {
         remoteLoadTask?.cancel()
         remoteLoadTask = nil
+        listingWait.cancel()
         connectingMessage = nil
         RemoteEditWatcher.shared.forget(connectionID: session.connection.id)
         session.disconnect()
@@ -155,13 +159,25 @@ extension PanelViewModel {
                          preferCached: Bool = false) {
         remoteLoadTask?.cancel()
         let remotePath = path.isEmpty ? "/" : path
+        var shownFromCache = false
         if preferCached, let session = remoteSession, let cached = session.listings[remotePath] {
             RemoteTrace.log("list from cache \(remotePath): \(cached.count) items")
             applyRemoteListing(cached, remotePath: remotePath, session: session,
                                preferredCursorName: preferredCursorName)
+            shownFromCache = true
+        }
+        // Папка сервера или облака — тот же щелчок и то же ожидание, что у сетевого тома.
+        // Из памяти показанная не ждёт; подключение говорит о себе само, надписью с кружком
+        // в пустой панели.
+        let waitID = UUID()
+        if shownFromCache || connectingMessage != nil {
+            listingWait.cancel()
+        } else {
+            listingWait.begin(waitID)
         }
         remoteLoadTask = Task {
             await loadRemoteDirectory(at: path, preferredCursorName: preferredCursorName)
+            listingWait.end(waitID)
         }
     }
 

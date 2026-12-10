@@ -59,10 +59,10 @@ final class TrashServiceTests: XCTestCase {
 
     func testOneRecordIsRead() throws {
         let url = try writeStore(record(trashName: "report.pdf",
-                                        folder: "Users/dimas/Documents/",
+                                        folder: "Users/test/Documents/",
                                         originalName: "report.pdf"))
         let index = PutBackIndex.parse(url)
-        XCTAssertEqual(index["report.pdf"]?.folder, "Users/dimas/Documents/")
+        XCTAssertEqual(index["report.pdf"]?.folder, "Users/test/Documents/")
         XCTAssertEqual(index["report.pdf"]?.name, "report.pdf")
     }
 
@@ -70,24 +70,24 @@ final class TrashServiceTests: XCTestCase {
     /// and the original name is the one to restore under.
     func testTheOriginalNameSurvivesACollisionSuffix() throws {
         let url = try writeStore(record(trashName: "2.png 01-04-07-125.png",
-                                        folder: "Users/dimas/Documents/АВТО/",
+                                        folder: "Users/test/Documents/АВТО/",
                                         originalName: "2.png"))
         let index = PutBackIndex.parse(url)
         XCTAssertEqual(index["2.png 01-04-07-125.png"]?.name, "2.png")
-        XCTAssertEqual(index["2.png 01-04-07-125.png"]?.folder, "Users/dimas/Documents/АВТО/")
+        XCTAssertEqual(index["2.png 01-04-07-125.png"]?.folder, "Users/test/Documents/АВТО/")
     }
 
     func testCyrillicAndSpacesRoundTrip() throws {
         let url = try writeStore(record(trashName: "Мой отчёт.xlsx",
-                                        folder: "Users/dimas/Рабочий стол/Отчёты 2026/",
+                                        folder: "Users/test/Рабочий стол/Отчёты 2026/",
                                         originalName: "Мой отчёт.xlsx"))
         let index = PutBackIndex.parse(url)
-        XCTAssertEqual(index["Мой отчёт.xlsx"]?.folder, "Users/dimas/Рабочий стол/Отчёты 2026/")
+        XCTAssertEqual(index["Мой отчёт.xlsx"]?.folder, "Users/test/Рабочий стол/Отчёты 2026/")
     }
 
     func testEmojiInANameIsNotTruncated() throws {
         let url = try writeStore(record(trashName: "🎉 party.txt",
-                                        folder: "Users/dimas/Desktop/",
+                                        folder: "Users/test/Desktop/",
                                         originalName: "🎉 party.txt"))
         XCTAssertEqual(PutBackIndex.parse(url)["🎉 party.txt"]?.name, "🎉 party.txt")
     }
@@ -96,12 +96,12 @@ final class TrashServiceTests: XCTestCase {
         var payload = Data()
         for i in 1...50 {
             payload += record(trashName: "file\(i).txt",
-                              folder: "Users/dimas/Documents/dir\(i)/",
+                              folder: "Users/test/Documents/dir\(i)/",
                               originalName: "file\(i).txt")
         }
         let index = PutBackIndex.parse(try writeStore(payload))
         XCTAssertEqual(index.count, 50)
-        XCTAssertEqual(index["file37.txt"]?.folder, "Users/dimas/Documents/dir37/")
+        XCTAssertEqual(index["file37.txt"]?.folder, "Users/test/Documents/dir37/")
     }
 
     // MARK: - Damaged input
@@ -119,7 +119,7 @@ final class TrashServiceTests: XCTestCase {
 
     /// A record cut off mid-way — the exact shape a rewritten cache leaves behind.
     func testATruncatedRecordIsSkippedAndTheRestStillRead() throws {
-        let good = record(trashName: "keep.txt", folder: "Users/dimas/", originalName: "keep.txt")
+        let good = record(trashName: "keep.txt", folder: "Users/test/", originalName: "keep.txt")
         let truncated = (key("cut.txt") + Data("ptbLustr".utf8) + uint32(99)).prefix(40)
         let index = PutBackIndex.parse(try writeStore(good + truncated))
         XCTAssertEqual(index["keep.txt"]?.name, "keep.txt")
@@ -128,7 +128,7 @@ final class TrashServiceTests: XCTestCase {
 
     /// A folder with no matching name record cannot say what to call the restored file.
     func testAHalfRecordIsIgnored() throws {
-        let halfOnly = key("orphan.txt") + Data("ptbLustr".utf8) + ustr("Users/dimas/")
+        let halfOnly = key("orphan.txt") + Data("ptbLustr".utf8) + ustr("Users/test/")
         XCTAssertNil(PutBackIndex.parse(try writeStore(halfOnly))["orphan.txt"])
     }
 
@@ -305,12 +305,12 @@ final class TrashServiceTests: XCTestCase {
     /// имени на диске хранится двоеточием.
     func testARecordWhoseNameIsAPathIsIgnored() throws {
         for name in ["../../evil.txt", "вложенная/папка.txt", "..", "."] {
-            let url = try writeStore(record(trashName: "x.txt", folder: "Users/dimas/",
+            let url = try writeStore(record(trashName: "x.txt", folder: "Users/test/",
                                             originalName: name))
             XCTAssertNil(PutBackIndex.parse(url)["x.txt"], name)
         }
         // Двоеточие — обычная буква имени, такая запись читается.
-        let url = try writeStore(record(trashName: "a:b.txt", folder: "Users/dimas/",
+        let url = try writeStore(record(trashName: "a:b.txt", folder: "Users/test/",
                                         originalName: "a:b.txt"))
         XCTAssertEqual(PutBackIndex.parse(url)["a:b.txt"]?.name, "a:b.txt")
     }
@@ -414,7 +414,7 @@ final class TrashServiceTests: XCTestCase {
         XCTAssertTrue(TrashService.isTrashPath("/TRASH"))
         XCTAssertTrue(TrashService.isTrashPath("/TRASH/anything"))
         XCTAssertFalse(TrashService.isTrashPath("/TRASHCAN"))
-        XCTAssertFalse(TrashService.isTrashPath("/Users/dimas"))
+        XCTAssertFalse(TrashService.isTrashPath("/Users/test"))
     }
 
     /// The home Trash is always in the list; volume ones join it only when they exist.

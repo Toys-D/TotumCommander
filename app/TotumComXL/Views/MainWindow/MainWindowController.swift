@@ -64,23 +64,27 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         self.queueVM = qvm
         self.queuePanelController = OperationQueuePanelController(viewModel: qvm)
 
+        // Вкладки — раньше панелей: панель открывает папку активной вкладки, если вкладка,
+        // активная при выходе, не вернулась.
+        let leftTabsVM = PanelTabsViewModel(panelKey: "left", initialPath: leftInitialPath)
+        let rightTabsVM = PanelTabsViewModel(panelKey: "right", initialPath: rightInitialPath)
+
         let leftVM = PanelViewModel(
             service: bridgeService,
             initialPath: leftInitialPath,
             pathDefaultsKey: "leftPanelPath",
             viewModeDefaultsKey: "leftViewMode",
-            showHiddenFiles: showHiddenFiles
+            showHiddenFiles: showHiddenFiles,
+            launchPath: leftTabsVM.launchPath
         )
         let rightVM = PanelViewModel(
             service: bridgeService,
             initialPath: rightInitialPath,
             pathDefaultsKey: "rightPanelPath",
             viewModeDefaultsKey: "rightViewMode",
-            showHiddenFiles: showHiddenFiles
+            showHiddenFiles: showHiddenFiles,
+            launchPath: rightTabsVM.launchPath
         )
-
-        let leftTabsVM = PanelTabsViewModel(panelKey: "left", initialPath: leftInitialPath)
-        let rightTabsVM = PanelTabsViewModel(panelKey: "right", initialPath: rightInitialPath)
 
         splitVC = MainSplitViewController(
             leftPanel: leftVM, rightPanel: rightVM,
@@ -2430,7 +2434,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         guard let newName = DialogService.shared.showTextInput(
             title: L("context.rename"),
             message: L("rename.message"),
-            defaultValue: item.name,
+            defaultValue: OneLineText.of(item.name),
             confirmButtonTitle: L("rename.confirm"),
             selectNameOnly: true
         ) else { return }
@@ -2440,7 +2444,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
 
     /// Single entry point for actual rename execution (inline + dialog both call this).
     private func executeRename(vm: PanelViewModel, item: FileItem, newName: String) {
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = OneLineText.of(newName).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != item.name else { return }
 
         // Renaming a cut file leaves the pending paste pointing at the old, now-empty path.

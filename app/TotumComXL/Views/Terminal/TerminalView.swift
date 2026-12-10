@@ -46,6 +46,65 @@ enum TerminalInputSourceHelper {
 enum TerminalPalette {
     static let background = NSColor(srgbRed: 45 / 255, green: 50 / 255, blue: 61 / 255, alpha: 1)
     static let paneHeader = NSColor(srgbRed: 58 / 255, green: 64 / 255, blue: 78 / 255, alpha: 1)
+    static let foreground = NSColor(red: 0.8, green: 0.9, blue: 0.8, alpha: 1.0)
+    static let cursor = NSColor.green
+}
+
+/// Как выглядит терминал — из Настроек ▸ Терминал: цвета и размер вкладок. Пустой цвет —
+/// цвет по умолчанию из `TerminalPalette`.
+struct TerminalLook: Equatable {
+    static let backgroundKey = "terminalBackgroundHex"
+    static let foregroundKey = "terminalForegroundHex"
+    static let cursorKey = "terminalCursorHex"
+    static let headerKey = "terminalHeaderHex"
+    static let tabColorKey = "terminalTabColorHex"
+    static let tabHeightKey = "terminalTabHeight"
+    static let tabWidthKey = "terminalTabWidth"
+    static let tabHeightRange: ClosedRange<Double> = 16...32
+    static let tabWidthRange: ClosedRange<Double> = 60...260
+    static let defaultTabHeight: Double = 20
+    static let defaultTabWidth: Double = 140
+
+    var background: NSColor
+    var foreground: NSColor
+    var cursor: NSColor
+    var header: NSColor
+    /// Цвет вкладок; не выбран — цвет акцента приложения.
+    var tabColor: NSColor?
+    var accent: NSColor
+    var tabHeight: CGFloat
+    var tabWidth: CGFloat
+
+    /// Полоса вкладок над частью: вкладки и зазор над ними.
+    var tabStripHeight: CGFloat { tabHeight + 4 }
+    /// Полоса вкладок темнее полоски над частью — вкладки на ней читаются.
+    var tabStrip: NSColor { header.blended(withFraction: 0.35, of: .black) ?? header }
+    var tabFill: NSColor { tabColor ?? accent }
+
+    @MainActor static var current: TerminalLook { read(UserDefaults.standard) }
+
+    /// «По умолчанию» в окне цвета — вернуть исходный цвет терминала.
+    static var resetTitle: String { L("terminal.colorDefault") }
+
+    @MainActor static func read(_ defaults: UserDefaults) -> TerminalLook {
+        func color(_ key: String) -> NSColor? {
+            guard let hex = defaults.string(forKey: key), !hex.isEmpty else { return nil }
+            return PanelAppearanceSettings.optionalNSColor(from: hex)
+        }
+        func number(_ key: String, _ fallback: Double, _ range: ClosedRange<Double>) -> CGFloat {
+            let raw = (defaults.object(forKey: key) as? NSNumber)?.doubleValue ?? fallback
+            return CGFloat(min(range.upperBound, max(range.lowerBound, raw)))
+        }
+        return TerminalLook(
+            background: color(backgroundKey) ?? TerminalPalette.background,
+            foreground: color(foregroundKey) ?? TerminalPalette.foreground,
+            cursor: color(cursorKey) ?? TerminalPalette.cursor,
+            header: color(headerKey) ?? TerminalPalette.paneHeader,
+            tabColor: color(tabColorKey),
+            accent: PanelAppearanceSettings.accentNSColor,
+            tabHeight: number(tabHeightKey, defaultTabHeight, tabHeightRange),
+            tabWidth: number(tabWidthKey, defaultTabWidth, tabWidthRange))
+    }
 }
 
 /// Прокрутка терминала — та же, что у всех списков и текстов системы.
@@ -110,13 +169,20 @@ final class TerminalProcessRegistry {
 /// NSView container that hosts LocalProcessTerminalView from SwiftTerm.
 @MainActor
 final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
-    private var localTermView: LocalProcessTerminalView?
+    private var localTermView: SearchableTerminalView?
+    /// Поиск по тексту этой части — его поле на полоске над ней.
+    private(set) var search: TerminalSearchController?
+    /// Найденное поменялось — для счётчика в поле поиска.
+    var onSearchResult: ((ViewerFindResult) -> Void)?
     /// SwiftTerm's own mouseDown handles selection and never asks for the keyboard, and it is
     /// `public`, not `open`, so it cannot be overridden from here. The terminal typed only
     /// because it grabbed focus once, when its shell started; anything that took focus away
     /// afterwards left no way back short of closing it. A click monitor gives it the
     /// click-to-focus every other input surface has — and the file list now relies on it.
     private var clickFocusMonitor: Any?
+    /// ⌥ при нажатии — выделять самим, даже когда программа в терминале забрала мышь
+    /// (`TerminalClipboard`).
+    private var optionSelectMonitor: Any?
     private var currentDirectory: String = ""
     private var isStarted = false
     private var isFrozen = false
@@ -139,6 +205,8 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        // Цвет терминала и под полями вокруг текста — они часть терминала, а не щель.
+        layer?.backgroundColor = TerminalLook.current.background.cgColor
         registerForDraggedTypes([.fileURL])
     }
 
@@ -218,7 +286,7 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
             // Unfreezing — show terminal and update its frame
             isFrozen = false
             localTermView?.isHidden = false
-            localTermView?.frame = bounds
+            localTermView?.frame = Self.textFrame(in: bounds)
         } else if !isFrozen && frozen {
             // Freezing — hide terminal to prevent expensive relayouts
             isFrozen = true
@@ -229,30 +297,68 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
     override func layout() {
         super.layout()
         if !isFrozen {
-            localTermView?.frame = bounds
+            localTermView?.frame = Self.textFrame(in: bounds)
+            // Новый размер — строки переложились: рамки на новые места, поиск заново.
+            search?.redraw()
+            search?.contentChanged()
         }
     }
+
+    /// Своё имя вкладки этой оболочки; nil — имя по папке.
+    var tabName: String?
+
+    /// Цвета из настроек поменялись — фон, текст и курсор сразу, без перезапуска оболочки.
+    func applyLook(_ look: TerminalLook) {
+        layer?.backgroundColor = look.background.cgColor
+        guard let tv = localTermView else { return }
+        tv.nativeBackgroundColor = look.background
+        tv.nativeForegroundColor = look.foreground
+        tv.caretColor = look.cursor
+        tv.needsDisplay = true
+    }
+
+    /// Поля вокруг текста: слева и сверху — чтобы первая строка не липла к полосе с поиском,
+    /// а буквы — к краю панели.
+    static let textInsets = NSEdgeInsets(top: 6, left: 6, bottom: 0, right: 0)
+
+    /// Где стоит сам терминал внутри своей части.
+    static func textFrame(in bounds: NSRect) -> NSRect {
+        let i = textInsets
+        return NSRect(x: bounds.minX + i.left, y: bounds.minY + i.bottom,
+                      width: max(0, bounds.width - i.left - i.right),
+                      height: max(0, bounds.height - i.top - i.bottom))
+    }
+
+    /// Сам терминал — для поиска и проверок.
+    var terminalView: SearchableTerminalView? { localTermView }
 
     func startTerminal(directory: String) {
         guard !isStarted else { return }
         isStarted = true
         currentDirectory = directory
 
-        let tv = LocalProcessTerminalView(frame: bounds)
+        let tv = SearchableTerminalView(frame: bounds)
         tv.processDelegate = self
 
         // Style: dark background, green text, monospace font
         let termFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         tv.font = termFont
-        tv.nativeBackgroundColor = TerminalPalette.background
-        tv.nativeForegroundColor = NSColor(red: 0.8, green: 0.9, blue: 0.8, alpha: 1.0)
-        tv.caretColor = NSColor.green
+        let look = TerminalLook.current
+        tv.nativeBackgroundColor = look.background
+        tv.nativeForegroundColor = look.foreground
+        tv.caretColor = look.cursor
         tv.caretTextColor = NSColor.black
 
         addSubview(tv)
-        tv.frame = bounds
+        tv.frame = Self.textFrame(in: bounds)
         tv.autoresizingMask = [.width, .height]
         localTermView = tv
+
+        let search = TerminalSearchController(terminalView: tv)
+        search.onResult = { [weak self] in self?.onSearchResult?($0) }
+        tv.onOutput = { [weak search] in search?.contentChanged() }
+        tv.onScroll = { [weak search] in search?.redraw() }
+        self.search = search
 
         // Use SwiftTerm's default environment (TERM, LANG, COLORTERM)
         // plus PATH and HOME for a working shell
@@ -281,6 +387,8 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
         }
 
         installClickToFocus(on: tv)
+        installOptionSelect(on: tv)
+        TerminalClipboard.install(on: tv)
         installContextMenu(on: tv)
         installScroll(on: tv)
     }
@@ -318,6 +426,29 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil
+        }
+        if let optionSelectMonitor {
+            NSEvent.removeMonitor(optionSelectMonitor)
+            self.optionSelectMonitor = nil
+        }
+    }
+
+    /// Программа, забравшая мышь (tmux, htop, mc), получает и протяжку — выделения нет.
+    /// С ⌥ нажатие ей не отдаётся: выделяет сам терминал, ⌘C копирует. Отпустили — мышь
+    /// снова её.
+    private func installOptionSelect(on tv: LocalProcessTerminalView) {
+        guard optionSelectMonitor == nil else { return }
+        optionSelectMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) {
+            [weak tv] event in
+            guard let tv, event.window === tv.window, !tv.isHiddenOrHasHiddenAncestor else { return event }
+            if event.type == .leftMouseDown {
+                guard tv.bounds.contains(tv.convert(event.locationInWindow, from: nil)) else { return event }
+                tv.allowMouseReporting = TerminalClipboard.mouseGoesToProgram(modifiers: event.modifierFlags)
+            } else if !tv.allowMouseReporting {
+                // Отпускание дойдёт до терминала после нас — мышь вернуть программе следом.
+                DispatchQueue.main.async { [weak tv] in tv?.allowMouseReporting = true }
+            }
+            return event
         }
     }
 

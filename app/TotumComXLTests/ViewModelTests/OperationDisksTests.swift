@@ -45,7 +45,7 @@ final class OperationDisksTests: XCTestCase {
     }
 
     func test_дискПути_толькоВнешнийИСетевой() {
-        XCTAssertNil(OperationDisks.exclusiveDisk(for: "/Users/dimas/a.txt", mounts: mounts))
+        XCTAssertNil(OperationDisks.exclusiveDisk(for: "/Users/test/a.txt", mounts: mounts))
         XCTAssertEqual(OperationDisks.exclusiveDisk(for: "/Volumes/USB/Дима/x.zip", mounts: mounts), "disk9")
         XCTAssertEqual(OperationDisks.exclusiveDisk(for: "/Volumes/USB", mounts: mounts), "disk9")
         XCTAssertEqual(OperationDisks.exclusiveDisk(for: "/Volumes/USB 2/x", mounts: mounts), "disk10",

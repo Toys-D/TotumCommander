@@ -12,6 +12,11 @@ final class PanelTabsViewModel: ObservableObject {
     /// active tab still decode, they just come back on the first tab.
     private let activeTabIDKey: String
 
+    /// Папка, которую панели открыть при запуске вместо своей запомненной. Не nil, когда
+    /// активная вкладка не вернулась (терминал, сервер, сетевая папка, уже отключённая):
+    /// запомненная папка панели была её папкой, а подсвечена теперь другая вкладка.
+    private(set) var launchPath: String?
+
     var activeTab: PanelTab { tabs[min(activeIndex, max(tabs.count - 1, 0))] }
 
     /// Подключённые тома: по ним видно, ушла ли вкладка на внешний или сетевой диск.
@@ -54,25 +59,47 @@ final class PanelTabsViewModel: ObservableObject {
     init(panelKey: String, initialPath: String) {
         storageKey = "panelTabs_\(panelKey)"
         activeTabIDKey = "panelTabs_\(panelKey)_activeTabID"
+        let activeID = UserDefaults.standard.string(forKey: activeTabIDKey).flatMap(UUID.init(uuidString:))
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let saved = try? JSONDecoder().decode([PanelTab].self, from: data),
            !saved.isEmpty {
-            // Filter out terminal, remote, and network mount tabs — they don't persist across sessions
-            let directoryTabs = saved.filter { !$0.isTerminal && !$0.isRemote && !$0.isNetworkMount }
-            tabs = directoryTabs.isEmpty ? [PanelTab(path: initialPath)] : directoryTabs
+            let mounts = saved.contains(where: \.isNetworkMount) ? MountTable.entries() : []
+            let restored = Self.restoring(saved, activeID: activeID, isOnNetworkVolume: {
+                VolumeInterfaceDetector.isNetwork($0, among: mounts)
+            })
+            tabs = restored.tabs.isEmpty ? [PanelTab(path: initialPath)] : restored.tabs
+            activeIndex = restored.tabs.isEmpty ? 0 : restored.activeIndex
+            if restored.activeDropped { launchPath = tabs[activeIndex].path }
         } else {
             tabs = [PanelTab(path: initialPath)]
         }
+    }
 
-        // Restore the active tab BY IDENTITY, never by a saved index: the filtering above drops
-        // terminal/remote/network tabs, so positions shift between sessions and a stored index
-        // would point at a different tab (or out of range). Anything unrecognised — no record
-        // yet, or the active tab was one of the dropped kinds — leaves activeIndex at 0.
-        if let idString = UserDefaults.standard.string(forKey: activeTabIDKey),
-           let id = UUID(uuidString: idString),
-           let index = tabs.firstIndex(where: { $0.id == id }) {
-            activeIndex = index
+    /// Какие вкладки вернуть при запуске и какая из них активна.
+    ///
+    /// Терминал и сервер не возвращаются: их сеанс кончился вместе с программой. Сетевая
+    /// вкладка возвращается, если папка сервера всё ещё подключена (`isOnNetworkVolume` — по
+    /// таблице томов, без обращения к серверу); отключённую показать нечем.
+    ///
+    /// Активная — по своему id, не по номеру: невернувшиеся вкладки сдвигают номера. Если
+    /// активная сама не вернулась (`activeDropped`), активной становится та, из которой её
+    /// открыли, иначе ближайшая слева, иначе первая.
+    nonisolated static func restoring(_ saved: [PanelTab], activeID: UUID?,
+                                      isOnNetworkVolume: (String) -> Bool)
+        -> (tabs: [PanelTab], activeIndex: Int, activeDropped: Bool) {
+        let kept = saved.filter {
+            !$0.isTerminal && !$0.isRemote && (!$0.isNetworkMount || isOnNetworkVolume($0.path))
         }
+        guard let activeID, let position = saved.firstIndex(where: { $0.id == activeID }) else {
+            return (kept, 0, false)
+        }
+        if let index = kept.firstIndex(where: { $0.id == activeID }) { return (kept, index, false) }
+        if let origin = saved[position].openedFromTabID,
+           let index = kept.firstIndex(where: { $0.id == origin }) {
+            return (kept, index, true)
+        }
+        let left = saved[..<position].last { tab in kept.contains { $0.id == tab.id } }
+        return (kept, left.flatMap { tab in kept.firstIndex { $0.id == tab.id } } ?? 0, true)
     }
 
     // MARK: - Navigation
@@ -96,7 +123,7 @@ final class PanelTabsViewModel: ObservableObject {
             tabs[activeIndex].colorHex = Self.colorAfterKindChange(tabs[activeIndex].colorHex, to: kind)
         }
         if let net = mount {
-            // Inside a mounted SMB share → "COMPUTER: folder" (e.g. "SERVER_SO: Доки").
+            // Inside a mounted SMB share → "COMPUTER: folder" (e.g. "SERVER_FS: Доки").
             let leaf = (path == net.mountRoot) ? net.share : (path as NSString).lastPathComponent
             tabs[activeIndex].title = "\(net.computer): \(leaf)"
         } else if !tabs[activeIndex].isNetworkMount {
@@ -112,9 +139,9 @@ final class PanelTabsViewModel: ObservableObject {
     nonisolated static func folderTitle(_ path: String,
                                         cloudStorageRoot: String = CloudStorageVolumes.root,
                                         iCloudRoot: String = CloudStatusService.cloudDriveRoot) -> String {
-        let std = URL(fileURLWithPath: path).standardizedFileURL.path
+        let std = PlainPath.of(path)
         let lastComponent = (std as NSString).lastPathComponent
-        if std == URL(fileURLWithPath: iCloudRoot).standardizedFileURL.path { return L("volume.icloud") }
+        if std == PlainPath.of(iCloudRoot) { return L("volume.icloud") }
         if CloudStorageVolumes.isRoot(std, root: cloudStorageRoot),
            let cloud = CloudStorageVolumes.label(forFolder: lastComponent) {
             return cloud
@@ -159,7 +186,7 @@ final class PanelTabsViewModel: ObservableObject {
     ///
     /// Вкладка сетевого тома, ушедшая на обычный диск (вверх из корня тома, по избранному,
     /// по набранному пути), обязана перестать быть сетевой. Иначе она остаётся оранжевой и с
-    /// чужим именем («SERVER_SO: E»), показывая файлы диска C, — а поиск уже открытой вкладки
+    /// чужим именем («SERVER_FS: E»), показывая файлы диска C, — а поиск уже открытой вкладки
     /// тома идёт по пути и эту, ушедшую, не находит. Щелчок по диску в полосе томов сюда не
     /// ведёт: он открывает диск в соседней местной вкладке (`localVolumeOpensElsewhere`).
     ///
@@ -185,7 +212,7 @@ final class PanelTabsViewModel: ObservableObject {
 
     /// Щелчок по местному диску из этой вкладки: открыть диск в соседней местной, а эту
     /// оставить. Так живёт хранилище — и сетевой том так же: иначе оранжевая вкладка
-    /// превращалась в обычную («dimas»), следующий щелчок по тому заводил рядом новую
+    /// превращалась в обычную («test»), следующий щелчок по тому заводил рядом новую
     /// оранжевую, и с каждым переключением вкладок становилось на одну больше.
     nonisolated static func localVolumeOpensElsewhere(from tab: PanelTab, insideRemote: Bool) -> Bool {
         insideRemote || tab.isNetworkMount
@@ -589,8 +616,10 @@ final class PanelTabsViewModel: ObservableObject {
 
     // MARK: - Persistence
 
+    /// Только строка, без вопроса к диску — см. `PlainPath`: пути вкладок лежат и на сетевых
+    /// томах, и щелчок по сетевому диску ждал сервер на каждую вкладку.
     private func normalizePath(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+        PlainPath.of(path)
     }
 
     private func persist() {

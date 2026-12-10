@@ -80,13 +80,13 @@ final class TerminalSplitViewTests: XCTestCase {
         XCTAssertFalse(split.moveFocus(.up), "выше никого нет")
     }
 
-    /// ⌘T — новая вкладка у владельца; у нижней полосы вкладок нет — клавиша уходит дальше.
-    func test_commandT_isPassedOnWithoutOwnerAndHandedToOwnerOtherwise() {
-        XCTAssertFalse(split.perform(keyCode: 17, modifiers: [.command]))
-        var asked: String?
-        split.onNewTerminal = { asked = $0 }
+    /// ⌘T — новая вкладка в этой же части, как в Терминале: и у вкладки панели, и у нижней
+    /// полосы. Вкладку панели она не открывает.
+    func test_commandT_opensTabInsideThisPart() {
         XCTAssertTrue(split.perform(keyCode: 17, modifiers: [.command]))
-        XCTAssertNotNil(asked)
+        XCTAssertEqual(split.tabCount(split.activePane), 2)
+        XCTAssertEqual(split.paneCount, 1, "часть та же")
+        XCTAssertEqual(emptied, 0)
     }
 
     func test_otherKeys_arePassedOn() {
@@ -128,9 +128,7 @@ final class TerminalSplitViewTests: XCTestCase {
         XCTAssertEqual(item(menu, "terminal.splitStacked")?.shortcutHint, "⇧⌘D")
         XCTAssertEqual(item(menu, "terminal.closePane")?.shortcutHint, "⌘W")
         XCTAssertEqual(item(menu, "terminal.copy")?.isEnabled, false, "нечего копировать")
-        XCTAssertNil(item(menu, "terminal.newTab"), "у полосы без вкладок пункта нет")
-        split.onNewTerminal = { _ in }
-        XCTAssertNotNil(item(split.contextMenu(for: split.activePane), "terminal.newTab"))
+        XCTAssertEqual(item(menu, "terminal.newTab")?.shortcutHint, "⌘T")
 
         try XCTUnwrap(item(menu, "terminal.splitStacked")).run()
         XCTAssertEqual(split.paneCount, 2)
@@ -161,12 +159,12 @@ final class TerminalSplitViewTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(split.header(right)).isActive, "активная подкрашена")
         XCTAssertFalse(leftHeader.isActive)
 
-        leftHeader.controls.buttons[1].performClick(nil)   // под низ — левую
+        leftHeader.controls.buttons[2].performClick(nil)   // под низ — левую
         XCTAssertEqual(split.paneCount, 3)
         guard case .split(.sideBySide, let kids, _) = split.arrangement,
               case .split(.stacked, _, _) = kids[0] else { return XCTFail("делилась не левая") }
 
-        try XCTUnwrap(split.header(right)).controls.buttons[2].performClick(nil)   // закрыть правую
+        try XCTUnwrap(split.header(right)).controls.buttons[3].performClick(nil)   // закрыть правую
         XCTAssertNil(split.pane(right))
         XCTAssertNil(split.header(right), "полоска уходит вместе с частью")
     }
@@ -178,6 +176,46 @@ final class TerminalSplitViewTests: XCTestCase {
         XCTAssertFalse(header.controls.isHidden)
     }
 
+    /// Поиск — в полоске своей части: набранное ищется в её терминале, счётчик тут же.
+    func test_searchFieldInHeaderFindsTextOfItsPart() throws {
+        let id = split.activePane
+        let pane = try XCTUnwrap(split.pane(id))
+        let search = try XCTUnwrap(split.header(id)).search
+        spin(0.3)   // оболочка вывела приглашение
+        try XCTUnwrap(pane.terminalView).feed(text: "зонтик-42\r\n")
+
+        search.textField.stringValue = "ЗОНТИК-42"
+        search.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification,
+                                                 object: search.textField))
+
+        XCTAssertEqual(pane.search?.result.count, 1)
+        XCTAssertEqual(search.counter.stringValue, String(format: L("viewer.find.counter"), 1, "1"))
+    }
+
+    /// Команда «Поиск» (⌘F), пока клавиатура в терминале, — в поле поиска его части; Esc
+    /// возвращает клавиатуру терминалу.
+    func test_searchCommand_putsKeyboardIntoFieldAndEscapeReturnsIt() throws {
+        let id = split.activePane
+        let pane = try XCTUnwrap(split.pane(id))
+        let search = try XCTUnwrap(split.header(id)).search
+        XCTAssertTrue(pane.takeKeyboard())
+
+        XCTAssertTrue(TerminalSplitView.openSearch(forKeyboardIn: window))
+        XCTAssertTrue(search.holdsKeyboard, "печатать — в поле поиска")
+        XCTAssertFalse(pane.holdsKeyboard)
+
+        _ = search.control(search.textField, textView: NSTextView(),
+                           doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertTrue(pane.holdsKeyboard, "Esc — назад в терминал")
+    }
+
+    func test_searchCommand_outsideTerminalIsNotOurs() {
+        let list = NSTextView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+        window.contentView?.addSubview(list)
+        window.makeFirstResponder(list)
+        XCTAssertFalse(TerminalSplitView.openSearch(forKeyboardIn: window))
+    }
+
     func test_registryStopsEveryPart() {
         split.perform(keyCode: 2, modifiers: [.command])
         let id = UUID()
@@ -185,5 +223,18 @@ final class TerminalSplitViewTests: XCTestCase {
         TerminalProcessRegistry.shared.terminate(tabID: id)
         spin(0.3)
         XCTAssertEqual(emptied, 0, "остановка владельцем — не повод закрывать вкладку ещё раз")
+    }
+
+    /// Поле поиска не во всю высоту полоски, а первая строка терминала не прижата к полоске.
+    func test_полоска_сЗазорами() throws {
+        let id = split.activePane
+        let header = try XCTUnwrap(split.header(id))
+        header.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(header.search.frame.minY, 3, "сверху у поля зазор")
+        XCTAssertGreaterThanOrEqual(header.bounds.height - header.search.frame.maxY, 3, "и снизу")
+        let pane = try XCTUnwrap(split.pane(id))
+        let text = try XCTUnwrap(pane.terminalView)
+        XCTAssertGreaterThanOrEqual(pane.bounds.maxY - text.frame.maxY, 4, "текст ниже полоски")
+        XCTAssertGreaterThanOrEqual(text.frame.minX, 4, "и не у самого края")
     }
 }

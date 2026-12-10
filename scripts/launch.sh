@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 APP="Totum Commander.app"
 # debug for the everyday run; release.sh sets FCXL_CONFIG=release and FCXL_NO_LAUNCH=1.
 CONFIG="${FCXL_CONFIG:-debug}"
-APP_VERSION="1.24"
+APP_VERSION="1.25"
 # One-time migration from the previous bundle name, so the skeleton (icon, entitlements) carries over.
 [ -d "$APP" ] || { [ -d "TotumComXL.app" ] && mv "TotumComXL.app" "$APP"; } || true
 # A fresh clone has no bundle yet: lay down the skeleton the steps below fill in.
@@ -273,6 +273,35 @@ if [ -n "$GS_BIN" ]; then
             -x "$GS_DEST/bin/gs" \
             -d "$GS_DEST/lib" \
             -p @executable_path/../lib
+        # freetype из Homebrew с 2.15 собрана под новые macOS и ссылается на /usr/lib/libhvf.dylib,
+        # которой в macOS 15 нет: gs там не запустится, а release.sh такой выпуск не пустит.
+        # Ghostscript берёт из freetype только то, что было и в 2.14, — встраиваем сборку без
+        # libhvf: свою копию из third_party/freetype-nohvf (её не унесёт уборка Homebrew), иначе
+        # прежний кег Homebrew без неё.
+        GS_FT="$GS_DEST/lib/libfreetype.6.dylib"
+        if [ -f "$GS_FT" ] && otool -L "$GS_FT" | grep -q '/usr/lib/libhvf.dylib'; then
+            FT_OLD=""
+            for cand in third_party/freetype-nohvf/libfreetype.6.dylib \
+                        /opt/homebrew/Cellar/freetype/*/lib/libfreetype.6.dylib; do
+                [ -f "$cand" ] || continue
+                otool -L "$cand" | grep -q '/usr/lib/libhvf.dylib' && continue
+                FT_OLD="$cand"
+                break
+            done
+            if [ -n "$FT_OLD" ]; then
+                cp "$FT_OLD" "$GS_FT"
+                chmod u+w "$GS_FT"
+                install_name_tool -id @executable_path/../lib/libfreetype.6.dylib "$GS_FT" 2>/dev/null
+                for dep in $(otool -L "$GS_FT" | awk 'NR > 1 { print $1 }' | grep '^/opt/homebrew/'); do
+                    install_name_tool -change "$dep" "@executable_path/../lib/$(basename "$dep")" "$GS_FT" 2>/dev/null
+                done
+                codesign --force --sign - "$GS_FT" 2>/dev/null
+                echo "    freetype without libhvf: $FT_OLD"
+            else
+                echo "    WARNING: freetype needs libhvf (macOS 26+) and no build without it was found —"
+                echo "             put one into third_party/freetype-nohvf/ or the release will refuse"
+            fi
+        fi
         echo "    Ghostscript embedded ($(du -sh "$GS_DEST" | cut -f1))"
     else
         echo "    WARNING: Ghostscript Resource dir not found — EPS preview will not work"

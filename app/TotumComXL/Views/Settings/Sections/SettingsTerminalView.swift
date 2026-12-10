@@ -5,6 +5,13 @@ struct SettingsTerminalView: View {
     @AppStorage(ExternalTerminal.defaultsKey) private var externalTerminal: String = ""
     @AppStorage(TerminalToggleMode.defaultsKey) private var toggleAction: String = TerminalToggleMode.hide.rawValue
     @AppStorage(TerminalScroll.reverseKey) private var reverseScroll = false
+    @AppStorage(TerminalLook.backgroundKey) private var backgroundHex = ""
+    @AppStorage(TerminalLook.foregroundKey) private var foregroundHex = ""
+    @AppStorage(TerminalLook.cursorKey) private var cursorHex = ""
+    @AppStorage(TerminalLook.headerKey) private var headerHex = ""
+    @AppStorage(TerminalLook.tabColorKey) private var tabColorHex = ""
+    @AppStorage(TerminalLook.tabHeightKey) private var tabHeight = TerminalLook.defaultTabHeight
+    @AppStorage(TerminalLook.tabWidthKey) private var tabWidth = TerminalLook.defaultTabWidth
 
     var body: some View {
         Form {
@@ -43,6 +50,26 @@ struct SettingsTerminalView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
+            // Терминал один для светлой и тёмной темы — и цвета у него одни на обе.
+            Section(L("settings.terminal.look")) {
+                colorRow(L("settings.terminal.background"), anchor: "settings.terminal.background",
+                         hex: $backgroundHex, fallback: TerminalPalette.background)
+                colorRow(L("settings.terminal.foreground"), anchor: "settings.terminal.foreground",
+                         hex: $foregroundHex, fallback: TerminalPalette.foreground)
+                colorRow(L("settings.terminal.cursor"), anchor: "settings.terminal.cursor",
+                         hex: $cursorHex, fallback: TerminalPalette.cursor)
+                colorRow(L("settings.terminal.header"), anchor: "settings.terminal.header",
+                         hex: $headerHex, fallback: TerminalPalette.paneHeader)
+                colorRow(L("settings.terminal.tabColor"), anchor: "settings.terminal.tabColor",
+                         hex: $tabColorHex, fallback: PanelAppearanceSettings.accentNSColor)
+                Text(L("settings.terminal.look.hint"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                slider(L("settings.terminal.tabHeight"), anchor: "settings.terminal.tabHeight",
+                       value: $tabHeight, in: TerminalLook.tabHeightRange, step: 1, unit: "pt")
+                slider(L("settings.terminal.tabWidth"), anchor: "settings.terminal.tabWidth",
+                       value: $tabWidth, in: TerminalLook.tabWidthRange, step: 10, unit: "px")
+            }
             Section(L("settings.keys.terminal")) {
                 HStack {
                     Text(L("settings.terminal.shortcut")).settingAnchor("settings.terminal.shortcut")
@@ -62,12 +89,42 @@ struct SettingsTerminalView: View {
                             anchor: "settings.terminal.closePane", keys: ["⌘", "W"])
                 shortcutRow(Text(L("settings.terminal.newTab")),
                             anchor: "settings.terminal.newTab", keys: ["⌘", "T"])
+                shortcutRow(Text(L("settings.terminal.tabByNumber")),
+                            anchor: "settings.terminal.tabByNumber", keys: ["⌥", "1…9"])
+                shortcutRow(Text(L("settings.terminal.switchTab")),
+                            anchor: "settings.terminal.switchTab", keys: ["⇧", "⌘", "[ ]"])
                 Text(L("settings.terminal.splitHint"))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// Строка цвета: название слева, образец справа; сброс возвращает цвет по умолчанию.
+    private func colorRow(_ title: String, anchor: String, hex: Binding<String>,
+                          fallback: NSColor) -> some View {
+        HStack {
+            Text(title).settingAnchor(anchor)
+            Spacer()
+            FCXLColorPicker(hex: hex, allowsReset: true, resetTitle: TerminalLook.resetTitle,
+                            fallback: Color(nsColor: fallback))
+        }
+    }
+
+    /// Ползунок с числом справа — как в Настройках ▸ Вкладки.
+    private func slider(_ title: String, anchor: String, value: Binding<Double>,
+                        in range: ClosedRange<Double>, step: Double, unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).settingAnchor(anchor)
+                Spacer()
+                Text("\(Int(value.wrappedValue)) \(unit)")
+                    .foregroundColor(.secondary)
+                    .frame(width: 50, alignment: .trailing)
+            }
+            Slider(value: value.snapped(to: step), in: range)
+        }
     }
 
     /// Строка клавиши: что делает — слева, клавиши плашками — справа.

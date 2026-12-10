@@ -33,10 +33,12 @@ extension MainWindowController {
     }
 
     /// F9 панель принимает сама; из меню — та же дверь, что у кнопки футера.
-    /// Открыт просмотр с текстом — команда ищет в нём (ViewerFind); иначе — поиск файлов.
+    /// Открыт просмотр с текстом — команда ищет в нём (ViewerFind); клавиатура в терминале —
+    /// в терминале (поле над его частью); иначе — поиск файлов.
     /// F9 панель принимает сама и всегда ищет файлы.
     @objc func menuSearch(_ sender: Any?) {
         if ViewerFindModel.openInViewer() { return }
+        if TerminalSplitView.openSearch(forKeyboardIn: window) { return }
         triggerSearch()
     }
     @objc func menuMkdir(_ sender: Any?) { handleMkdir() }

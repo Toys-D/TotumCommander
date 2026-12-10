@@ -50,6 +50,7 @@ struct PanelVolumeBar: View {
     @State private var render = RenderCache()
 
     final class RenderCache {
+        let disks = VolumeBarDiskCache()
         var key = ""
         var buttons: [VolumeButtonModel] = []
         var activeKey = ""
@@ -134,7 +135,7 @@ struct PanelVolumeBar: View {
     /// Soft accent glow behind the active disk (beauty mode only). An ELLIPTICAL bloom
     /// whose geometry follows the disk's content: it spans the button width (icon + name)
     /// and stays within the short bar height — so "C:" gets a small round glow while a
-    /// wide "D: SERVER_SO: E" gets a long one that runs the length of the label. It fades
+    /// wide "D: SERVER_FS: E" gets a long one that runs the length of the label. It fades
     /// ALL the way to transparent (no shape edge → never a "bounded pill", and it dies out
     /// before the panel border, so the container's clip has nothing hard to slice).
     /// Colour matches the panel cursor (custom or accent); network/remote keep their tint.
@@ -327,7 +328,8 @@ struct PanelVolumeBar: View {
                 Button {
                     if let cloud = vol.cloud {
                         CloudPlaces.hide(cloud)
-                        mountedVolumesRevision &+= 1
+                        // Обе полосы: диски перечитываются по событию, а не по переходу.
+                        NotificationCenter.default.post(name: .volumeBarNeedsRefresh, object: nil)
                         // Убранное облако уносит свои вкладки — как извлечённый диск.
                         NSApp.windows.compactMap { $0.windowController as? MainWindowController }
                             .first?.leaveHiddenCloud(vol.path)
@@ -491,7 +493,7 @@ struct PanelVolumeBar: View {
         decorate("System:", with: bootVolumeName)
     }
 
-    /// "C: dimas" — the letter, then whose home it opens: the home folder's own name on disk
+    /// "C: test" — the letter, then whose home it opens: the home folder's own name on disk
     /// (for an ordinary account that is the short user name). Taken from the folder, not from
     /// NSUserName(), so a home moved elsewhere (CFFIXED_USER_HOME) is named for what it is.
     static func homeLabel(userName: String = (NSHomeDirectory() as NSString).lastPathComponent) -> String {
@@ -514,13 +516,18 @@ struct PanelVolumeBar: View {
     private var volumeButtons: [VolumeButtonModel] {
         let key = "\(mountedVolumesRevision)|\(icloudAvailable)|\(viewModel.currentPath)|\(viewModel.state.insideNetworkBrowser)"
         if render.key == key { return render.buttons }
-        let buttons = computeVolumeButtons()
+        var buttons = render.disks.buttons(revision: mountedVolumesRevision, icloudAvailable: icloudAvailable) {
+            SwitchTrace.step("полоса дисков: обход томов", { computeDiskButtons() })
+        }
+        if let place = Self.networkPlaceButton(currentPath: viewModel.currentPath) { buttons.append(place) }
         render.key = key
         render.buttons = buttons
         return buttons
     }
 
-    private func computeVolumeButtons() -> [VolumeButtonModel] {
+    /// Диски: системный, домашняя папка, облака, подключённые тома. От того, где стоит панель,
+    /// не зависят — см. `VolumeBarDiskCache`.
+    private func computeDiskButtons() -> [VolumeButtonModel] {
         var buttons: [VolumeButtonModel] = []
         let homePath = normalizePath(NSHomeDirectory())
 
@@ -607,7 +614,7 @@ struct PanelVolumeBar: View {
 
                 let displayLabel: String
                 if volume.isNetwork {
-                    // "COMPUTER:share" (e.g. "SERVER_SO:E") — no invented drive letter.
+                    // "COMPUTER:share" (e.g. "SERVER_FS:E") — no invented drive letter.
                     let net = NetworkMountInfo.info(forPath: volume.url.path)
                     let computer = net?.computer ?? (networkHost.isEmpty ? trimmedName : networkHost)
                     let share = net?.share ?? trimmedName
@@ -628,23 +635,24 @@ struct PanelVolumeBar: View {
             }
         }
 
-        // Where the panel is standing when that place is on the network: the list of computers,
-        // or one computer's shares. Neither is a path on any disk, so with no entry of its own
-        // the bar fell back to lighting up "System:" — the boot disk — which is simply untrue.
-        // The entry lives only while the panel is there; opening a share replaces it with the
-        // mounted volume, which already reads "COMPUTER:share".
-        if NetworkBrowserService.isNetworkPath(viewModel.currentPath) {
-            let computer = NetworkBrowserService.computerName(from: viewModel.currentPath)
-            buttons.append(VolumeButtonModel(
-                label: computer ?? L("network.localNetwork"),
-                path: computer.map { NetworkBrowserService.networkRoot + "/" + $0 }
-                    ?? NetworkBrowserService.networkRoot,
-                icon: "network", isEjectable: false, place: .networkBrowser, isNetwork: true))
-        }
-
         // The Trash used to sit here, last, the way it does in the Dock — it lives in the
         // window toolbar now: one Trash for the window instead of one per panel bar.
         return buttons
+    }
+
+    /// Where the panel is standing when that place is on the network: the list of computers,
+    /// or one computer's shares. Neither is a path on any disk, so with no entry of its own
+    /// the bar fell back to lighting up "System:" — the boot disk — which is simply untrue.
+    /// The entry lives only while the panel is there; opening a share replaces it with the
+    /// mounted volume, which already reads "COMPUTER:share". Только по пути — без обхода томов.
+    static func networkPlaceButton(currentPath: String) -> VolumeButtonModel? {
+        guard NetworkBrowserService.isNetworkPath(currentPath) else { return nil }
+        let computer = NetworkBrowserService.computerName(from: currentPath)
+        return VolumeButtonModel(
+            label: computer ?? L("network.localNetwork"),
+            path: computer.map { NetworkBrowserService.networkRoot + "/" + $0 }
+                ?? NetworkBrowserService.networkRoot,
+            icon: "network", isEjectable: false, place: .networkBrowser, isNetwork: true)
     }
 
     // MARK: - Active Volume Detection
@@ -658,20 +666,20 @@ struct PanelVolumeBar: View {
         let buttons = volumeButtons
         let key = render.key + "|" + viewModel.currentPath
         if render.activeKey == key { return render.activeLabel }
-        let label = activeLabel(currentPath: viewModel.currentPath, buttons: buttons)
+        let label = Self.activeLabel(currentPath: viewModel.currentPath, buttons: buttons)
         render.activeKey = key
         render.activeLabel = label
         return label
     }
 
     /// Выбор активного диска: самый длинный путь кнопки, внутри которого стоит панель.
-    private func activeLabel(currentPath rawPath: String, buttons: [VolumeButtonModel]) -> String {
+    nonisolated static func activeLabel(currentPath rawPath: String, buttons: [VolumeButtonModel]) -> String {
         var bestLabel = "System:"
         var bestPathLength = -1
-        let currentPath = normalizePath(rawPath)
+        let currentPath = PlainPath.of(rawPath)
         for button in buttons {
-            let normalizedPath = normalizePath(button.path)
-            guard isSameOrDescendant(currentPath, basePath: normalizedPath) else { continue }
+            let normalizedPath = PlainPath.of(button.path)
+            guard currentPath == normalizedPath || currentPath.hasPrefix(normalizedPath + "/") else { continue }
             if normalizedPath.count > bestPathLength {
                 bestPathLength = normalizedPath.count
                 bestLabel = button.label
@@ -739,13 +747,9 @@ struct PanelVolumeBar: View {
 
     // MARK: - Helpers
 
+    /// Только строка, без вопроса к диску — см. `PlainPath`.
     private func normalizePath(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
-    }
-
-    private func isSameOrDescendant(_ path: String, basePath: String) -> Bool {
-        let normalized = normalizePath(basePath)
-        return path == normalized || path.hasPrefix(normalized + "/")
+        PlainPath.of(path)
     }
 
     private func driveLabel(for index: Int) -> String {
@@ -771,6 +775,25 @@ struct PanelVolumeBar: View {
 }
 
 // MARK: - Models
+
+/// Кнопки дисков — один обход подключённых томов на событие тома (подключили, извлекли,
+/// переименовали, iCloud включили), а не на каждый переход.
+///
+/// Обход спрашивает каждый том, сетевой тоже, — в главном потоке. Раньше он шёл при каждом
+/// переходе в любую папку, и пока сетевой том занят (по нему идёт чтение), переключение
+/// вкладки ждало сеть почти секунду.
+final class VolumeBarDiskCache {
+    private var key: String?
+    private var cached: [VolumeButtonModel] = []
+
+    func buttons(revision: Int, icloudAvailable: Bool, read: () -> [VolumeButtonModel]) -> [VolumeButtonModel] {
+        let key = "\(revision)|\(icloudAvailable)"
+        if key == self.key { return cached }
+        cached = read()
+        self.key = key
+        return cached
+    }
+}
 
 struct VolumeButtonModel {
     let label: String

@@ -289,9 +289,8 @@ final class PanelViewController: NSViewController,
     private var monitorHandledClickTime: Date = .distantPast
 
     // Launch spinner (small floating window following cursor)
-    private var launchSpinnerWindow: NSWindow?
-    private var launchSpinnerMouseMonitor: Any?
-    private var launchSpinnerLocalMonitor: Any?
+    /// Кружок у указателя: запуск программы, образ диска, ожидание сети.
+    private let cursorSpinner = CursorSpinner()
 
     // SwiftUI hosted bars
     private var tabBarHosting: NSHostingView<PanelTabsBarView>!
@@ -1161,12 +1160,15 @@ final class PanelViewController: NSViewController,
                 return event
             }
 
-            // Check if click is inside the file list area (detailed OR brief/thumbnails)
+            // Check if click is inside the file list area (detailed OR brief/thumbnails).
+            // Только видимого: терминал и монитор стоят на месте списка, а спрятанный под ними
+            // список щелчка не получает и панель не активирует — щелчок в терминал оставлял
+            // активной другую панель, и монитор открывался там.
             let locInScroll = self.scrollView.convert(event.locationInWindow, from: nil)
-            let clickIsOnDetailedList = self.scrollView.bounds.contains(locInScroll)
+            let clickIsOnDetailedList = !self.scrollView.isHidden && self.scrollView.bounds.contains(locInScroll)
 
             var clickIsOnAlternateList = false
-            if let alt = self.alternateHosting {
+            if let alt = self.alternateHosting, !alt.isHidden {
                 let locInAlt = alt.convert(event.locationInWindow, from: nil)
                 clickIsOnAlternateList = alt.bounds.contains(locInAlt)
             }
@@ -1567,6 +1569,17 @@ final class PanelViewController: NSViewController,
                              columnIndexes: IndexSet(integer: iconColumn))
     }
 
+    /// Перерисовать значок одной строки: её программа получила настоящий значок. Только
+    /// столбец значка — поле переименования живёт в столбце имени и не страдает.
+    private func redrawIcon(ofPath path: String) {
+        guard let tableView,
+              let row = viewModel.items.firstIndex(where: { $0.path == path }),
+              row < tableView.numberOfRows,
+              let iconColumn = tableView.tableColumns.firstIndex(where: { $0.identifier.rawValue == "icon" })
+        else { return }
+        tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: iconColumn))
+    }
+
     /// Холсты краткого вида внутри его SwiftUI-обёртки.
     private static func briefCanvases(in view: NSView) -> [BriefCollectionView] {
         view.subviews.flatMap { sub -> [BriefCollectionView] in
@@ -1655,6 +1668,17 @@ final class PanelViewController: NSViewController,
     /// if not yet available (SwiftUI layout pending), retries once after layout pass.
     func claimFirstResponder() {
         guard let window = view.window else { return }
+        // Клавиатура — тому, что панель показывает. Спрятанный под терминалом или монитором
+        // список её не получает: Tab на такую панель уводил нажатия в невидимый список, и F8
+        // удалил бы файл, которого не видно.
+        if isMonitorMode, let host = monitorHosting {
+            window.makeFirstResponder(host)
+            return
+        }
+        if let id = activeTerminalID, let terminal = terminalContainers[id], !terminal.isHidden {
+            terminal.focusActivePane()
+            return
+        }
         if viewModel.viewMode == .detailed {
             window.makeFirstResponder(tableView)
             return
@@ -2168,6 +2192,15 @@ final class PanelViewController: NSViewController,
             .sink { [weak self] _ in self?.reloadTableAfterEntrance() }
             .store(in: &cancellables)
 
+        // Значок программы с сетевого диска приходит из фона (AppIconCache), строка до тех
+        // пор стоит с общим. Уведомление шлётся с главного потока.
+        NotificationCenter.default.publisher(for: AppIconCache.didLoad)
+            .sink { [weak self] note in
+                guard let path = note.userInfo?["path"] as? String else { return }
+                MainActor.assumeIsolated { self?.redrawIcon(ofPath: path) }
+            }
+            .store(in: &cancellables)
+
         // Observe items changes (PanelData subject)
         viewModel.data.dataDidChange
             .receive(on: RunLoop.main)
@@ -2341,10 +2374,16 @@ final class PanelViewController: NSViewController,
 
         // Show the floating cursor spinner while a network computer's shares are being
         // listed (smbutil view + possible auth) — so the click doesn't feel dead.
-        viewModel.state.$isListingNetworkShares
+        // Ожидание сети — список папок компьютера, подключение папки, список папки сетевого
+        // тома или сервера — держит кружок, пока ждём, без срока: большая папка идёт и
+        // дольше пяти секунд страховки запуска.
+        viewModel.state.$isWaitingForNetwork
+            .combineLatest(viewModel.state.$isWaitingForListing)
+            .map { $0 || $1 }
+            .removeDuplicates()
             .receive(on: RunLoop.main)
-            .sink { [weak self] listing in
-                if listing { self?.showLaunchSpinner() } else { self?.hideLaunchSpinner() }
+            .sink { [weak self] waiting in
+                if waiting { self?.cursorSpinner.show(.network) } else { self?.cursorSpinner.hide(.network) }
             }
             .store(in: &cancellables)
     }
@@ -2356,6 +2395,9 @@ final class PanelViewController: NSViewController,
     }
 
     func handleSelectTab(_ index: Int, preferredCursorPath: String? = nil) {
+        SwitchTrace.begin("вкладка \(tabsVM.activeIndex + 1)→\(index + 1)"
+                          + (viewModel.currentPathIsNetworkVolume ? " (с сетевой)" : ""))
+        defer { SwitchTrace.mark("обработчик вкладки готов") }
         // One controller serves every tab, so nothing else takes the bubble down on a switch.
         endQuickFilter()
         let wasRemote = viewModel.insideRemote
@@ -2554,6 +2596,12 @@ final class PanelViewController: NSViewController,
     /// Вкладки терминала этой панели — по порядку.
     var terminalTabIDs: [UUID] { tabsVM.tabs.filter(\.isTerminal).map(\.id) }
 
+    /// Видно ли сейчас что-нибудь из терминалов панели — для проверок.
+    var showsTerminal: Bool { terminalContainers.values.contains { !$0.isHidden } }
+
+    /// Виден ли список файлов — для проверок.
+    var showsFileList: Bool { !scrollView.isHidden || alternateHosting?.isHidden == false }
+
     /// Терминал, который панель показывает сейчас.
     var visibleTerminalTabID: UUID? { tabsVM.activeTab.isTerminal ? tabsVM.activeTab.id : nil }
 
@@ -2623,7 +2671,6 @@ final class PanelViewController: NSViewController,
         term.translatesAutoresizingMaskIntoConstraints = false
         // Последняя часть закрыта (⌘W или exit) — закрывается и вкладка.
         term.onEmpty = { [weak self] in self?.closeTerminalTab(id: tabID) }
-        term.onNewTerminal = { [weak self] directory in self?.openNewTerminalTab(directory: directory) }
         view.addSubview(term)
 
         NSLayoutConstraint.activate([
@@ -2647,6 +2694,8 @@ final class PanelViewController: NSViewController,
             container.isHidden = true
         }
         activeTerminalID = nil
+        // Монитор открыт — список остаётся под ним спрятанным, иначе проступает сквозь него.
+        guard !isMonitorMode else { return }
         // Restore visibility based on current view mode:
         // scrollView only in detailed mode, alternateHosting in others.
         let isDetailed = (viewModel.viewMode == .detailed)
@@ -2670,6 +2719,9 @@ final class PanelViewController: NSViewController,
         endQuickFilter()
         scrollView.isHidden = true
         alternateHosting?.isHidden = true
+        // Терминал вкладки тоже уходит из-под монитора: фон монитора прозрачный, и текст
+        // терминала проступал сквозь него. Оболочка работает дальше.
+        for container in terminalContainers.values { container.isHidden = true }
         monitorService.start()
         // Esc inside the monitor closes it via the same toggle the toolbar button uses.
         let host = NSHostingView(rootView: AnyView(
@@ -2708,10 +2760,16 @@ final class PanelViewController: NSViewController,
         monitorHosting?.removeFromSuperview()
         monitorHosting = nil
         monitorService.stop()
+        isMonitorMode = false
+        // Монитор открывали поверх терминала — терминал и возвращается, с клавиатурой.
+        if let id = activeTerminalID, let terminal = terminalContainers[id] {
+            terminal.isHidden = false
+            if isActivePanel { focusTerminal(in: terminal) }
+            return
+        }
         let isDetailed = (viewModel.viewMode == .detailed)
         scrollView.isHidden = !isDetailed
         alternateHosting?.isHidden = false
-        isMonitorMode = false
         // The monitor hosted SwiftUI controls (search field, action buttons) that took the
         // window's first responder; after removing it the file list no longer receives keys or
         // F-shortcuts. Return keyboard focus to this panel's list. Retry async so alternate
@@ -3192,76 +3250,13 @@ final class PanelViewController: NSViewController,
 
     // MARK: - Launch Spinner (floating near cursor)
 
+    /// Запуск программы: кружок «на время» — ответа о запуске может и не быть.
     private func showLaunchSpinner() {
-        guard launchSpinnerWindow == nil else { return }
-
-        let size: CGFloat = 28
-        let mouseLocation = NSEvent.mouseLocation
-
-        let window = NSWindow(
-            contentRect: NSRect(origin: Self.spinnerOrigin(mouse: mouseLocation, size: size),
-                                size: NSSize(width: size, height: size)),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
-        window.isOpaque = false
-        window.isReleasedWhenClosed = false   // ARC owns it (see SearchWindow bug)
-        window.backgroundColor = .clear
-        window.level = .floating
-        window.ignoresMouseEvents = true
-        window.hasShadow = false
-
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: size, height: size))
-        container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
-        container.layer?.cornerRadius = size / 2
-
-        let spinner = NSProgressIndicator(frame: NSRect(x: 4, y: 4, width: size - 8, height: size - 8))
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.startAnimation(nil)
-        spinner.appearance = NSAppearance(named: .darkAqua)
-        container.addSubview(spinner)
-
-        window.contentView = container
-        window.orderFront(nil)
-        launchSpinnerWindow = window
-
-        // Follow the cursor
-        launchSpinnerMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]) { [weak self] _ in
-            guard let win = self?.launchSpinnerWindow else { return }
-            win.setFrameOrigin(Self.spinnerOrigin(mouse: NSEvent.mouseLocation, size: size))
-        }
-        // Also track inside our own app
-        launchSpinnerLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]) { [weak self] event in
-            if let win = self?.launchSpinnerWindow {
-                win.setFrameOrigin(Self.spinnerOrigin(mouse: NSEvent.mouseLocation, size: size))
-            }
-            return event
-        }
-
-        // Safety timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
-            self?.hideLaunchSpinner()
-        }
-    }
-
-    private static func spinnerOrigin(mouse: NSPoint, size: CGFloat) -> NSPoint {
-        NSPoint(x: mouse.x + 16, y: mouse.y - size - 2)
+        cursorSpinner.show(.launch, hidingAfter: 5)
     }
 
     private func hideLaunchSpinner() {
-        if let monitor = launchSpinnerMouseMonitor {
-            NSEvent.removeMonitor(monitor)
-            launchSpinnerMouseMonitor = nil
-        }
-        if let local = launchSpinnerLocalMonitor {
-            NSEvent.removeMonitor(local)
-            launchSpinnerLocalMonitor = nil
-        }
-        launchSpinnerWindow?.orderOut(nil)
-        launchSpinnerWindow = nil
+        cursorSpinner.hide(.launch)
     }
 
     // MARK: - Collection View Lookup
@@ -3753,7 +3748,8 @@ final class PanelViewController: NSViewController,
             return
         }
         renamingItem = item
-        renameText = item.name
+        // Имя с переносами строк — в поле уже одной строкой: Enter сохраняет его исправленным.
+        renameText = OneLineText.of(item.name)
 
         if viewModel.viewMode == .detailed {
             startDetailedInlineRename(for: item)
@@ -3776,7 +3772,9 @@ final class PanelViewController: NSViewController,
     /// Commit rename — called from Enter key or OK button (all modes).
     private func commitInlineRename() {
         guard let item = renamingItem else { return }
-        let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Имя с переносами строк (вставили многострочное или так назван сам файл) — одной
+        // строкой: F2 и Enter на таком файле и чинят его имя.
+        let trimmed = OneLineText.of(renameText).trimmingCharacters(in: .whitespacesAndNewlines)
 
         endInlineRenameUI()
 
@@ -3838,7 +3836,7 @@ final class PanelViewController: NSViewController,
         guard let cellView = tableView.view(atColumn: nameColIdx, row: row, makeIfNecessary: false) as? NSTableCellView else { return }
 
         let field = InlineRenameTextField(frame: .zero)
-        field.stringValue = item.name
+        field.stringValue = renameText
         InlineRenameLook.apply(to: field, font: InlineRenameLook.font(matching: (cellView as? NameCellView)?.label.font))
         field.isEditable = true
         field.delegate = self
@@ -5148,7 +5146,9 @@ final class PanelViewController: NSViewController,
     /// that renders without its dot reads as untagged.
     private func decoratedName(for item: FileItem, font: NSFont, color: NSColor) -> NSAttributedString {
         // Branch view shows WHERE in the subtree the file lives — the subpath is the name.
-        let shownName = item.branchPath ?? item.name
+        // Перенос строки в имени — пробелом: иначе имя рисуется в несколько строк поверх
+        // соседних.
+        let shownName = OneLineText.of(item.branchPath ?? item.name)
         let base: NSMutableAttributedString
         if item.isSymlink {
             let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
@@ -6282,11 +6282,17 @@ final class PanelViewController: NSViewController,
         // isMonitorMode stale, so retire the monitor first.
         if isMonitorMode { hideMonitor() }
         let isDetailed = (mode == .detailed)
+        // Вид сменили, пока на месте списка терминал (полоса сортировки остаётся под рукой; и
+        // первый вид приходит следующим тактом, когда терминал уже может стоять): список
+        // готовится, но остаётся спрятанным. Иначе он ложился под терминал — щелчок в терминал
+        // считался щелчком в список и панель не становилась активной, — а краткий вид и вовсе
+        // рисовался поверх терминала.
+        let terminalShown = activeTerminalID.flatMap { terminalContainers[$0] }.map { !$0.isHidden } ?? false
 
         if isDetailed {
             // Remove alternate hosting from view hierarchy completely
             removeAlternateHosting()
-            scrollView.isHidden = false
+            scrollView.isHidden = terminalShown
             // The scrollView was hidden until now, so re-tile before reloading to recompute the
             // content height against the just-reactivated bottom constraint. Then re-clamp the
             // scroll to the cursor: without this, a stale offset left over from before could
@@ -6306,6 +6312,7 @@ final class PanelViewController: NSViewController,
             // Hide scrollView, show alternate hosting
             scrollView.isHidden = true
             installAlternateHosting()
+            alternateHosting?.isHidden = terminalShown
             if isActivePanel {
                 // Delay: SwiftUI needs one layout pass to create the internal NSCollectionView
                 DispatchQueue.main.async { [weak self] in

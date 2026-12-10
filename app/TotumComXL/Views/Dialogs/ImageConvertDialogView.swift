@@ -120,7 +120,7 @@ struct ImageConvertDialogView: View {
                             FCXLFormRow(label: L("convert.subfolder"), showDivider: false) {
                                 FCXLDialogTextField(text: $options.subfolderName,
                                                     placeholder: L("convert.subfolder.default"),
-                                                    onSubmit: rebuild)
+                                                    onSubmit: rebuild, keepsOneLine: true)
                             }
                             .onChange(of: options.subfolderName) { _ in rebuild() }
                         }

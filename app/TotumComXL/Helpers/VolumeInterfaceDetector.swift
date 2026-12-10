@@ -53,8 +53,60 @@ enum VolumeInterfaceDetector {
     /// сетевым томом. nil в ответе — определять как обычно.
     nonisolated(unsafe) static var override: ((String) -> VolumeInterfaceInfo?)?
 
+    /// Лежит ли `path` на сетевом томе — тот же признак, что у `detect` (не «свой» том), но
+    /// без вопроса к самому тому: таблицу томов ядро отдаёт из памяти (MNT_NOWAIT), к серверу
+    /// не обращаются. Для частых вопросов с главного потока — по строке списка.
+    /// Только с главного потока: getmntinfo держит общий буфер.
+    @MainActor
+    static func isOnNetworkVolume(_ path: String) -> Bool {
+        if let info = override?(path) { return info.busType == .network }
+        var mounts: UnsafeMutablePointer<statfs>?
+        let count = Int(getmntinfo(&mounts, MNT_NOWAIT))
+        guard let mounts, count > 0 else { return false }
+        var longest = -1
+        var isNetwork = false
+        for index in 0..<count {
+            var entry = mounts[index]
+            let mountPoint = withUnsafeBytes(of: &entry.f_mntonname) {
+                String(cString: $0.bindMemory(to: CChar.self).baseAddress!)
+            }
+            let inside = mountPoint == "/" || path == mountPoint || path.hasPrefix(mountPoint + "/")
+            guard inside, mountPoint.count > longest else { continue }
+            longest = mountPoint.count
+            isNetwork = entry.f_flags & UInt32(MNT_LOCAL) == 0
+        }
+        return isNetwork
+    }
+
+    /// Лежит ли `path` на сетевом томе из `entries` — самый длинный путь тома, внутри которого
+    /// он лежит. Только строки: к тому не обращаются.
+    nonisolated static func isNetwork(_ path: String, among entries: [MountTable.Entry]) -> Bool {
+        var longest = -1
+        var isNetwork = false
+        for entry in entries {
+            let mountPoint = entry.path
+            let inside = mountPoint == "/" || path == mountPoint || path.hasPrefix(mountPoint + "/")
+            guard inside, mountPoint.count > longest else { continue }
+            longest = mountPoint.count
+            isNetwork = !entry.isLocal
+        }
+        return isNetwork
+    }
+
+    private static var networkInfo: VolumeInterfaceInfo {
+        VolumeInterfaceInfo(
+            busType: .network, isFast: false,
+            displayName: L("volume.iface.network"),
+            modeDescription: L("volume.iface.network.mode"),
+            filesystem: "Network", isReadOnlyNTFS: false)
+    }
+
     static func detect(forPath path: String) -> VolumeInterfaceInfo {
         if let info = override?(path) { return info }
+        // Сетевой том — по таблице томов, без вопроса к серверу: `URL(fileURLWithPath:)` ниже
+        // спрашивает том, папка ли это, и на сетевом томе главный поток ждал ответа до секунды
+        // на каждом переходе в папку и переключении на сетевую вкладку.
+        if isNetwork(path, among: MountTable.entries()) { return networkInfo }
         let url = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [.volumeIsInternalKey, .volumeIsLocalKey, .volumeURLKey]
         guard let values = try? url.resourceValues(forKeys: keys) else {
@@ -68,11 +120,7 @@ enum VolumeInterfaceDetector {
 
         // Network drive → slow
         if values.volumeIsLocal == false {
-            return VolumeInterfaceInfo(
-                busType: .network, isFast: false,
-                displayName: L("volume.iface.network"),
-                modeDescription: L("volume.iface.network.mode"),
-                filesystem: "Network", isReadOnlyNTFS: false)
+            return networkInfo
         }
 
         // Get mount point for caching

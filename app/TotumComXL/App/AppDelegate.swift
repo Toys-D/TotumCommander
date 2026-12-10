@@ -45,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Подвисания главного потока — в журнал (SwitchTrace): откуда бы ни пришли.
+        SwitchTrace.watchMainThread()
         watchForTermination()
         // Выход по просьбе macOS или Dock проходит и при открытых настройках (QuitRequest).
         QuitRequest.settingsWindow = { [weak self] in self?.settingsWindowController?.window }

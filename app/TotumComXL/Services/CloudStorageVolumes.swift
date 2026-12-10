@@ -55,9 +55,10 @@ enum CloudStorageVolumes {
 
     /// Корень облачного диска: выше него лежит служебная папка CloudStorage, куда «..»
     /// вести не должно, как и из корня iCloud Drive.
+    /// Только строки: путь может лежать на сетевом томе, и вопрос к нему ждал бы сервер.
     static func isRoot(_ path: String, root: String = root) -> Bool {
-        let std = URL(fileURLWithPath: path).standardizedFileURL.path
-        let base = URL(fileURLWithPath: root).standardizedFileURL.path
+        let std = PlainPath.of(path)
+        let base = PlainPath.of(root)
         return (std as NSString).deletingLastPathComponent == base && std != base
     }
 }

@@ -11,6 +11,8 @@ enum MountTable {
         let path: String
         /// Вид файловой системы: smbfs, apfs…
         let type: String
+        /// Свой том (не сетевой): флаг MNT_LOCAL.
+        var isLocal = true
     }
 
     static func entries() -> [Entry] {
@@ -23,7 +25,7 @@ enum MountTable {
             let source = withUnsafeBytes(of: &item.f_mntfromname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
             let path = withUnsafeBytes(of: &item.f_mntonname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
             let type = withUnsafeBytes(of: &item.f_fstypename) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
-            return Entry(source: source, path: path, type: type)
+            return Entry(source: source, path: path, type: type, isLocal: item.f_flags & UInt32(MNT_LOCAL) != 0)
         }
     }
 

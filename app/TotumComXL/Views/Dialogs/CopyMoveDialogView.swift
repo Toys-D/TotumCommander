@@ -53,7 +53,8 @@ struct CopyMoveDialogView: View {
                             focusOnAppear: true,
                             initialSelection: .baseName,
                             onSubmit: { confirm() },
-                            onCancel: { session.cancel() }
+                            onCancel: { session.cancel() },
+                            keepsOneLine: true
                         )
                     } else {
                         ForEach(items.prefix(5), id: \.path) { item in

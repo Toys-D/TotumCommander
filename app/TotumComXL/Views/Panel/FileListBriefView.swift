@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -437,6 +438,9 @@ struct FileListBriefView: NSViewRepresentable {
     final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout, NSMenuDelegate {
         var parent: FileListBriefView
         weak var collectionView: BriefCollectionView?
+        /// Значок программы с сетевого диска приходит из фона (AppIconCache) — клетка до тех
+        /// пор стоит с общим.
+        private var iconWatch: AnyCancellable?
 
         var lastItemCount: Int
         var lastPath: String
@@ -495,6 +499,20 @@ struct FileListBriefView: NSViewRepresentable {
             lastRenameText = parent.renameText
             lastAppearanceToken = parent.appearanceToken()
             super.init()
+            iconWatch = NotificationCenter.default.publisher(for: AppIconCache.didLoad)
+                .sink { [weak self] note in
+                    guard let path = note.userInfo?["path"] as? String else { return }
+                    MainActor.assumeIsolated { self?.redrawItem(atPath: path) }
+                }
+        }
+
+        /// Программа получила настоящий значок — пересобрать её клетку. Переименуемую не
+        /// трогаем: пересборка сняла бы поле с набранным; её значок догонит при следующем чтении.
+        private func redrawItem(atPath path: String) {
+            guard let collectionView, parent.renamingPath != path,
+                  let index = parent.viewModel.items.firstIndex(where: { $0.path == path }) else { return }
+            collectionView.reloadItemsSafely(at: [IndexPath(item: index, section: 0)],
+                                             expectedCount: parent.viewModel.items.count)
         }
 
         /// Positions the feathered cursor at the cursor item (beauty mode), or hides it.
@@ -1592,7 +1610,7 @@ final class BriefItemView: NSView, DropRingCell {
             newScale: PanelAppearanceSettings.cursorFontScale(atDistance: cursorDistance))
         representedPath = item.path
         isItemSelected = isSelected
-        displayedName = item.name
+        displayedName = OneLineText.of(item.name)
         displayedIsDirectory = item.isDirectory
         displayedIsSymlink = item.isSymlink
         displayedIsHardlink = item.isHardlink
@@ -1675,7 +1693,8 @@ final class BriefItemView: NSView, DropRingCell {
             nameLabel.isHidden = false
             lockView.isHidden = false
             newsView.isHidden = false
-            let parts = BriefNameLayout.parts(for: item.name, isDirectory: item.isDirectory)
+            // Перенос строки в имени — пробелом, как в подробном виде.
+            let parts = BriefNameLayout.parts(for: OneLineText.of(item.name), isDirectory: item.isDirectory)
             displayedBaseName = parts.baseName
             displayedVaultUnlocked = (item.name != ".." && VaultService.isVault(item.path))
                 ? VaultService.isMountedFast(item.path) : nil

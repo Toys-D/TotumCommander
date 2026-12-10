@@ -53,7 +53,8 @@ struct PackDialogView: View {
                             focusOnAppear: true,
                             initialSelection: .baseName,
                             onSubmit: { confirm() },
-                            onCancel: { session.cancel() }
+                            onCancel: { session.cancel() },
+                            keepsOneLine: true
                         )
                     }
                     LabeledContent(L("pack.folderPath")) {

@@ -212,3 +212,29 @@ final class VaultServiceTests: XCTestCase {
         XCTAssertFalse(VaultService.isVault("/дом/папка"))
     }
 }
+
+/// Хранилище ли том, спрашивается у hdiutil — это отдельная программа, десятки миллисекунд в
+/// главном потоке. Раньше «нет» не запоминалось, и каждый вход в корень любого тома (вкладка
+/// на флешке, переключение на неё) снова ждал hdiutil.
+final class VaultMountLookupTests: XCTestCase {
+
+    private let mountPoint = "/Volumes/TEST-\(UUID().uuidString)"
+
+    func test_нетЗапоминаетсяДоСменыТомов() {
+        var asked = 0
+        let lookup = { (_: String) -> String? in asked += 1; return nil }
+        XCTAssertNil(VaultService.vaultPath(forMountPoint: mountPoint, lookup: lookup))
+        XCTAssertNil(VaultService.vaultPath(forMountPoint: mountPoint + "/", lookup: lookup))
+        XCTAssertEqual(asked, 1, "второй раз — из памяти")
+        VaultService.volumesChanged()
+        XCTAssertNil(VaultService.vaultPath(forMountPoint: mountPoint, lookup: lookup))
+        XCTAssertEqual(asked, 2, "том подключили или извлекли — спросить заново")
+    }
+
+    func test_открытоеХранилищеНаходитсяИПослеОтвета_нет() {
+        XCTAssertNil(VaultService.vaultPath(forMountPoint: mountPoint, lookup: { _ in nil }))
+        VaultService.noteOpened(mountPoint: mountPoint, vault: "/Users/test/Secret.sparsebundle")
+        XCTAssertEqual(VaultService.vaultPath(forMountPoint: mountPoint, lookup: { _ in nil }),
+                       "/Users/test/Secret.sparsebundle")
+    }
+}

@@ -157,7 +157,7 @@ Each panel has its own tabs. The "File ▸ Tabs" menu and the right button on a 
 | Action | How |
 |---|---|
 | New tab | ⌘T, "+" on the tab bar |
-| New terminal | In the tab menu, by right-clicking "+" or with ⌘T inside a terminal (section 10). |
+| New terminal | In the tab menu or by right-clicking "+" (section 10). ⌘T inside a terminal opens a tab within the terminal. |
 | Close | ⌘W, the cross. Pinned tabs do not close. |
 | Next / previous | ⌃⇥ / ⌃⇧⇥ |
 | Pin / unpin | A pinned tab does not close and is narrower. A terminal tab cannot be pinned. |
@@ -177,7 +177,7 @@ Tabs come in four kinds: a folder, a **terminal** (section 10), a **remote conne
 
 | Key | Operation | Details |
 |---|---|---|
-| F2 | Rename | Right in the list. ↩ confirms, ⎋ cancels. A name with `/` is refused. If another file already has the name, you can replace it (the old one is deleted) or take a numbered name, “hair (1).svg”; with a folder — only the numbered name. Changing just the case (`hair` → `Hair`) works. While a copy is running, F2 sends it to the queue. |
+| F2 | Rename | Right in the list. ↩ confirms, ⎋ cancels. A name with `/` is refused. If another file already has the name, you can replace it (the old one is deleted) or take a numbered name, “hair (1).svg”; with a folder — only the numbered name. Changing just the case (`hair` → `Hair`) works. While a copy is running, F2 sends it to the queue. Multi-line text pasted into a name becomes one line; a file already named with line breaks is shown on one line in the list, and F2 then ↩ fixes its name. |
 | F3 | View | Section 6. |
 | F4 | Edit | Section 7. |
 | F5 | Copy to the other panel | A dialog with the destination folder (any path can be typed), a "To queue (F2)" button and a "Don’t show this dialog again" checkbox. |
@@ -397,9 +397,17 @@ The command "Tools ▸ Uninstall the program…" or F8 on a single `.app` (or th
 
 The footer button and "View ▸ Terminal". Where it opens — by setting: **ask**, **at the bottom of the window**, **in the active panel**, **in the left** or **in the right** (as a panel tab). With "ask" a menu appears, and the choice can be remembered. ⌘` again and the terminal button, by the setting in "Settings ▸ Terminal", either **hide** the terminal — what runs in it keeps running, and the next press brings it back exactly as it was — or **close** it and stop everything running in it. The terminal takes your shell from the $SHELL variable (zsh by default) and starts in the panel's current folder. While the terminal has focus, the F-keys and the ⌃ menu shortcuts do not leak into file operations.
 
-**Several terminals.** As many terminal tabs as you like, in either panel: "New terminal" in the tab menu, a right-click on "+" in the tab bar, or ⌘T inside a terminal.
+**Several terminals.** As many terminal tabs as you like, in either panel: "New terminal" in the tab menu or a right-click on "+" in the tab bar. From a terminal, ⌘] and ⌘[ go to the next and previous terminal of the window in a circle — in the left panel, the right one, at the bottom, through every part of split ones; the panel you land in becomes active. A click into a terminal makes its panel active too.
 
-**Splitting into parts.** Any terminal, the bottom one too, can be split: ⌘D side by side, ⇧⌘D one above the other. Any part can be split again; the borders are dragged with the mouse. ⌥⌘ with the arrows moves to the neighbouring part; ⌘W or `exit` closes a part. A new part opens in the folder its neighbour's shell is in. The keys work while the cursor is in the terminal, in any keyboard layout. There is no need to memorise them: above every part sits a slim strip with "split" and "close" buttons, and a right-click opens a menu (copy, paste, split, new terminal, close) that shows the keys next to each item.
+**Tabs inside a terminal.** Every part of a terminal has its own tabs, as in macOS Terminal: each holds its own shell, one is shown, the rest keep running. A new tab — "+" on the strip above the part, ⌘T, or "New Tab" in the right-click menu; it opens in the folder the shell is in. With two tabs or more, a tab bar appears above the part: a click selects, the cross closes, **⌥1…⌥9** picks a tab by number (while there is one tab, ⌥ with a digit goes to the shell), ⇧⌘] and ⇧⌘[ go to the neighbouring one. A tab is named after its shell's folder; give it your own name with a double-click on the tab or right-click ▸ "Rename Tab", and an empty name or "Name from folder" brings the folder name back. Tabs shrink with the window, but never below the first word of their name; when they don't fit, an arrow on the right lists every tab of the part. ⌘W and "×" on the strip close the tab shown, the last one together with its part.
+
+**Splitting into parts.** Any terminal, the bottom one too, can be split: ⌘D side by side, ⇧⌘D one above the other. Any part can be split again; the borders are dragged with the mouse. ⌥⌘ with the arrows moves to the neighbouring part; `exit` and ⌘W close a tab of the part, the last one together with the part. A new part opens in the folder its neighbour's shell is in. The keys work while the cursor is in the terminal, in any keyboard layout. There is no need to memorise them: above every part sits a slim strip with "new tab", "split" and "close" buttons, and a right-click opens a menu (copy, paste, new tab, split, close) that shows the keys next to each item.
+
+**Searching the terminal.** On the left of the strip above every part is a search field; ⌘F (the key of the Search command) puts the cursor into it while the cursor is in the terminal. As you type, every match in that part lights up, scrolled-back history included; the one shown is brighter and the terminal scrolls to it, with a counter like "2 of 15" beside it. ↩ or ↓ goes to the next match, ⇧↩ or ↑ to the previous one, ⎋ clears the query and returns to the terminal. Letter case does not matter. New output is searched too. A very narrow part has no field, only the buttons.
+
+**Copying.** Select text with the mouse — ⌘C or right-click ▸ "Copy". If the terminal runs a program that takes the mouse for itself (tmux, mc, vim with the mouse on), select with **⌥** held — then the terminal selects, as in iTerm2. And what such a program copies on its own (tmux, vim — with OSC 52) lands on the Mac clipboard. A program in the terminal cannot read your clipboard.
+
+The system monitor opened in a panel with a terminal covers it completely; the terminal keeps running underneath and gets the keyboard back when the monitor closes.
 
 A file dropped into the terminal is typed into the line as its path, and the keyboard goes to the terminal at once; dropped from Finder, it also brings the window forward.
 
@@ -425,7 +433,7 @@ A server opens in a panel tab. Everything works as with a folder: browsing, copy
 - rclone is built into the program; nothing needs installing. By default Google Drive connects with rclone's shared key; Google is switching it off in 2026, after which you need your own — enter it in **Settings ▸ Network ▸ Google Drive — your own key** (it also says where to get one). The key applies to new connections: remove a Google Drive connected earlier and add it again.
 
 ### 11.3. Local network and network drives
-**Local network** — browse computers, choose a share, sign in as a guest or by name with the password remembered in the Keychain. Computers are found two ways: Macs and network storage announce themselves over Bonjour, and Windows computers are found by asking every address on the subnet about file sharing — the same on every Mac. On the first browse macOS asks for the Local Network permission; without it the list stays empty, and the program says so. **Connect network drive** — an address `smb://…`, `afp://…`, `nfs://…`, a list of recent ones and examples. The mounted volume opens in its own tab with an orange icon and stays there while you walk the local disks (section 3); **Settings ▸ Tabs** can make it open in the current tab instead. What is put into the open folder on the server itself, the panel shows by itself: macOS passes on the server's notifications, and if the server sends none, the panel checks with it every few seconds.
+**Local network** — browse computers, choose a share, sign in as a guest or by name with the password remembered in the Keychain. The program signs in the way Finder does: if the computer's password is already saved — in Finder or in the program — the shares open at once, with no window. The sign-in window appears only when the password is unknown, and when a computer shows a guest nothing (a Mac does exactly that); the login typed holds while the program is open, for both the share list and mounting. A computer is known by its name, not its address: a Mac that moved from cable to Wi‑Fi stays the same computer with its login. While the server answers, a spinner turns by the pointer; switching between a network tab and your own ones does not wait for the network — the remembered list shows at once and is refreshed when the server answers. Computers are found two ways: Macs and network storage announce themselves over Bonjour, and Windows computers are found by asking every address on the subnet about file sharing — the same on every Mac. On the first browse macOS asks for the Local Network permission; without it the list stays empty, and the program says so. **Connect network drive** — an address `smb://…`, `afp://…`, `nfs://…`, a list of recent ones and examples. The mounted volume opens in its own tab with an orange icon and stays there while you walk the local disks (section 3); **Settings ▸ Tabs** can make it open in the current tab instead. What is put into the open folder on the server itself, the panel shows by itself: macOS passes on the server's notifications, and if the server sends none, the panel checks with it every few seconds.
 
 ### 11.4. Clouds through their own apps
 Google Drive, OneDrive, Dropbox, Box, pCloud and Yandex Disk can be connected without rclone — through the vendors' own apps. A cloud you are signed in to in such an app (the folders macOS keeps in Library/CloudStorage, a pCloud volume, a Yandex Disk folder in your home) takes its place in the volume bar by itself, as an ordinary place: no API quotas and no second sign-in; iCloud Drive works the same way. The eject button on such a cloud only moves it from the bar into the network menu, where one click brings it back.
@@ -507,7 +515,8 @@ The colours of the interface, cursor and tabs, the file-colour rules and the fol
 - **Open terminal in** — ask, the bottom of the window, the active, left or right panel.
 - **⌘` and terminal button** — hide the terminal (what runs in it keeps running) or close and stop it.
 - **External terminal** — what opens "Open in Terminal"; only installed terminals are listed.
-- **Keys** — ⌘D and ⇧⌘D split the terminal, ⌥⌘ with the arrows moves to the neighbouring part, ⌘W closes a part, ⌘T opens a new terminal in a tab (section 10).
+- **Terminal look** — colours of the background, text, cursor, the strip with the search field, and tabs (tabs default to the accent colour); "Default" in the colour window brings the original back. Sliders — tab height and largest tab width. Everything changes at once, shells are not restarted; on a light strip the search field and icons turn dark.
+- **Keys** — ⌘D and ⇧⌘D split the terminal, ⌥⌘ with the arrows moves to the neighbouring part, ⌘T opens a tab in the part, ⌘W closes a tab (the last one with its part), ⌥1…⌥9 and ⇧⌘] ⇧⌘[ pick a tab of the part, ⌘] and ⌘[ go to another terminal of the window (section 10).
 
 ### List view
 - **Sorting** — the default field and direction; "Remember sorting in every folder" (section 2.2).
@@ -605,7 +614,9 @@ Version and build, developer, company, licence, repository, contact, an "All rel
 | ⌘I | Properties |
 | ⌘P | Command palette (there ⌘↩ — to the tunnel) |
 | ⌘` | Terminal |
-| ⌘T / ⌘D / ⇧⌘D / ⌥⌘←↑↓→ / ⌘W | In the terminal: new terminal, split side by side, one above the other, to the neighbouring part, close the part |
+| ⌘D / ⇧⌘D / ⌥⌘←↑↓→ | In the terminal: split side by side, one above the other, to the neighbouring part |
+| ⌘T / ⌘W / ⌥1…⌥9 / ⇧⌘] ⇧⌘[ | In the terminal: new tab in the part, close the tab, tab by number, neighbouring tab |
+| ⌘] / ⌘[ | From a terminal — the next and previous terminal of the window |
 | ⌃U | Swap panels |
 | ⇧⌘N | Connect to server |
 | ⌘, | Settings |

@@ -12,7 +12,7 @@ import XCTest
 final class VolumeBarLabelTests: XCTestCase {
 
     func testTheHomeButtonSaysWhoseHomeItIs() {
-        XCTAssertEqual(PanelVolumeBar.homeLabel(userName: "dimas"), "C: dimas")
+        XCTAssertEqual(PanelVolumeBar.homeLabel(userName: "test"), "C: test")
     }
 
     func testTheSystemButtonSaysWhichDiskTheMacBootedFrom() {
@@ -23,10 +23,10 @@ final class VolumeBarLabelTests: XCTestCase {
     /// The letter comes FIRST, the way every external disk is written — so the column of buttons
     /// reads down its letters instead of down a jumble of names.
     func testTheLetterLeadsTheName() {
-        for label in [PanelVolumeBar.homeLabel(userName: "dimas"),
+        for label in [PanelVolumeBar.homeLabel(userName: "test"),
                       PanelVolumeBar.systemLabel(bootVolumeName: "Macintosh HD")] {
             XCTAssertTrue(label.contains(": "), "\(label) must read as letter, then name")
-            XCTAssertFalse(label.hasPrefix("dimas"), "the name must not lead")
+            XCTAssertFalse(label.hasPrefix("test"), "the name must not lead")
         }
     }
 

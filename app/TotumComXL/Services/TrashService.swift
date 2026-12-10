@@ -374,7 +374,7 @@ private extension Data {
 }
 
 private extension String {
-    /// "Users/dimas/Documents/" → "Users/dimas/Documents". The records carry a trailing slash;
+    /// "Users/test/Documents/" → "Users/test/Documents". The records carry a trailing slash;
     /// the home Trash writes no leading one, an external disk's Trash does ("/Photos/2024/").
     func trimmingSlashes() -> String {
         var text = self

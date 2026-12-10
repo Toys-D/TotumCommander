@@ -108,6 +108,61 @@ final class FileListBriefViewTests: XCTestCase {
         withExtendedLifetime(window) {}
     }
 
+    /// Программа на сетевом диске: клетка сразу с общим значком, настоящий приходит из фона и
+    /// встаёт в клетку сам.
+    func test_программаНаСетевомДиске_настоящийЗначокПриходитВКлетку() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("fcxl-net-icon-\(UUID().uuidString)")
+        try fm.createDirectory(at: root.appendingPathComponent("Программа.app"), withIntermediateDirectories: true)
+        let base = root.path
+        VolumeInterfaceDetector.override = { path in
+            guard path.hasPrefix(base) || path.hasPrefix("/private" + base) else { return nil }
+            return VolumeInterfaceInfo(busType: .network, isFast: false, displayName: "Network",
+                                       modeDescription: "", filesystem: "smbfs", isReadOnlyNTFS: false)
+        }
+        let gate = DispatchSemaphore(value: 0)
+        let real = NSImage(size: NSSize(width: 7, height: 7))
+        real.addRepresentation(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 7, pixelsHigh: 7, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!)
+        AppIconCache.forget()
+        AppIconCache.fetch = { _ in gate.wait(); return real }
+        defer {
+            gate.signal()
+            AppIconCache.fetch = AppIconCache.systemFetch
+            VolumeInterfaceDetector.override = nil
+            AppIconCache.forget()
+            try? fm.removeItem(at: root)
+        }
+        let keys = ["neticon.\(UUID().uuidString)", "neticonm.\(UUID().uuidString)"]
+        addTeardownBlock { for key in keys { UserDefaults.standard.removeObject(forKey: key) } }
+        let vm = PanelViewModel(service: CoreBridgeService(), initialPath: root.path,
+                                pathDefaultsKey: keys[0], viewModeDefaultsKey: keys[1], showHiddenFiles: true)
+        addTeardownBlock { [weak vm] in MainActor.assumeIsolated { vm?.stopWatching() } }
+        let host = NSHostingView(rootView: makeBriefView(viewModel: vm))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 260),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        let probe = try DropRingProbe(host: host, viewModel: vm, expectedCount: 2)
+
+        func shownIsReal() throws -> Bool {
+            let index = try XCTUnwrap(vm.items.firstIndex { $0.name == "Программа.app" })
+            let cell = try XCTUnwrap(probe.collectionView.item(at: IndexPath(item: index, section: 0))?.view)
+            let icon = try XCTUnwrap(cell.subviews.compactMap { ($0 as? LiftImageView)?.image }.first)
+            return icon.representations.first?.pixelsWide == 7
+        }
+        XCTAssertFalse(try shownIsReal(), "пока система отвечает — общий значок")
+
+        let done = expectation(forNotification: AppIconCache.didLoad, object: nil) {
+            ($0.userInfo?["path"] as? String)?.hasSuffix("/Программа.app") == true
+        }
+        gate.signal()
+        wait(for: [done], timeout: 2)
+        probe.settle()
+        XCTAssertTrue(try shownIsReal(), "настоящий значок встал в клетку")
+        withExtendedLifetime(window) {}
+    }
+
     /// Ответ Spotlight о новом внутри приходит, когда список уже на экране, и меняет только
     /// знак у папки. Счётчик обязан появиться сразу, а не после щелчка по панели.
     func test_счётчикНовогоВнутриПоявляетсяБезСменыСписка() throws {

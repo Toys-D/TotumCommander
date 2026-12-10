@@ -7,35 +7,35 @@ import XCTest
 /// в настоящем родителе папки, а не на полке, откуда пришёл.
 final class ShelfReturnTests: XCTestCase {
 
-    private let shelved = ["/Users/dimas/Проекты/Сайт", "/Volumes/Диск/Фото"]
+    private let shelved = ["/Users/test/Проекты/Сайт", "/Volumes/Диск/Фото"]
 
     func test_входСПолкиВЕёПапку_Запоминается() {
-        XCTAssertEqual(ShelfReturn.entry(onShelf: true, destination: "/Users/dimas/Проекты/Сайт",
+        XCTAssertEqual(ShelfReturn.entry(onShelf: true, destination: "/Users/test/Проекты/Сайт",
                                          shelved: shelved),
-                       "/Users/dimas/Проекты/Сайт")
+                       "/Users/test/Проекты/Сайт")
     }
 
     /// Уйти с полки можно и по адресу, и во вкладку — это не вход в папку полки.
     func test_уходСПолкиНеВЕёПапку_НеСчитается() {
-        XCTAssertNil(ShelfReturn.entry(onShelf: true, destination: "/Users/dimas/Другое",
+        XCTAssertNil(ShelfReturn.entry(onShelf: true, destination: "/Users/test/Другое",
                                        shelved: shelved))
-        XCTAssertNil(ShelfReturn.entry(onShelf: false, destination: "/Users/dimas/Проекты/Сайт",
+        XCTAssertNil(ShelfReturn.entry(onShelf: false, destination: "/Users/test/Проекты/Сайт",
                                        shelved: shelved), "панель и не стояла на полке")
     }
 
     /// Главное: из той самой папки «..» ведёт на полку.
     func test_изПапкиПолки_НаверхЗначитНаПолку() {
-        XCTAssertTrue(ShelfReturn.leadsBackToShelf(currentPath: "/Users/dimas/Проекты/Сайт",
-                                                   entry: "/Users/dimas/Проекты/Сайт"))
-        XCTAssertTrue(ShelfReturn.leadsBackToShelf(currentPath: "/Users/dimas/Проекты/Сайт/",
-                                                   entry: "/Users/dimas/Проекты/Сайт"),
+        XCTAssertTrue(ShelfReturn.leadsBackToShelf(currentPath: "/Users/test/Проекты/Сайт",
+                                                   entry: "/Users/test/Проекты/Сайт"))
+        XCTAssertTrue(ShelfReturn.leadsBackToShelf(currentPath: "/Users/test/Проекты/Сайт/",
+                                                   entry: "/Users/test/Проекты/Сайт"),
                       "косая на конце не мешает")
     }
 
     /// Из вложенной папки «..» — как обычно, на уровень выше; на полку — только из той,
     /// в которую с неё вошли.
     func test_изВложенной_НаверхКакОбычно() {
-        let entry = "/Users/dimas/Проекты/Сайт"
+        let entry = "/Users/test/Проекты/Сайт"
         XCTAssertFalse(ShelfReturn.leadsBackToShelf(currentPath: entry + "/css", entry: entry))
         XCTAssertTrue(ShelfReturn.keepsEntry(after: entry + "/css", entry: entry),
                       "но полка при этом помнится")
@@ -44,10 +44,10 @@ final class ShelfReturnTests: XCTestCase {
 
     /// Вышли за пределы папки любым другим путём — полка забыта.
     func test_уходЗаПределы_ПолкаЗабывается() {
-        let entry = "/Users/dimas/Проекты/Сайт"
-        XCTAssertFalse(ShelfReturn.keepsEntry(after: "/Users/dimas/Проекты", entry: entry),
+        let entry = "/Users/test/Проекты/Сайт"
+        XCTAssertFalse(ShelfReturn.keepsEntry(after: "/Users/test/Проекты", entry: entry),
                        "настоящий родитель — уже не внутри")
-        XCTAssertFalse(ShelfReturn.keepsEntry(after: "/Users/dimas/Проекты/Сайт2", entry: entry),
+        XCTAssertFalse(ShelfReturn.keepsEntry(after: "/Users/test/Проекты/Сайт2", entry: entry),
                        "похожее имя — не вложенность")
         XCTAssertFalse(ShelfReturn.keepsEntry(after: "/tmp", entry: entry))
     }

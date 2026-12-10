@@ -7,7 +7,7 @@ import XCTest
 final class TypedPathTests: XCTestCase {
 
     func test_кавычкиПоКраямУбираются() {
-        let path = "/Users/dimas/Documents/tryClodCode/Vishni/Правки"
+        let path = "/Users/test/Documents/tryClodCode/Vishni/Правки"
         for wrapped in ["'\(path)'", "\"\(path)\"", "  '\(path)'\n", "‘\(path)’", "“\(path)”", "«\(path)»",
                         "'\"\(path)\"'", "'\(path)", "\(path)'", "`\(path)`"] {
             XCTAssertEqual(TypedPath.cleaned(wrapped), path, wrapped)

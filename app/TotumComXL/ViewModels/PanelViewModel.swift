@@ -755,7 +755,15 @@ final class PanelViewModel: ObservableObject {
     private var directoryDetailsTask: Task<Void, Never>?
     private var folderSizeTask: Task<Void, Never>?
     private var folderSizeRequestID: UUID?
-    private var directoryLoadRequestID: UUID?
+    private var directoryLoadRequestID: UUID? {
+        // Новое чтение, вид корзины или полки, найденные файлы — прежнего чтения больше не
+        // ждём. Ожидание нового чтения начинается следом, уже с его номером.
+        didSet {
+            if let pending = listingWait.pending, pending != directoryLoadRequestID { listingWait.cancel() }
+        }
+    }
+    /// Ожидание списка папки с сети, видимое человеку (кружок у указателя).
+    let listingWait = ListingWaitIndicator()
     private var directoryCaches: [String: DirectoryCache] = [:]
     /// Дата папки и время, снятые ПЕРЕД чтением того списка, что сейчас на экране.
     ///
@@ -852,6 +860,9 @@ final class PanelViewModel: ObservableObject {
     private func loadNetworkDirectory(at path: String) async {
         state.insideNetworkBrowser = true
         stopFSWatcher()
+        // Недочитанная папка (человек не дождался сетевой и пошёл в «Сеть») не ляжет поверх
+        // обзора, и её кружок гаснет.
+        dropPendingDirectoryLoad()
 
         if path == NetworkBrowserService.networkRoot {
             // Level 1: show discovered computers
@@ -903,9 +914,14 @@ final class PanelViewModel: ObservableObject {
             // Level 3: mount specific share → navigate to real filesystem
             state.insideNetworkBrowser = false
             removeNetworkObserver()
-            if let mountPath = await NetworkBrowserService.shared.mountShare(
+            // Подключение папки — секунда, а у спящего компьютера и дольше: тот же кружок,
+            // что при списке папок.
+            state.isWaitingForNetwork = true
+            let mounted = await NetworkBrowserService.shared.mountShare(
                 computerName: shareInfo.computer, shareName: shareInfo.share
-            ) {
+            )
+            state.isWaitingForNetwork = false
+            if let mountPath = mounted {
                 NSLog("[FCXL-NAV] share '%@/%@' mounted → navigating to '%@' (exists=%d)",
                       shareInfo.computer, shareInfo.share, mountPath, directoryStillExists(mountPath) ? 1 : 0)
                 if let onNetworkShareMounted {
@@ -924,12 +940,12 @@ final class PanelViewModel: ObservableObject {
         }
 
         if let computerName = NetworkBrowserService.computerName(from: path) {
-            // Level 2: show shares on this computer (reads Keychain for auth).
+            // Level 2: show shares on this computer.
             // Listing (smbutil view + possible auth) can take a few seconds — show the
             // cursor spinner so the click doesn't feel like nothing happened.
-            state.isListingNetworkShares = true
+            state.isWaitingForNetwork = true
             let result = await NetworkBrowserService.shared.listShares(computerName: computerName)
-            state.isListingNetworkShares = false
+            state.isWaitingForNetwork = false
             // «Отмена» во входе — это «я передумал», а не «папок нет»: панель возвращается
             // туда, откуда пришла, к списку компьютеров. Раньше она оставалась в пустой
             // папке, и выглядело это так, будто сеть исчезла.
@@ -1429,7 +1445,8 @@ final class PanelViewModel: ObservableObject {
          initialPath: String,
          pathDefaultsKey: String,
          viewModeDefaultsKey: String,
-         showHiddenFiles: Bool) {
+         showHiddenFiles: Bool,
+         launchPath: String? = nil) {
         self.service = service
         operationsService = FileOperationsService(bridgeService: service)
         self.pathDefaultsKey = pathDefaultsKey
@@ -1457,7 +1474,10 @@ final class PanelViewModel: ObservableObject {
         data.sortField = startingSort.field
         data.sortAscending = startingSort.ascending
 
-        let resolvedInitialPath = defaults.string(forKey: pathDefaultsKey) ?? initialPath
+        // `launchPath` — папка активной вкладки, когда та, что была активной, не вернулась
+        // после перезапуска (`PanelTabsViewModel.launchPath`): запомненная папка панели —
+        // её, и подсветка вкладки разошлась бы с тем, что в панели.
+        let resolvedInitialPath = launchPath ?? defaults.string(forKey: pathDefaultsKey) ?? initialPath
         state.currentPath = resolvedInitialPath
         if let storedColumns = defaults.array(forKey: visibleColumnsDefaultsKey) as? [String] {
             let parsedColumns = Set(storedColumns.compactMap(PanelColumn.init(rawValue:)))
@@ -1506,6 +1526,7 @@ final class PanelViewModel: ObservableObject {
         data.selectionDidChange
             .sink { [weak self] in self?.recomputeSelectedStatus() }
             .store(in: &cancellables)
+        listingWait.onChange = { [weak self] waiting in self?.state.isWaitingForListing = waiting }
 
         canPersistState = true
         // Первое чтение папки. Если запомненная папка лежит в охраняемой системой — Рабочий
@@ -2123,9 +2144,7 @@ final class PanelViewModel: ObservableObject {
         if Self.isHomeDirectory(currentPath) { return }
         // The same boundary for iCloud Drive: the ".." row is already gone from the listing,
         // and Backspace must not be a back door into "Mobile Documents" either.
-        if URL(fileURLWithPath: currentPath).standardizedFileURL.path
-            == URL(fileURLWithPath: CloudStatusService.cloudDriveRoot)
-                .standardizedFileURL.path { return }
+        if PlainPath.of(currentPath) == PlainPath.of(CloudStatusService.cloudDriveRoot) { return }
         // И для облаков в CloudStorage (Google Drive for desktop и прочие): выше — служебная папка.
         if CloudStorageVolumes.isRoot(currentPath) { return }
 
@@ -2622,6 +2641,10 @@ final class PanelViewModel: ObservableObject {
     }
 
     private func directoryStillExists(_ path: String) -> Bool {
+        Self.folderExists(path)
+    }
+
+    nonisolated static func folderExists(_ path: String) -> Bool {
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
     }
@@ -2630,12 +2653,36 @@ final class PanelViewModel: ObservableObject {
     /// to its disk root; a removed/ejected disk falls back to the home folder
     /// (landing in "/Volumes" or "/" would be useless).
     private func nearestExistingAncestor(of path: String) -> String {
+        Self.nearestExistingFolder(above: path)
+    }
+
+    nonisolated static func nearestExistingFolder(above path: String) -> String {
         var p = (path as NSString).deletingLastPathComponent
         while !p.isEmpty && p != "/" && p != "/Volumes" {
-            if directoryStillExists(p) { return p }
+            if folderExists(p) { return p }
             p = (p as NSString).deletingLastPathComponent
         }
         return NSHomeDirectory()
+    }
+
+    /// Сетевая папка перед чтением: есть ли она и какой даты — одним вопросом серверу, в фоне.
+    /// В главном потоке этот вопрос стоил переходу на сетевую вкладку до секунды. Папки нет
+    /// (стёрли, том отключили) — панель уходит к ближайшей живой, как с местной папкой.
+    /// false — читать нечего: чтение перебито или панель ушла.
+    private func confirmNetworkFolder(_ destination: String, requestID: UUID) async -> Bool {
+        let checked = await Task.detached(priority: .userInitiated) { () -> (date: Date?, fallback: String?) in
+            let date = Self.folderModificationDate(atPath: destination)
+            return (date, date == nil ? Self.nearestExistingFolder(above: destination) : nil)
+        }.value
+        guard directoryLoadRequestID == requestID else { return false }
+        guard let fallback = checked.fallback else {
+            if pendingListingStamp?.request == requestID { pendingListingStamp?.mtime = checked.date }
+            return true
+        }
+        NSLog("[FCXL-NAV] bail: '%@' not readable → '%@'", destination, fallback)
+        removeDirectoryCache(for: destination)
+        loadFileSystemDirectory(at: fallback, resetCursor: true)
+        return false
     }
 
     func loadFileSystemDirectory(at destination: String,
@@ -2709,7 +2756,11 @@ final class PanelViewModel: ObservableObject {
         let ntfsBusy = FileOperationsService.ntfsWritingVolumes.contains {
             destination == $0 || destination.hasPrefix($0 + "/")
         }
-        if !ntfsBusy && !destination.isEmpty && !directoryStillExists(destination) {
+        // Сетевую папку о себе спрашивает фон (confirmNetworkFolder): здесь, в главном потоке,
+        // каждый вопрос ждал бы сервер. Признак сетевого тома — из таблицы томов, без сервера.
+        let onNetwork = !destination.isEmpty && VolumeInterfaceDetector.isOnNetworkVolume(destination)
+        if !ntfsBusy && !destination.isEmpty && !onNetwork
+            && !SwitchTrace.step("папка на месте?", { directoryStillExists(destination) }) {
             let fallback = nearestExistingAncestor(of: destination)
             NSLog("[FCXL-NAV] bail: '%@' not readable → '%@'", destination, fallback)
             removeDirectoryCache(for: destination)
@@ -2746,10 +2797,13 @@ final class PanelViewModel: ObservableObject {
         directoryLoadRequestID = requestID
         // Дата папки — ДО чтения: изменится папка позже — отметка устареет, и запомненный
         // список сам станет негодным.
-        pendingListingStamp = (requestID, destination, directoryModificationDate(for: destination),
-                               listingClock())
+        pendingListingStamp = (requestID, destination,
+                               onNetwork ? nil : directoryModificationDate(for: destination), listingClock())
 
-        if let cachedItems = resolveCachedDirectoryItems(for: destination) {
+        // Запомненный список сетевой папки встаёт без сверки по дате — сверяет перечитка следом.
+        if let cachedItems = SwitchTrace.step("кэш папки", {
+            resolveCachedDirectoryItems(for: destination, verified: !onNetwork)
+        }) {
             let isNavigation = destination != currentPath
             applyLoadedFileSystemItems(
                 cachedItems,
@@ -2768,7 +2822,8 @@ final class PanelViewModel: ObservableObject {
             startDirectoryRefreshPhase(
                 destination: destination,
                 requestID: requestID,
-                pendingCursorPath: pending
+                pendingCursorPath: pending,
+                confirmFolder: onNetwork
             )
             return
         }
@@ -2806,8 +2861,17 @@ final class PanelViewModel: ObservableObject {
         // папка Default) чтение одних имён не видит — скрытое вставало в список, и одна и та же
         // папка показывала то один перечень, то другой.
         let showsReadyListing = !isSameDirectoryReload && (!slowVolume || volume?.busType == .network)
+        // Сетевая папка встаёт только целиком, и пока сервер отвечает, на экране прежняя: без
+        // кружка щелчок выглядел так, будто ничего не произошло.
+        if volume?.busType == .network, !isSameDirectoryReload {
+            listingWait.begin(requestID)
+        }
         directoryDetailsTask = Task(priority: .userInitiated) { [weak self] in
             guard let self else { return }
+            // Чем бы чтение ни кончилось — список, одни имена, ошибка, перебито следующим, —
+            // его больше не ждут. Чужое ожидание (новое чтение) это не снимает.
+            defer { self.listingWait.end(requestID) }
+            if onNetwork, !(await self.confirmNetworkFolder(destination, requestID: requestID)) { return }
             if showsReadyListing,
                let ready = try? await self.loadDirectoryFastAsync(destination: destination, showHidden: showHidden) {
                 guard self.directoryLoadRequestID == requestID else { return }
@@ -2906,6 +2970,8 @@ final class PanelViewModel: ObservableObject {
                                             resetCursor: Bool,
                                             preferredCursorPath: String?,
                                             clearSelection: Bool) {
+        let traceStarted = ProcessInfo.processInfo.systemUptime
+        defer { SwitchTrace.stepEnded("список применён (\(loaded.count))", since: traceStarted) }
         // Панель могла уйти в облако или архив, пока это чтение шло. Применить сюда
         // МЕСТНЫЙ результат — значит затереть путь панели обратно на «/Users/…»: следом
         // облако читалось по этому местному пути, Диск отвечал «нет такой папки», и
@@ -2915,7 +2981,8 @@ final class PanelViewModel: ObservableObject {
         // A virtual location has no volume behind it, so it is neither fast nor slow. Asked about
         // "/TRASH" the detector finds nothing and answers "slow", which set the whole slow-volume
         // machinery on a place it cannot read.
-        let volume = Self.isVirtualLocation(destination) ? nil : VolumeInterfaceDetector.detect(forPath: destination)
+        let volume = Self.isVirtualLocation(destination) ? nil
+            : SwitchTrace.step("какой том", { VolumeInterfaceDetector.detect(forPath: destination) })
         currentPathIsSlowVolume = volume.map { !$0.isFast } ?? false
         currentPathIsNetworkVolume = volume?.busType == .network
         let previousItems = items
@@ -3091,7 +3158,7 @@ final class PanelViewModel: ObservableObject {
 
         errorMessage = nil
         saveCurrentPath()
-        scheduleArchivePrewarm(for: sorted)
+        SwitchTrace.step("прогрев архивов", { scheduleArchivePrewarm(for: sorted) })
         if !currentPathIsSlowVolume,
            UserDefaults.standard.bool(forKey: "fcxl.calculateFolderSizes") {
             scheduleFolderSizeRefresh(for: destination)
@@ -3444,10 +3511,10 @@ final class PanelViewModel: ObservableObject {
         lhs.localizedStandardCompare(rhs)
     }
 
-    private func resolveCachedDirectoryItems(for path: String) -> [FileItem]? {
+    private func resolveCachedDirectoryItems(for path: String, verified: Bool = true) -> [FileItem]? {
         guard let cache = directoryCaches[path] else { return nil }
         guard Self.showsRemembered(readAt: cache.readAt, now: listingClock(), slowVolume: cache.slowVolume),
-              isDirectoryCacheValid(path: path, cache: cache) else {
+              !verified || isDirectoryCacheValid(path: path, cache: cache) else {
             removeDirectoryCache(for: path)
             return nil
         }
@@ -3468,10 +3535,16 @@ final class PanelViewModel: ObservableObject {
     }
 
     private func directoryModificationDate(for path: String) -> Date? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else {
-            return nil
-        }
-        return attributes[.modificationDate] as? Date
+        Self.folderModificationDate(atPath: path)
+    }
+
+    /// Дата папки одним `stat`; nil — папки нет (или это не папка). `attributesOfItem` заодно
+    /// перечисляет расширенные атрибуты, а на сетевом томе это лишний вопрос серверу.
+    nonisolated static func folderModificationDate(atPath path: String) -> Date? {
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        let time = info.st_mtimespec
+        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
     }
 
     private func storeDirectoryCache(path: String, items: [FileItem]) {
@@ -3529,12 +3602,14 @@ final class PanelViewModel: ObservableObject {
 
     private func startDirectoryRefreshPhase(destination: String,
                                             requestID: UUID,
-                                            pendingCursorPath: String?) {
+                                            pendingCursorPath: String?,
+                                            confirmFolder: Bool = false) {
         let includeHidden = showHiddenFiles
         // Где курсор сейчас — чтобы по приходу списка знать, двигал ли его человек.
         let cursorAtStart = cursorItem?.path
         directoryDetailsTask = Task(priority: .userInitiated) { [weak self] in
             guard let self else { return }
+            if confirmFolder, !(await self.confirmNetworkFolder(destination, requestID: requestID)) { return }
 
             let refreshedItems: [FileItem]
             do {
@@ -4413,7 +4488,7 @@ final class PanelViewModel: ObservableObject {
         let allArchives = directoryItems.filter(isPrewarmArchiveCandidate)
         guard !allArchives.isEmpty else { return }
 
-        if allArchives.count <= Self.smallArchiveFolderThreshold {
+        if Self.prewarmsWholeFolder(archiveCount: allArchives.count, slowVolume: currentPathIsSlowVolume) {
             schedulePrewarmAll(allArchives)
         } else {
             schedulePrewarmSelective(allArchives)
@@ -4896,6 +4971,15 @@ final class PanelViewModel: ObservableObject {
     /// поднимал бы чтение по сети на каждой остановке; читается только то, на чём курсор
     /// задержался. На быстром диске — как и было: маленькое сразу, среднее по задержке,
     /// большое только по Enter.
+    /// Читать ли сразу оглавления всех архивов папки: только на быстром диске и когда архивов
+    /// немного. На медленном томе (сеть, USB) — никогда целиком, а по одному, где задержался
+    /// курсор (`prewarmDecision`): иначе открыть «Загрузки» на чужом Mac значило гнать по Wi-Fi
+    /// целые dmg и zip, и всё, что ждёт этот том, — полоса дисков, переход на другую вкладку, —
+    /// стояло, пока сеть не освободится.
+    nonisolated static func prewarmsWholeFolder(archiveCount: Int, slowVolume: Bool) -> Bool {
+        !slowVolume && archiveCount <= smallArchiveFolderThreshold
+    }
+
     nonisolated static func prewarmDecision(sizeBytes: UInt64, indexed: Bool,
                                             smallFolder: Bool, slowVolume: Bool) -> PrewarmStrategy {
         if sizeBytes == 0 { return .onUserOpen }
@@ -4994,15 +5078,13 @@ final class PanelViewModel: ObservableObject {
     // MARK: - Volume detection
 
     /// Returns true if path is the user's home directory (the "C:" drive boundary).
-    private static func isHomeDirectory(_ path: String) -> Bool {
-        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
-        return normalized == home
+    static func isHomeDirectory(_ path: String) -> Bool {
+        PlainPath.of(path) == PlainPath.of(NSHomeDirectory())
     }
 
     /// Returns true if path is a volume mount point (e.g., "/", "/Volumes/USB").
-    private static func isVolumeRoot(_ path: String) -> Bool {
-        let std = URL(fileURLWithPath: path).standardizedFileURL.path
+    static func isVolumeRoot(_ path: String) -> Bool {
+        let std = PlainPath.of(path)
         if std == "/" { return true }
         // iCloud Drive is a PLACE, the way Finder shows it — not a folder buried in Library.
         // Above it lies "Mobile Documents", the plumbing where macOS keeps every iCloud-aware
@@ -5017,11 +5099,14 @@ final class PanelViewModel: ObservableObject {
         // depend on .volumeURLKey, which fails transiently while an NTFS volume
         // is unmounted for a write, making ".." wrongly appear at the disk root.
         if (std as NSString).deletingLastPathComponent == "/Volumes" { return true }
+        // Корень тома — точка подключения из таблицы томов. Не она — спрашивать том не о чем:
+        // вопрос к папке на сетевом томе ждал бы сервер (переход на сетевую вкладку — до секунды).
+        guard MountTable.isMountPoint(std) else { return false }
         // A path that is itself a mount point counts as a drive root ONLY if the volume is
         // user-browsable — the kind Finder shows as a disk. System devfs/system mounts such
         // as /dev are `nobrowse`; they are reached by navigating DOWN from "/", so they must
         // keep a ".." to go back up instead of being treated as a top-level drive root.
-        if let values = try? URL(fileURLWithPath: std)
+        if let values = try? URL(fileURLWithPath: std, isDirectory: true)
             .resourceValues(forKeys: [.volumeURLKey, .volumeIsBrowsableKey]),
            values.volumeIsBrowsable == true,
            let volumeURL = values.volume {

@@ -41,12 +41,12 @@ final class VolumeBarActiveDiskTests: XCTestCase {
                                 viewModeDefaultsKey: "panel.mode.chip.look.\(id)",
                                 showHiddenFiles: false)
         let bar = PanelVolumeBar(state: vm.state, viewModel: vm)
-        let network = VolumeButtonModel(label: "SERVER_SO:E", path: "/Volumes/SERVER_SO",
+        let network = VolumeButtonModel(label: "SERVER_FS:E", path: "/Volumes/SERVER_FS",
                                         icon: "externaldrive.connected.to.line.below",
                                         isEjectable: true, isNetwork: true)
         let local = VolumeButtonModel(label: "D: DATA", path: "/Volumes/DATA",
                                       icon: "externaldrive", isEjectable: true)
-        let plain = VolumeButtonModel(label: "C: dimas", path: NSHomeDirectory(),
+        let plain = VolumeButtonModel(label: "C: test", path: NSHomeDirectory(),
                                       icon: "internaldrive", isEjectable: false)
         for (name, scheme, back) in [("chip-light", ColorScheme.light, Color(white: 0.93)),
                                      ("chip-dark", .dark, Color(white: 0.16))] {

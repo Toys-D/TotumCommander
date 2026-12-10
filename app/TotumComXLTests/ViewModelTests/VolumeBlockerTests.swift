@@ -8,7 +8,7 @@ import XCTest
 @MainActor
 final class VolumeBlockerTests: XCTestCase {
 
-    private let volume = "/Volumes/SERVER_SO"
+    private let volume = "/Volumes/SERVER_FS"
 
     /// The bug itself, in one assertion: the tool has to be where the system keeps it.
     func testLsofIsWhereWeLookForIt() {
@@ -61,7 +61,7 @@ final class VolumeBlockerTests: XCTestCase {
     }
 
     func testFilesOnOtherVolumesAreIgnored() {
-        let out = lsof([("Safari", "/Users/dimas/загрузка.zip"),
+        let out = lsof([("Safari", "/Users/test/загрузка.zip"),
                         ("Finder", "/Volumes/SERVER_SO_OLD/x.txt"),
                         ("Preview", "\(volume)/скан.pdf")])
         XCTAssertEqual(VolumeEject.parseBlockers(lsofOutput: out, volumeRoot: volume),

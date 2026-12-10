@@ -64,6 +64,26 @@ enum NetworkCredentialStore {
         return Credentials(account: account, password: password)
     }
 
+    /// Имя, под которым для этого сервера что-то сохранено, — без пароля. Запись Finder программе
+    /// не прочесть (её отдают только системе), а имя учётной записи в ней видно молча, без
+    /// вопросов связки ключей. Сервер ищется как есть: Finder пишет его с заглавными.
+    static func account(server: String, scheme: String) -> String? {
+        guard !server.isEmpty else { return nil }
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: server,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        if let proto = protocolAttribute(for: scheme) { query[kSecAttrProtocol as String] = proto }
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let found = item as? [String: Any],
+              let account = found[kSecAttrAccount as String] as? String, !account.isEmpty
+        else { return nil }
+        return account
+    }
+
     /// Save, or replace what is there. Returns false if the Keychain refused.
     @discardableResult
     static func save(server: String, scheme: String, account: String, password: String) -> Bool {

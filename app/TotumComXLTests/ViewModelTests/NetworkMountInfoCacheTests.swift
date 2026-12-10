@@ -14,8 +14,8 @@ final class NetworkMountInfoCacheTests: XCTestCase {
 
     func test_record_thenComputerName_returnsRecordedName() {
         let host = uniqueHost()
-        NetworkMountInfo.record(host: host, name: "SERVER_SO")
-        XCTAssertEqual(NetworkMountInfo.computerName(forHost: host), "SERVER_SO")
+        NetworkMountInfo.record(host: host, name: "SERVER_FS")
+        XCTAssertEqual(NetworkMountInfo.computerName(forHost: host), "SERVER_FS")
     }
 
     func test_lookup_isCaseInsensitive() {

@@ -133,4 +133,61 @@ final class PanelTabsRestoreTests: XCTestCase {
         XCTAssertEqual(restored.tabs.count, 2)
         XCTAssertEqual(restored.activeIndex, 0)
     }
+
+    // MARK: - Сетевая вкладка после перезапуска
+
+    /// Закрыли программу на сетевой вкладке, а папка сервера к запуску уже отключена: вкладка
+    /// не возвращается. Активной становится та, из которой её открыли, и панель обязана
+    /// показать её папку, а не запомненную сетевую: иначе подсвечена одна вкладка, а в панели
+    /// чужая папка.
+    func test_сетеваяВкладкаБезТома_активнаВкладкаОткудаОткрыли() {
+        let vm = PanelTabsViewModel(panelKey: panelKey, initialPath: "/tmp")
+        vm.newTab(path: "/tmp/documents")
+        let origin = vm.activeTab.id
+        vm.newTab(path: "/tmp/pictures")
+        vm.selectTab(at: 1)
+        vm.newNetworkMountTab(path: "/Volumes/НЕТ_ТАКОГО_ТОМА/Папка", title: "Mac Test: Папка",
+                              openedFrom: origin)
+        XCTAssertTrue(vm.activeTab.isNetworkMount)
+
+        let restored = relaunch()
+        XCTAssertFalse(restored.tabs.contains { $0.isNetworkMount })
+        XCTAssertEqual(restored.activeTab.id, origin)
+        XCTAssertEqual(restored.launchPath, "/tmp/documents",
+                       "панель открывает папку активной вкладки, а не запомненную сетевую")
+    }
+
+    /// Вкладка не вернулась и не помнит, откуда её открыли (терминал): активной — соседняя
+    /// слева, и панель — в её папке.
+    func test_невернувшаясяВкладка_активнаСоседняСлева() {
+        let vm = PanelTabsViewModel(panelKey: panelKey, initialPath: "/tmp")
+        vm.newTab(path: "/tmp/documents")
+        vm.newTerminalTab(directory: "/tmp")
+        vm.newTab(path: "/tmp/pictures")
+        vm.selectTab(at: 2)
+
+        let restored = relaunch()
+        XCTAssertEqual(restored.activeTab.path, "/tmp/documents")
+        XCTAssertEqual(restored.launchPath, "/tmp/documents")
+    }
+
+    /// Активная вкладка вернулась — панель открывает свою запомненную папку, как раньше:
+    /// у закреплённой вкладки она может быть глубже пути вкладки.
+    func test_активнаяВернулась_папкаПанелиНеПодменяется() {
+        let vm = PanelTabsViewModel(panelKey: panelKey, initialPath: "/tmp")
+        vm.newTab(path: "/tmp/documents")
+        XCTAssertNil(relaunch().launchPath)
+    }
+
+    /// Папка сервера всё ещё подключена — сетевая вкладка возвращается и остаётся активной.
+    func test_сетеваяВкладкаНаПодключённомТоме_возвращается() {
+        let local = PanelTab(path: "/tmp")
+        let network = PanelTab(path: "/Volumes/Общие/Папка", title: "Mac Test: Папка", kind: .networkMount)
+        let gone = PanelTab(path: "/Volumes/Отключён", title: "SERVER_TEST: D", kind: .networkMount)
+        let result = PanelTabsViewModel.restoring([local, network, gone], activeID: network.id,
+                                                  isOnNetworkVolume: { $0.hasPrefix("/Volumes/Общие") })
+        XCTAssertEqual(result.tabs.map(\.id), [local.id, network.id])
+        XCTAssertEqual(result.activeIndex, 1)
+        XCTAssertFalse(result.activeDropped)
+    }
 }

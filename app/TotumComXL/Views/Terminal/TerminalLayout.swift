@@ -242,3 +242,23 @@ indirect enum TerminalLayout: Equatable {
         return best?.id
     }
 }
+
+/// Переход по частям терминалов окна: ⌘] — в следующую, ⌘[ — в предыдущую, по кругу через
+/// обе панели, нижний терминал и все части разделённых.
+enum TerminalCycle {
+    /// Куда перейти из части номер `current` среди `count`. Клавиатура не в терминале (nil):
+    /// вперёд — в первую, назад — в последнюю.
+    nonisolated static func step(from current: Int?, count: Int, backward: Bool) -> Int? {
+        guard count > 0 else { return nil }
+        guard let current, current < count else { return backward ? count - 1 : 0 }
+        return (current + (backward ? count - 1 : 1)) % count
+    }
+}
+
+/// Клавиши вкладок терминала.
+enum TerminalKeys {
+    /// ⌥1…⌥9 — вкладка по номеру. По коду клавиши: в любой раскладке цифры на тех же местах.
+    nonisolated static func tabNumber(keyCode: UInt16) -> Int? {
+        [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9][keyCode]
+    }
+}

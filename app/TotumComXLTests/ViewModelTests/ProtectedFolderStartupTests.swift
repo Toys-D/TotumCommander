@@ -22,7 +22,7 @@ final class ProtectedFolderStartupTests: XCTestCase {
 
     func test_съёмныеИСетевыеТомаТоже() {
         XCTAssertTrue(waits("/Volumes/Флешка"))
-        XCTAssertTrue(waits("/Volumes/SERVER_SO/Доки"))
+        XCTAssertTrue(waits("/Volumes/SERVER_FS/Доки"))
     }
 
     func test_обычныеПапкиЧитаютсяСразу() {

@@ -252,7 +252,8 @@ struct FCXLMessageBody: View {
                         focusOnAppear: true,
                         initialSelection: config.selectNameOnly ? .baseName : .all,
                         onSubmit: { onSubmit?() },
-                        onCancel: { onCancel?() }
+                        onCancel: { onCancel?() },
+                        keepsOneLine: true
                     )
                 }
             }

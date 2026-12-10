@@ -39,11 +39,11 @@ final class LANDiscoveryTests: XCTestCase {
     // MARK: - Кого спрашивать
 
     func testEveryAddressOfTheSubnetIsAskedExceptOurOwn() {
-        let pairs = LANDiscovery.targets(prefixes: ["192.168.0"],
-                                         selfIPs: ["192.168.0.104"], ports: [445])
+        let pairs = LANDiscovery.targets(prefixes: ["192.168.77"],
+                                         selfIPs: ["192.168.77.104"], ports: [445])
         XCTAssertEqual(pairs.count, 253)
-        XCTAssertFalse(pairs.contains { $0.ip == "192.168.0.104" })
-        XCTAssertTrue(pairs.contains { $0.ip == "192.168.0.169" && $0.port == 445 })
+        XCTAssertFalse(pairs.contains { $0.ip == "192.168.77.104" })
+        XCTAssertTrue(pairs.contains { $0.ip == "192.168.77.169" && $0.port == 445 })
     }
 
     func testEveryDoorIsTriedOnEveryAddress() {
@@ -52,30 +52,30 @@ final class LANDiscoveryTests: XCTestCase {
     }
 
     func testTwoSubnetsAreBothAsked() {
-        let pairs = LANDiscovery.targets(prefixes: ["192.168.0", "100.89.19"],
+        let pairs = LANDiscovery.targets(prefixes: ["192.168.77", "100.64.0"],
                                          selfIPs: [], ports: [445])
         XCTAssertEqual(pairs.count, 508)
         // Порядок сохраняется: настоящая сеть раньше туннеля.
-        XCTAssertEqual(pairs.first?.ip, "192.168.0.1")
+        XCTAssertEqual(pairs.first?.ip, "192.168.77.1")
     }
 
     func testAnswersAreGroupedByAddress() {
-        let grouped = LANDiscovery.group([("192.168.0.169", 445), ("192.168.0.169", 139),
-                                          ("192.168.0.5", 22)])
-        XCTAssertEqual(grouped["192.168.0.169"], [445, 139])
-        XCTAssertEqual(grouped["192.168.0.5"], [22])
+        let grouped = LANDiscovery.group([("192.168.77.169", 445), ("192.168.77.169", 139),
+                                          ("192.168.77.5", 22)])
+        XCTAssertEqual(grouped["192.168.77.169"], [445, 139])
+        XCTAssertEqual(grouped["192.168.77.5"], [22])
     }
 
     // MARK: - Имена
 
     func testTheDomainIsTrimmedOffTheName() {
-        XCTAssertEqual(LANDiscovery.shortName("SERVER-SO.local.", ip: "192.168.0.169"), "SERVER-SO")
-        XCTAssertEqual(LANDiscovery.shortName("nas.lan", ip: "192.168.0.7"), "nas")
+        XCTAssertEqual(LANDiscovery.shortName("SERVER-FS.local.", ip: "192.168.77.169"), "SERVER-FS")
+        XCTAssertEqual(LANDiscovery.shortName("nas.lan", ip: "192.168.77.7"), "nas")
     }
 
     func testAnAddressIsNotAName() {
-        XCTAssertNil(LANDiscovery.shortName("192.168.0.169", ip: "192.168.0.169"))
-        XCTAssertNil(LANDiscovery.shortName("   ", ip: "192.168.0.169"))
+        XCTAssertNil(LANDiscovery.shortName("192.168.77.169", ip: "192.168.77.169"))
+        XCTAssertNil(LANDiscovery.shortName("   ", ip: "192.168.77.169"))
     }
 
     // MARK: - Маршрутизатор
@@ -85,10 +85,10 @@ final class LANDiscoveryTests: XCTestCase {
            route to: default
         destination: default
                mask: default
-            gateway: 192.168.0.1
+            gateway: 192.168.77.1
           interface: en0
         """
-        XCTAssertEqual(LANDiscovery.gatewayAddress(inRouteOutput: output), "192.168.0.1")
+        XCTAssertEqual(LANDiscovery.gatewayAddress(inRouteOutput: output), "192.168.77.1")
     }
 
     func testNoDefaultRouteMeansNoGateway() {
@@ -98,7 +98,7 @@ final class LANDiscoveryTests: XCTestCase {
     // MARK: - Волны
 
     func testProbesAreCutIntoWavesByBudget() {
-        let pairs = LANDiscovery.targets(prefixes: ["192.168.0"], selfIPs: [], ports: [445])
+        let pairs = LANDiscovery.targets(prefixes: ["192.168.77"], selfIPs: [], ports: [445])
         let waves = pairs.chunked(into: 100)
         XCTAssertEqual(waves.count, 3)
         XCTAssertEqual(waves.map(\.count), [100, 100, 54])
@@ -110,12 +110,12 @@ final class LANDiscoveryTests: XCTestCase {
     /// Обход один и тот же на любом Маке: все адреса подсети, кроме своего, — в двери общих
     /// папок. Таблица ARP (на macOS 27 программе её не дают) в нём не участвует.
     func testTheSweepIsTheSameOnEveryMac() {
-        let plan = LANDiscovery.sweepPlan(directPrefixes: ["192.168.0"], selfIPs: ["192.168.0.105"])
+        let plan = LANDiscovery.sweepPlan(directPrefixes: ["192.168.77"], selfIPs: ["192.168.77.105"])
         XCTAssertEqual(plan.addresses.count, 253, "вся /24, кроме себя")
-        XCTAssertTrue(plan.addresses.contains("192.168.0.169"))
-        XCTAssertFalse(plan.addresses.contains("192.168.0.105"))
-        XCTAssertEqual(plan.addresses.first, "192.168.0.1")
-        XCTAssertEqual(plan.addresses.last, "192.168.0.254")
+        XCTAssertTrue(plan.addresses.contains("192.168.77.169"))
+        XCTAssertFalse(plan.addresses.contains("192.168.77.105"))
+        XCTAssertEqual(plan.addresses.first, "192.168.77.1")
+        XCTAssertEqual(plan.addresses.last, "192.168.77.254")
         XCTAssertEqual(Set(plan.ports), [445, 139, 548], "только общие папки")
         XCTAssertTrue(Set(plan.ports).isSubset(of: LANDiscovery.computerPorts),
                       "ответ в любую из них делает адрес компьютером")
@@ -124,10 +124,10 @@ final class LANDiscoveryTests: XCTestCase {
     /// Туннели VPN не обходят: двести с лишним проб в утун, где никого, — время, отнятое у
     /// настоящей сети.
     func testTunnelsAreLeftOutOfTheBlindSweep() {
-        let interfaces = [(name: "en0", ip: "192.168.0.105"), (name: "utun4", ip: "100.89.19.2")]
-        XCTAssertEqual(LANScanner.scanPrefixes(interfaces: interfaces), ["192.168.0", "100.89.19"])
+        let interfaces = [(name: "en0", ip: "192.168.77.105"), (name: "utun4", ip: "100.64.0.2")]
+        XCTAssertEqual(LANScanner.scanPrefixes(interfaces: interfaces), ["192.168.77", "100.64.0"])
         XCTAssertEqual(LANScanner.scanPrefixes(interfaces: interfaces.filter {
-            LANScanner.interfaceRank($0.name) < 2 }), ["192.168.0"])
+            LANScanner.interfaceRank($0.name) < 2 }), ["192.168.77"])
     }
 
 }

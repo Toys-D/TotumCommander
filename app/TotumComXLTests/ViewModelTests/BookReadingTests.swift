@@ -283,7 +283,7 @@ final class BookReadingTests: XCTestCase {
     /// Тяжесть документа обязана измеряться, а не угадываться по размеру файла: 3-мегабайтный
     /// вектор с прозрачностью рисуется в десять раз дольше 50-мегабайтного скана.
     func testHeavinessIsMeasuredNotGuessed() throws {
-        let heavy = "/Users/dimas/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
+        let heavy = "/Users/test/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
         let plain = NSHomeDirectory() + "/Downloads/Булычев Кир - Любимец - 1993.pdf"
         try XCTSkipUnless(FileManager.default.fileExists(atPath: heavy)
                           && FileManager.default.fileExists(atPath: plain),
@@ -308,7 +308,7 @@ final class BookReadingTests: XCTestCase {
     /// Главное обещание: страницу, которую уже показали, второй раз не строят заново.
     /// Именно из-за этого возврат назад в тяжёлом документе был ожиданием с чистого листа.
     func testAHeavyPageIsBuiltOnceAndThenComesBackInstantly() throws {
-        let heavy = "/Users/dimas/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
+        let heavy = "/Users/test/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
         try XCTSkipUnless(FileManager.default.fileExists(atPath: heavy), "нет тяжёлого pdf")
         let document = try XCTUnwrap(PDFCachingDocument(url: URL(fileURLWithPath: heavy)))
         let page = try XCTUnwrap(document.page(at: 1))
@@ -328,7 +328,7 @@ final class BookReadingTests: XCTestCase {
     /// Текст остаётся текстом: картинка подменяет ТОЛЬКО рисование. Ради этого и оставлен
     /// один режим вместо двух — «быстро, но без текста» больше не нужен.
     func testThePictureDoesNotTakeTheTextAway() throws {
-        let heavy = "/Users/dimas/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
+        let heavy = "/Users/test/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
         try XCTSkipUnless(FileManager.default.fileExists(atPath: heavy), "нет тяжёлого pdf")
         let document = try XCTUnwrap(PDFCachingDocument(url: URL(fileURLWithPath: heavy)))
         let page = try XCTUnwrap(document.page(at: 1))
@@ -367,7 +367,7 @@ final class BookReadingTests: XCTestCase {
     /// пережить закрытый файл: это ровно тот случай, когда файловый менеджер незаметно
     /// съедает половину машины.
     func testClosingTheDocumentGivesTheMemoryBack() throws {
-        let heavy = "/Users/dimas/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
+        let heavy = "/Users/test/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
         try XCTSkipUnless(FileManager.default.fileExists(atPath: heavy), "нет тяжёлого pdf")
 
         // Прогрев: первый документ macOS 27 обставляет своими кэшами (PDFKit, CoreGraphics) —
@@ -415,7 +415,7 @@ final class BookReadingTests: XCTestCase {
     /// расти от просмотра к просмотру. Один возвращённый мегабайт ничего не значит, если
     /// каждый следующий файл добавляет к программе ещё сотню.
     func testWatchingTheSameFileAgainAndAgainDoesNotPileUp() throws {
-        let heavy = "/Users/dimas/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
+        let heavy = "/Users/test/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
         try XCTSkipUnless(FileManager.default.fileExists(atPath: heavy), "нет тяжёлого pdf")
 
         var afterEachRound: [Double] = []
@@ -609,7 +609,7 @@ final class BookReadingTests: XCTestCase {
 
     /// На настоящем PDF пользователя: имя приходит из текстового слоя страницы.
     func testTheNameComesFromARealPDFPage() throws {
-        let heavy = "/Users/dimas/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
+        let heavy = "/Users/test/Documents/AC PRO Exam Objectives Illustrator 0923 (1).pdf"
         try XCTSkipUnless(FileManager.default.fileExists(atPath: heavy), "нет тяжёлого pdf")
         let title = try XCTUnwrap(BookmarkName.title(ofFile: heavy, page: 1),
                                   "у страницы есть текст — значит есть и название")

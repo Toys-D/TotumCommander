@@ -1,12 +1,12 @@
 import Foundation
 
 /// Prettifies mounted SMB volumes: maps the server IP back to its computer name
-/// (learned from LAN discovery) so the UI can show "SERVER_SO: D ▸ Доки" instead of
+/// (learned from LAN discovery) so the UI can show "SERVER_FS: D ▸ Доки" instead of
 /// the raw IP. The mount itself stays IP-based (reliable) — only the DISPLAY changes.
 ///
-/// A share `//192.168.0.169/D` may be mounted at `/Volumes/D` OR `/Volumes/192.168.0.169`
+/// A share `//192.168.77.169/D` may be mounted at `/Volumes/D` OR `/Volumes/192.168.77.169`
 /// (macOS picks the name), so the mount-point name is unreliable. The reliable source
-/// is the volume's `volumeURLForRemounting` (`smb://192.168.0.169/D`) — host + share.
+/// is the volume's `volumeURLForRemounting` (`smb://192.168.77.169/D`) — host + share.
 @MainActor
 enum NetworkMountInfo {
 
@@ -41,6 +41,14 @@ enum NetworkMountInfo {
     /// For a filesystem path inside a mounted SMB volume, returns
     /// `(computer, share, mountRoot)`; `nil` for local paths.
     static func info(forPath path: String) -> (computer: String, share: String, mountRoot: String)? {
+        // Таблица томов отвечает без сервера; к самому тому — только если она не знает (NFS,
+        // WebDAV пишут источник иначе). Путь строится на каждой отрисовке, а вопрос к сетевому
+        // тому в главном потоке ждал сервер — переход на сетевую вкладку стоял до секунды.
+        let entries = MountTable.entries()
+        if let mount = mount(forPath: path, among: entries) {
+            return (computerName(forHost: mount.host), mount.share, mount.mountRoot)
+        }
+        guard VolumeInterfaceDetector.isNetwork(path, among: entries) else { return nil }
         let url = URL(fileURLWithPath: path)
         guard let v = try? url.resourceValues(forKeys: [.volumeURLKey, .volumeIsLocalKey, .volumeURLForRemountingKey]),
               v.volumeIsLocal == false,
@@ -52,13 +60,30 @@ enum NetworkMountInfo {
         return (computerName(forHost: host), share, mountRoot)
     }
 
+    /// Сетевой том, на котором лежит `path`, — по таблице томов: сервер, папка, точка
+    /// подключения. Только строки, к тому не обращается. nil — том свой или источник записан
+    /// не как «//сервер/папка».
+    nonisolated static func mount(forPath path: String, among entries: [MountTable.Entry])
+        -> (host: String, share: String, mountRoot: String)? {
+        var best: MountTable.Entry?
+        for entry in entries {
+            let inside = entry.path == "/" || path == entry.path || path.hasPrefix(entry.path + "/")
+            guard inside, entry.path.count > (best?.path.count ?? -1) else { continue }
+            best = entry
+        }
+        guard let best, !best.isLocal, let source = MountTable.networkSource(best.source) else { return nil }
+        return (source.host.removingPercentEncoding ?? source.host, source.share, best.path)
+    }
+
     /// Best-known display name for a host/IP: the discovery cache, then the live
     /// discovered-hosts list, else the bare host (the IP, or a Bonjour name minus
     /// the ".local" suffix).
     static func computerName(forHost host: String) -> String {
+        // Подключено по имени службы Bonjour (так подключает Finder): имя компьютера — в нём же.
+        if let service = displayName(forServiceHost: host) { return service }
         let key = host.lowercased()
         if let n = nameByHost[key] { return n }
-        if let h = NetworkBrowserService.shared.discoveredHosts.first(where: { $0.host.lowercased() == key }),
+        if let h = NetworkBrowserService.shared.discoveredHosts.first(where: { $0.identity.aliases.contains(key) }),
            !h.name.isEmpty {
             nameByHost[key] = h.name
             return h.name
@@ -67,6 +92,18 @@ enum NetworkMountInfo {
         // restart): resolve the NetBIOS name in the background and refresh once known.
         resolveInBackground(host: key)
         return key.hasSuffix(".local") ? String(host.dropLast(6)) : host
+    }
+
+    /// «MacBook Air — Anna._smb._tcp.local» → «MacBook Air — Anna»; не имя службы — nil.
+    nonisolated static func displayName(forServiceHost host: String) -> String? {
+        var name = host.removingPercentEncoding ?? host
+        while name.hasSuffix(".") { name.removeLast() }
+        for suffix in ["._smb._tcp.local", "._afpovertcp._tcp.local"]
+            where name.lowercased().hasSuffix(suffix) {
+            let base = String(name.dropLast(suffix.count))
+            return base.isEmpty ? nil : base
+        }
+        return nil
     }
 
     private static func resolveInBackground(host: String) {

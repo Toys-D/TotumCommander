@@ -78,9 +78,9 @@ final class RemoteLoginTests: XCTestCase {
                                           username: "toys", initialPath: "/")
 
     func testANewNameAndPasswordReplaceTheOldOnes() {
-        let (updated, password) = RemoteLogin.applying(account: " dimas ", password: "тайна",
+        let (updated, password) = RemoteLogin.applying(account: " test ", password: "тайна",
                                                        asGuest: false, to: sample)
-        XCTAssertEqual(updated.username, "dimas")
+        XCTAssertEqual(updated.username, "test")
         XCTAssertEqual(password, "тайна")
     }
 
@@ -98,7 +98,7 @@ final class RemoteLoginTests: XCTestCase {
     }
 
     func testTheRestOfTheConnectionIsUntouched() {
-        let (updated, _) = RemoteLogin.applying(account: "dimas", password: "x",
+        let (updated, _) = RemoteLogin.applying(account: "test", password: "x",
                                                 asGuest: false, to: sample)
         XCTAssertEqual(updated.id, sample.id)
         XCTAssertEqual(updated.host, sample.host)

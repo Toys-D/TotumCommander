@@ -30,18 +30,18 @@ final class LANScannerBudgetTests: XCTestCase {
 
     func testTheRealNetworkIsScannedBeforeTheVpnTunnel() {
         let prefixes = LANScanner.scanPrefixes(interfaces: [
-            ("utun4", "100.89.19.2"),
-            ("en0", "192.168.0.104")
+            ("utun4", "100.64.0.2"),
+            ("en0", "192.168.77.104")
         ])
-        XCTAssertEqual(prefixes, ["192.168.0", "100.89.19"])
+        XCTAssertEqual(prefixes, ["192.168.77", "100.64.0"])
     }
 
     func testTwoAddressesInOneSubnetGiveOnePass() {
         let prefixes = LANScanner.scanPrefixes(interfaces: [
-            ("en0", "192.168.0.104"),
-            ("en1", "192.168.0.7")
+            ("en0", "192.168.77.104"),
+            ("en1", "192.168.77.7")
         ])
-        XCTAssertEqual(prefixes, ["192.168.0"])
+        XCTAssertEqual(prefixes, ["192.168.77"])
     }
 
     func testVirtualBridgesComeAfterTheWire() {

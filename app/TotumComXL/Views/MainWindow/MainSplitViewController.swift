@@ -236,6 +236,14 @@ final class MainSplitViewController: NSViewController {
 
     private func installEscMonitor() {
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            // ⌘] и ⌘[ из терминала — к следующему и предыдущему терминалу окна. По коду
+            // клавиши: в русской раскладке это «ъ» и «х». Вне терминала они — «Вперёд» и «Назад».
+            if let self, event.window === self.view.window,
+               event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command],
+               event.keyCode == 30 || event.keyCode == 33,
+               self.cycleTerminalKeyboard(backward: event.keyCode == 33, onlyFromTerminal: true) {
+                return nil
+            }
             guard let self, event.keyCode == 53 else { return event }
             guard let window = self.view.window, event.window === window else { return event }
 
@@ -408,6 +416,39 @@ final class MainSplitViewController: NSViewController {
         let rightPath = rightPanelVM.currentPath
         leftPanelVM.loadDirectory(at: rightPath)
         rightPanelVM.loadDirectory(at: leftPath)
+    }
+
+    // MARK: - Терминалы окна
+
+    /// Клавиатуру — в следующую часть терминала этого окна (`backward` — в предыдущую), по
+    /// кругу: терминал левой панели, правой, нижний, и в каждом все части разделения по
+    /// порядку. Панель, куда перешли, становится активной, как от щелчка по терминалу.
+    /// `onlyFromTerminal` — только если клавиатура уже в терминале. false — переходить некуда.
+    @discardableResult
+    func cycleTerminalKeyboard(backward: Bool, onlyFromTerminal: Bool = false) -> Bool {
+        guard let content = view.window?.contentView else { return false }
+        let left: NSView = leftPanelVC.view, right: NSView = rightPanelVC.view
+        func group(_ split: TerminalSplitView) -> Int {
+            split.isDescendant(of: left) ? 0 : split.isDescendant(of: right) ? 1 : 2
+        }
+        let splits = TerminalSplitView.visible(in: content).enumerated()
+            .sorted { (group($0.element), $0.offset) < (group($1.element), $1.offset) }
+            .map(\.element)
+        let stops = splits.flatMap { split in split.paneIDs.map { (split: split, pane: $0) } }
+        let current = stops.firstIndex { $0.split.holdsKeyboard($0.pane) }
+        if onlyFromTerminal, current == nil { return false }
+        guard let next = TerminalCycle.step(from: current, count: stops.count, backward: backward)
+        else { return false }
+        let stop = stops[next]
+        // Сначала панель: ставши активной, она отдаёт клавиатуру своему терминалу — потом
+        // нужная часть берёт её себе.
+        switch group(stop.split) {
+        case 0: setActivePanel(.left)
+        case 1: setActivePanel(.right)
+        default: break
+        }
+        stop.split.focusPane(stop.pane)
+        return true
     }
 
     // MARK: - Active Panel

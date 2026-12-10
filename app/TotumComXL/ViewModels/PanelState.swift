@@ -23,10 +23,12 @@ final class PanelState: ObservableObject {
     @Published var remoteSession: RemoteSession? = nil
     @Published var errorMessage: String? = nil
     @Published var launchingFilePath: String? = nil
-    @Published var isLoading: Bool = false
-    /// True while listing a network computer's shares (smbutil view + possible auth) —
-    /// drives the cursor spinner so the user knows the click is working.
-    @Published var isListingNetworkShares: Bool = false
+    /// Панель ждёт список папки с сети дольше мгновения (`ListingWaitIndicator`), а на
+    /// экране ещё прежняя папка — кружок у указателя говорит, что щелчок услышан.
+    @Published var isWaitingForListing: Bool = false
+    /// Панель ждёт сеть в обзоре: список папок компьютера (smbutil view, может быть и вход)
+    /// или подключение папки. Тот же кружок у указателя.
+    @Published var isWaitingForNetwork: Bool = false
 
     // MARK: - Computed Properties
 
@@ -56,7 +58,7 @@ final class PanelState: ObservableObject {
         let ordered = Array(components.reversed())
 
         // Mounted SMB share: collapse the "/ ▸ Volumes ▸ <IP>" prefix into one
-        // computer-name crumb → "SERVER_SO ▸ Доки", not "Volumes ▸ 192.168… ▸ Доки".
+        // computer-name crumb → "SERVER_FS ▸ Доки", not "Volumes ▸ 192.168… ▸ Доки".
         if let net = NetworkMountInfo.info(forPath: currentPath) {
             let inside = ordered.filter { $0.path == net.mountRoot || $0.path.hasPrefix(net.mountRoot + "/") }
             return [(name: net.computer, path: net.mountRoot)] + Array(inside.dropFirst())

@@ -66,7 +66,7 @@ final class RemoteConnectionTests: XCTestCase {
     func test_bookmarksWrittenBeforeS3StillDecode() throws {
         let json = """
         {"id":"\(UUID().uuidString)","label":"Старый сервер","proto":"sftp",
-         "host":"example.com","port":22,"username":"dimas","initialPath":"/home/dimas",
+         "host":"example.com","port":22,"username":"test","initialPath":"/home/test",
          "useKeyAuth":false,"keyPath":"","passiveMode":true}
         """
         let connection = try JSONDecoder().decode(RemoteConnection.self,
