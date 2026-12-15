@@ -101,3 +101,57 @@ final class ThumbnailAppearanceTokenTests: XCTestCase {
         XCTAssertNotEqual(paint(generation: 1), paint(generation: 1, cursorName: .systemPink))
     }
 }
+
+/// Под курсором значок увеличивается — имя под ним опускается и на значок не наезжает.
+final class ThumbnailNameBelowLiftTests: XCTestCase {
+
+    func test_безПодъёма_обычныйЗазор() {
+        XCTAssertEqual(ThumbnailCellLayout.nameGap(previewSize: 100, liftScale: 1), ThumbnailCellLayout.iconToName)
+        XCTAssertEqual(ThumbnailCellLayout.nameGap(previewSize: 100, liftScale: 0.8), ThumbnailCellLayout.iconToName,
+                       "ближе обычного не подходит")
+    }
+
+    func test_поднятыйЗначок_имяОпускаетсяНаСтолькоЖе() {
+        // Значок растёт от середины: вниз он вылезает на половину прибавки.
+        XCTAssertEqual(ThumbnailCellLayout.nameGap(previewSize: 100, liftScale: 1.4),
+                       ThumbnailCellLayout.iconToName + 20, accuracy: 0.01)
+    }
+
+    @MainActor
+    func test_курсор_имяНеНаезжаетНаПоднятыйЗначок() throws {
+        let keys = [PanelAppearanceSettings.cursorIconZoomEnabledKey, PanelAppearanceSettings.cursorIconZoomAmountKey]
+        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+        }
+        UserDefaults.standard.set(true, forKey: PanelAppearanceSettings.cursorIconZoomEnabledKey)
+        UserDefaults.standard.set(1.5, forKey: PanelAppearanceSettings.cursorIconZoomAmountKey)
+
+        let cell = ThumbnailItemView(frame: NSRect(x: 0, y: 0, width: 160, height: 160))
+        let item = FileItem(path: "/tmp/Папка", name: "Папка", fileExtension: "", size: 0,
+                            isDirectory: true, isHidden: false, isSymlink: false,
+                            permissions: "drwxr-xr-x", dateModified: Date())
+        cell.configure(item: item, git: nil, tags: [], image: NSImage(size: NSSize(width: 80, height: 80)),
+                       previewSize: 80, iconTint: nil, folderNameColor: .labelColor,
+                       fileNameColor: .labelColor, cursorNameColor: .systemBlue,
+                       cursorBackgroundColor: nil, isCursor: true, cursorDistance: 0,
+                       isSelected: false, isRenaming: false, renameText: "",
+                       onRenameTextChanged: { _ in }, onCommitRename: {}, onCancelRename: {})
+        cell.layoutSubtreeIfNeeded()
+        let icon = try XCTUnwrap(Self.views(in: cell).first { $0 is LiftImageView })
+        let name = try XCTUnwrap(Self.views(in: cell).first {
+            ($0 as? NSTextField)?.stringValue == "Папка" && !$0.isHidden
+        })
+        // Низ значка с подъёмом: рамка плюс половина прибавки.
+        let overhang = icon.frame.height * (1.5 - 1) / 2
+        let gap = cell.isFlipped ? name.frame.minY - icon.frame.maxY : icon.frame.minY - name.frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, overhang + ThumbnailCellLayout.iconToName - 0.5,
+                                    "имя ниже увеличенного значка, а не на нём")
+    }
+
+    private static func views(in view: NSView) -> [NSView] {
+        view.subviews.flatMap { [$0] + views(in: $0) }
+    }
+}

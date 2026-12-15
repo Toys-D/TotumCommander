@@ -42,20 +42,27 @@ enum GridLines {
     /// элемент `i` стоит в колонке `i / rowsPerColumn` и строке `i % rowsPerColumn`.
     /// Горизонтальные — под каждым элементом в ширину его колонки; вертикальные — между
     /// колонками, на высоту полной колонки (левая у любой границы всегда полная).
-    /// `columnGap` — промежуток между столбцами: горизонтальные линии не заходят в него,
-    /// вертикальная стоит посередине него.
+    /// `columnGap` — промежуток между столбцами (из настроек): вертикальная стоит посередине
+    /// него, а горизонтальная проходит сквозь него к той же строке соседней колонки — по
+    /// половине промежутка с каждой стороны, встык, без разрыва. Где у соседа справа строки
+    /// нет, линия кончается у своей колонки; за внешние края списка не тянется.
     static func brief(itemCount: Int, rowsPerColumn: Int, itemWidth: CGFloat, itemHeight: CGFloat,
                       columnGap: CGFloat = 0, style: Style) -> [NSRect] {
         guard itemCount > 0, rowsPerColumn > 0, itemWidth > 0, itemHeight > 0 else { return [] }
         let columns = (itemCount + rowsPerColumn - 1) / rowsPerColumn
-        let pitch = itemWidth + max(0, columnGap)
+        let gap = max(0, columnGap)
+        let pitch = itemWidth + gap
         var lines: [NSRect] = []
         if style.horizontal {
             for item in 0..<itemCount {
                 let column = item / rowsPerColumn, row = item % rowsPerColumn
-                lines.append(NSRect(x: CGFloat(column) * pitch,
+                // Левая соседка всегда полная — к ней тянемся всегда; к правой — если в ней
+                // есть та же строка.
+                let left: CGFloat = column > 0 ? gap / 2 : 0
+                let right: CGFloat = item + rowsPerColumn < itemCount ? gap / 2 : 0
+                lines.append(NSRect(x: CGFloat(column) * pitch - left,
                                     y: CGFloat(row + 1) * itemHeight - thickness / 2,
-                                    width: itemWidth, height: thickness))
+                                    width: itemWidth + left + right, height: thickness))
             }
         }
         if style.vertical, columns > 1 {

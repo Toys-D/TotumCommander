@@ -31,6 +31,11 @@ enum AppResources {
                                        codeBundleURL: URL? = nil) -> [URL] {
         let leaf = bundleName + ".bundle"
         var list: [URL] = []
+        // 0. Вложенная программа (выдвижная панель) своих ресурсов не возит: они во внешней.
+        let host = hostAppURL(of: mainBundleURL)
+        if host.path != mainBundleURL.path {
+            list.append(host.appendingPathComponent("Contents/Resources/" + leaf))
+        }
         // 1. Contents/Resources — место ресурсов в собранной программе.
         if let resourceURL { list.append(resourceURL.appendingPathComponent(leaf)) }
         // 2. В корне самого .app (а у отладочной сборки — рядом с исполняемым файлом):
@@ -50,6 +55,43 @@ enum AppResources {
         // программе. Проверять его дважды незачем.
         var seen = Set<String>()
         return list.filter { seen.insert($0.path).inserted }
+    }
+
+    // MARK: - Внешняя программа
+
+    /// Где внутри Totum лежит вторая программа — выдвижная панель.
+    static let nestedFolder = "Contents/Library/LoginItems"
+
+    /// Программа, в которой лежит всё общее: ресурсы, библиотеки помощников, сами помощники.
+    /// Для Totum это он сам. Для выдвижной панели — Totum, внутри которого она лежит
+    /// (`Totum Commander.app/Contents/Library/LoginItems/Totum Drawer.app`). Любая другая
+    /// раскладка — не наша, и программа остаётся сама себе хозяином.
+    nonisolated static func hostAppURL(of mainBundleURL: URL) -> URL {
+        let folder = mainBundleURL.deletingLastPathComponent()              // …/LoginItems
+        let library = folder.deletingLastPathComponent()                     // …/Library
+        let contents = library.deletingLastPathComponent()                   // …/Contents
+        let host = contents.deletingLastPathComponent()                      // …/Totum Commander.app
+        guard mainBundleURL.pathExtension == "app", host.pathExtension == "app",
+              folder.lastPathComponent == "LoginItems", library.lastPathComponent == "Library",
+              contents.lastPathComponent == "Contents" else { return mainBundleURL }
+        return host
+    }
+
+    /// Внешняя программа — где она лежит СЕЙЧАС (после переноса работающей — тоже).
+    static var hostAppURL: URL {
+        if let live = liveExecutablePath(), let app = liveRoots(executablePath: live).app {
+            return hostAppURL(of: app)
+        }
+        return hostAppURL(of: Bundle.main.bundleURL)
+    }
+
+    /// Помощник (rclone, ffmpeg) — в `Contents/Helpers` внешней программы.
+    nonisolated static func helperURL(_ name: String, mainBundleURL: URL) -> URL {
+        hostAppURL(of: mainBundleURL).appendingPathComponent("Contents/Helpers/" + name)
+    }
+
+    static func helperURL(_ name: String) -> URL {
+        hostAppURL.appendingPathComponent("Contents/Helpers/" + name)
     }
 
     /// Приметы настоящего набора: по ним видно, что это наши ресурсы, а не пустая папка с
@@ -130,6 +172,11 @@ enum AppResources {
             let roots = liveRoots(executablePath: live)
             let leaf = bundleName + ".bundle"
             if let app = roots.app {
+                // Выдвижная панель: ресурсы — во внешней программе.
+                let host = hostAppURL(of: app)
+                if host.path != app.path {
+                    urls.append(host.appendingPathComponent("Contents/Resources/" + leaf))
+                }
                 urls.append(app.appendingPathComponent("Contents/Resources/" + leaf))
                 urls.append(app.appendingPathComponent(leaf))
             }
@@ -179,10 +226,10 @@ enum AppResources {
         }
         // Помощники — тоже молчаливые: без rclone нет облаков, без ffmpeg не играет WMA и APE.
         // Они лежат не в ресурсах, а в Contents/Helpers самой программы.
-        let app = Bundle.main.bundleURL
+        let app = hostAppURL
         if app.pathExtension == "app" {
             for name in ["rclone", "ffmpeg"] {
-                let path = app.appendingPathComponent("Contents/Helpers/\(name)").path
+                let path = helperURL(name).path
                 let exists = FileManager.default.isExecutableFile(atPath: path)
                 print("  \(exists ? "есть" : "НЕТ ") Helpers/\(name)")
                 if !exists { ok = false }

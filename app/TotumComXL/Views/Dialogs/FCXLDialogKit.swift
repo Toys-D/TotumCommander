@@ -343,6 +343,8 @@ struct FCXLDialogMenuPicker<Item: Hashable>: View {
                                    symbolName: item == selection ? "checkmark" : (icon?(item) ?? "")) {
                     selection = item
                 }
+                // Длинный список (шрифты) откроется с выбранным на виду.
+                if item == selection { menu.items.last?.identifier = ContextPopupMenuController.currentItemID }
             }
             menu.applyAccentStyle()
             ContextPopupMenuController.shared.show(menu, below: anchor)
@@ -642,13 +644,21 @@ struct FCXLMenuAnchor<Content: View>: NSViewRepresentable {
     let present: (NSView) -> Void
     @ViewBuilder let content: () -> Content
 
-    func makeNSView(context: Context) -> ClickThroughHost<Content> {
-        ClickThroughHost(rootView: content(), onClick: present)
+    func makeNSView(context: Context) -> ClickThroughHost<Inert<Content>> {
+        ClickThroughHost(rootView: Inert(content: content()), onClick: present)
     }
 
-    func updateNSView(_ nsView: ClickThroughHost<Content>, context: Context) {
-        nsView.rootView = content()
+    func updateNSView(_ nsView: ClickThroughHost<Inert<Content>>, context: Context) {
+        nsView.rootView = Inert(content: content())
         nsView.onClick = present
+    }
+
+    /// Содержимое кнопки — только картинка: щелчки ловит сама кнопка (`mouseDown`). Иначе
+    /// поверх названия система кладёт свой слой работы с текстом (AppKitTextInteractionView),
+    /// и щелчок по названию доставался ему: список открывался только по краям и по стрелкам.
+    struct Inert<Inner: View>: View {
+        let content: Inner
+        var body: some View { content.allowsHitTesting(false) }
     }
 
     final class ClickThroughHost<Inner: View>: NSHostingView<Inner> {
@@ -668,6 +678,17 @@ struct FCXLMenuAnchor<Content: View>: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             onClick?(self)
         }
+
+        /// Окна настроек и диалогов таскаются за фон, и прозрачный вид система считает фоном:
+        /// щелчок по названию списка уходил в перетаскивание окна и до `mouseDown` не доходил.
+        /// Открывался список только щелчком по стрелкам. Кнопка — не фон.
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        /// Окно не главное (щёлкнули из другой программы, из главного окна, из выдвижной
+        /// панели) — первый щелчок всё равно открывает список. Иначе система тратила его на
+        /// то, чтобы сделать окно главным, и список не открывался: выглядело так, будто
+        /// стрелки не работают, а со второго раза по названию — работают.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         /// Claim every click inside the chip. SwiftUI's internal views under the hosting view
         /// swallow mouseDown for their own gesture machinery, so clicks on the TEXT never reached

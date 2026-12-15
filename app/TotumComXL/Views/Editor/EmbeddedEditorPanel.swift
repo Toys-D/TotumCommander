@@ -15,6 +15,8 @@ struct EmbeddedEditorPanel: View {
     var onDirtyChange: ((Bool) -> Void)? = nil
     /// Сюда редактор кладёт свою печать — для ⌥⌘P из окна программы.
     var printHandle: PrintHandle? = nil
+    /// Сюда редактор кладёт своё закрытие с вопросом — для выхода из программы.
+    var closeHandle: EditorCloseHandle? = nil
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
     private var accent: Color { PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple) }
 
@@ -101,6 +103,8 @@ struct EmbeddedEditorPanel: View {
             controller.source = source
             controller.options.language = MonacoEditorController.detectLanguage(for: filePath)
             printHandle?.action = { printText() }
+            closeHandle?.hasUnsaved = { isDirty || controller.archiveNeedsUpdate }
+            closeHandle?.close = { await closeAsking() }
         }
         .onChange(of: isDirty) { newDirty in onDirtyChange?(newDirty) }
         .onReceive(NotificationCenter.default.publisher(for: .fcxlRequestEditorClose)) { _ in
@@ -120,30 +124,36 @@ struct EmbeddedEditorPanel: View {
     }
 
     private func handleClose() {
-        Task { @MainActor in
-            // 1. Offer to save the unsaved buffer (to the temp file when this is an archive).
-            if isDirty {
-                let decision = await fcxlPresentModalAsync {
-                    DialogService.shared.showSaveChangesConfirmation(
-                        title: L("editor.saveChanges.title"),
-                        message: L("editor.saveChanges.message"))
-                }
-                switch decision {
-                case .cancel: return                      // keep the editor open
-                case .discard: break
-                case .save:
-                    if !(await controller.saveAsync(to: filePath)) { return }
-                    isDirty = false
-                }
+        Task { @MainActor in await closeAsking() }
+    }
+
+    /// Закрыть редактор, спросив про несохранённое. false — он остался открыт: человек
+    /// ответил «Отмена» или сохранить не вышло. Этим же путём редактор закрывают перед
+    /// выходом из программы (UnsavedOnQuit) — там ответ и нужен.
+    @discardableResult
+    private func closeAsking() async -> Bool {
+        // 1. Offer to save the unsaved buffer (to the temp file when this is an archive).
+        if isDirty {
+            let fileName = (filePath as NSString).lastPathComponent
+            let decision = await fcxlPresentModalAsync {
+                DialogService.shared.askToSaveChanges(fileName: fileName)
             }
-            // 2. TC-style archive write-back (no-op for plain files).
-            if !(await updateArchiveOnClose()) { return }
-            // 3. Drop the extracted temp dir.
-            if case let .archive(_, _, temporaryRoot) = source {
-                FileOperationsService.cleanupTemporaryDirectory(temporaryRoot)
+            switch decision {
+            case .cancel: return false                // keep the editor open
+            case .discard: break
+            case .save:
+                if !(await controller.saveAsync(to: filePath)) { return false }
+                isDirty = false
             }
-            onClose()
         }
+        // 2. TC-style archive write-back (no-op for plain files).
+        if !(await updateArchiveOnClose()) { return false }
+        // 3. Drop the extracted temp dir.
+        if case let .archive(_, _, temporaryRoot) = source {
+            FileOperationsService.cleanupTemporaryDirectory(temporaryRoot)
+        }
+        onClose()
+        return true
     }
 
     /// Before an archive-sourced editor closes, offer to pack the edited temp file back into
@@ -209,8 +219,18 @@ final class EmbeddedMonacoState: ObservableObject {
             completion(false)
             return
         }
+        // Файл ещё не показан — в редакторе не его текст; писать нечего.
+        if isLoading { completion(false); return }
         let enc = encoding
-        monaco.getContent { [weak self] text in
+        Task { @MainActor [weak self] in
+            // Редактор не отдал текст (страница не готова или упала) — не писать: вышел бы
+            // пустой файл.
+            guard let text = await monaco.currentText() else {
+                DialogService.shared.showError(title: L("editor.error.saveTitle"),
+                                               message: L("editor.error.noText"))
+                completion(false)
+                return
+            }
             do {
                 try TextFileCodec.write(text, to: path, as: enc)
                 DispatchQueue.main.async {

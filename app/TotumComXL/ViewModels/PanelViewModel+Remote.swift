@@ -20,20 +20,23 @@ extension PanelViewModel {
         // Панель держит ровно одно хранилище. Подключаясь к другому, прежнее надо
         // отпустить, а не просто забыть о нём: иначе за ним остаются и живое соединение,
         // и место у помощника rclone, и скачанные копии — до самого выхода из программы.
-        if let previous = remoteSession, previous.id != session.id {
-            if !RemoteEditWatcher.shared.dirtyNames(for: previous.connection.id).isEmpty {
+        // Прежний сеанс, который уже уходит (отправляет правки), отключится сам, когда
+        // отправит: оборвать его здесь значило бы оборвать отправку.
+        if let previous = remoteSession, previous.id != session.id, previous.id != leavingRemoteSessionID {
+            if !editWatcher.dirtyNames(for: previous.connection.id).isEmpty {
                 // Правки в копиях прежнего хранилища отправляются сами, без вопроса:
                 // человек их сохранил — значит хотел сохранить, а спрашивать посреди
                 // перехода в другое облако значило бы перегородить дорогу диалогом.
                 let leaving = previous
+                let watcher = editWatcher
                 Task { @MainActor in
-                    await RemoteEditWatcher.shared.uploadDirty(for: leaving)
-                    RemoteEditWatcher.shared.forget(connectionID: leaving.connection.id)
+                    await watcher.uploadDirty(for: leaving)
+                    watcher.forget(connectionID: leaving.connection.id)
                     leaving.disconnect()
                     RemoteFileCache.shared.release(connectionID: leaving.connection.id)
                 }
             } else {
-                RemoteEditWatcher.shared.forget(connectionID: previous.connection.id)
+                editWatcher.forget(connectionID: previous.connection.id)
                 previous.disconnect()
                 RemoteFileCache.shared.release(connectionID: previous.connection.id)
             }
@@ -75,9 +78,15 @@ extension PanelViewModel {
         isActivelyRemote = false
     }
 
-    /// Resume remote mode from a parked session.
-    func resumeRemote() {
-        guard let session = remoteSession else { return }
+    /// Resume remote mode from a parked session — only on a tab of the SAME connection.
+    ///
+    /// The panel parks one session. Another server's tab must not resume it: the tab would
+    /// read "B" while the listing, and F8, went to A. False — nothing resumed; the caller
+    /// opens the tab's own connection.
+    @discardableResult
+    func resumeRemote(connectionID: UUID?) -> Bool {
+        guard let session = remoteSession, let connectionID,
+              session.connection.id == connectionID, session.id != leavingRemoteSessionID else { return false }
         isActivelyRemote = true
         // Clear stale items from the previous tab so the panel is clean while loading
         clearQuickFilter()
@@ -86,47 +95,49 @@ extension PanelViewModel {
         cursorIndex = 0
         currentPath = session.currentRemotePath
         startRemoteLoad(at: session.currentRemotePath, preferCached: true)
+        return true
     }
 
     /// Exit remote mode completely — disconnect and destroy session.
     func exitRemote() {
-        guard let session = remoteSession else { return }
+        // Уже уходит (отправляет правки) — второй вопрос оборвал бы отправку ответом «Выбросить».
+        guard let session = remoteSession, session.id != leavingRemoteSessionID else { return }
 
         // Правки в открытых копиях, не отправленные в облако, погибнут вместе с копиями.
         // Спросить надо сейчас, пока связь ещё жива: после отключения отправлять нечем.
-        let dirty = RemoteEditWatcher.shared.dirtyNames(for: session.connection.id)
-        if !dirty.isEmpty {
-            let choice = FCXLMessageDialog.run(FCXLMessageConfig(
-                title: L("remoteEdit.exit.title"),
-                message: L("remoteEdit.exit.message", dirty.joined(separator: "\n")),
-                icon: "exclamationmark.icloud",
-                iconColor: .orange,
-                buttons: [
-                    FCXLMessageButton(title: L("remoteEdit.exit.discard")),
-                    FCXLMessageButton(title: L("remoteEdit.exit.send"), kind: .primary)
-                ]))
-            if choice.buttonIndex == 1 {
-                Task { @MainActor in
-                    await RemoteEditWatcher.shared.uploadDirty(for: session)
-                    self.finishExitRemote(session)
-                }
-                return
+        let dirty = editWatcher.dirtyNames(for: session.connection.id)
+        if !dirty.isEmpty, askToSendUnsentEdits(dirty) {
+            // Панель уходит с сервера сразу; сеанс живёт, пока правки не уйдут.
+            leavingRemoteSessionID = session.id
+            stopRemoteActivity()
+            let watcher = editWatcher
+            Task { @MainActor in
+                await watcher.uploadDirty(for: session)
+                self.finishExitRemote(session)
             }
+            return
         }
         finishExitRemote(session)
     }
 
-    private func finishExitRemote(_ session: RemoteSession) {
+    private func stopRemoteActivity() {
         remoteLoadTask?.cancel()
         remoteLoadTask = nil
         listingWait.cancel()
         connectingMessage = nil
-        RemoteEditWatcher.shared.forget(connectionID: session.connection.id)
+        isActivelyRemote = false
+    }
+
+    private func finishExitRemote(_ session: RemoteSession) {
+        if leavingRemoteSessionID == session.id { leavingRemoteSessionID = nil }
+        editWatcher.forget(connectionID: session.connection.id)
         session.disconnect()
         // Скачанные ради просмотра копии уходят вместе с последней панелью, которая
         // смотрела в это хранилище: чужие файлы на диске после отключения не нужны.
         RemoteFileCache.shared.release(connectionID: session.connection.id)
-        isActivelyRemote = false
+        // Пока правки отправлялись, панель могла войти в другое хранилище — его не трогать.
+        guard remoteSession === session else { return }
+        stopRemoteActivity()
         remoteSession = nil
         // Reload last local path
         loadDirectory()

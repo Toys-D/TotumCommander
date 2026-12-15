@@ -8,8 +8,10 @@ import os
 ///
 /// Раньше настройки давали только ссылку: скачать, открыть образ, перетащить, подтвердить
 /// замену, запустить заново. Всё это и так делалось руками одинаково — теперь делает
-/// программа. Серверов и ключей нет: образ и файл сумм лежат в GitHub Releases, куда их
-/// кладёт выпуск, и сумма сверяется до установки.
+/// программа. Образ, файл сумм и его подпись лежат в GitHub Releases, куда их кладёт выпуск.
+/// До установки сверяются подпись файла сумм (ключом автора, открытая половина которого
+/// вшита сюда) и сумма образа: одна сумма защищает от битой загрузки, но не от подменённого
+/// выпуска — подменивший образ подменил бы и сумму.
 ///
 /// Решения — чистые функции в `UpdatePlan`, шаги с диском и сетью — в `UpdateSteps`,
 /// оркестр и состояние для окна — в `AppUpdater`.
@@ -20,24 +22,43 @@ enum UpdatePlan {
         let dmg: URL
         let dmgName: String
         let sums: URL
+        let signature: URL
     }
 
-    /// Из ответа GitHub `releases/latest`: первый `.dmg` и `SHA256SUMS.txt`. Без файла сумм
-    /// установки не будет — образ без проверки не ставится.
+    /// Из ответа GitHub `releases/latest`: первый `.dmg`, `SHA256SUMS.txt` и его подпись
+    /// `SHA256SUMS.txt.sig`. Без файла сумм или подписи установки не будет — образ без
+    /// проверки не ставится.
     static func assets(from data: Data) -> Assets? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = json["assets"] as? [[String: Any]] else { return nil }
         var dmg: (URL, String)?
         var sums: URL?
+        var signature: URL?
         for asset in list {
             guard let name = asset["name"] as? String,
                   let url = (asset["browser_download_url"] as? String).flatMap(URL.init(string:))
             else { continue }
             if name.lowercased().hasSuffix(".dmg"), dmg == nil { dmg = (url, name) }
             if name == "SHA256SUMS.txt" { sums = url }
+            if name == "SHA256SUMS.txt.sig" { signature = url }
         }
-        guard let dmg, let sums else { return nil }
-        return Assets(dmg: dmg.0, dmgName: dmg.1, sums: sums)
+        guard let dmg, let sums, let signature else { return nil }
+        return Assets(dmg: dmg.0, dmgName: dmg.1, sums: sums, signature: signature)
+    }
+
+    /// Открытый ключ, которым подписаны выпуски (Ed25519, 32 байта). Закрытая половина —
+    /// только у автора, вне репозитория; подписывает `scripts/sign_update.swift` из
+    /// `scripts/release.sh`.
+    static let releasePublicKey = Data(base64Encoded: releasePublicKeyBase64) ?? Data()
+    static let releasePublicKeyBase64 = "cCKQ4Ew7opdLFiBAvUHIinEPjN0ZF9OQgfNu0iiKsCo="
+
+    /// Подпись файла сумм (base64 в `SHA256SUMS.txt.sig`) сделана этим ключом и именно над
+    /// этими байтами.
+    static func signatureIsValid(_ signatureFile: Data, for sums: Data, publicKey: Data) -> Bool {
+        let text = String(decoding: signatureFile, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let signature = Data(base64Encoded: text),
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey) else { return false }
+        return key.isValidSignature(signature, for: sums)
     }
 
     /// Сумма для файла из `SHA256SUMS.txt`: строки вида `хеш  имя` (или `хеш *имя`).
@@ -117,6 +138,7 @@ enum UpdatePlan {
 
 enum UpdateError: Error, Equatable {
     case noAssets
+    case badSignature
     case hashMismatch
     case noAppInImage
     case tool(String, Int32)
@@ -357,6 +379,7 @@ final class AppUpdater: ObservableObject {
     static func message(for error: Error) -> String {
         switch error {
         case UpdateError.noAssets: return L("updates.error.assets")
+        case UpdateError.badSignature: return L("updates.error.signature")
         case UpdateError.hashMismatch: return L("updates.error.hash")
         case UpdateError.noAppInImage, UpdateError.badCopy: return L("updates.error.image")
         case UpdateError.tool(let name, let code):
@@ -401,6 +424,9 @@ final class AppUpdater: ObservableObject {
             try Task.checkCancellation()
             stage = .verifying
             let (sumsData, _) = try await URLSession.shared.data(from: assets.sums)
+            let (signatureData, _) = try await URLSession.shared.data(from: assets.signature)
+            guard UpdatePlan.signatureIsValid(signatureData, for: sumsData, publicKey: UpdatePlan.releasePublicKey)
+            else { throw UpdateError.badSignature }
             let expected = UpdatePlan.expectedHash(in: String(decoding: sumsData, as: UTF8.self),
                                                    for: assets.dmgName)
             let actual = try await Task.detached { try UpdatePlan.sha256(of: dmg) }.value

@@ -177,6 +177,8 @@ struct FileListBriefView: NSViewRepresentable {
     let menuForItem: (FileItem) -> NSMenu
     let backgroundMenu: () -> NSMenu
     let onBackgroundPrimaryClick: () -> Void
+    /// Выделение рамкой: что в неё попало. По умолчанию никуда — рамка тогда только рисуется.
+    var onMarquee: (MarqueeSelection.Change) -> Void = { _ in }
     let onBeginDrag: (FileItem) -> NSItemProvider
     let onDropPaths: ([String], FileItem?, Bool) -> Void
     /// Entries dropped out of an ARCHIVE — they carry no file URL, so they cannot travel
@@ -228,6 +230,9 @@ struct FileListBriefView: NSViewRepresentable {
         }
         collectionView.onBackgroundClick = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onBackgroundPrimaryClick()
+        }
+        collectionView.marquee.onChange = { [weak coordinator = context.coordinator] change in
+            coordinator?.parent.onMarquee(change)
         }
         collectionView.onVisibleHeightChanged = { [weak coordinator = context.coordinator] visibleHeight in
             coordinator?.updateRowsPerColumn(forVisibleHeight: visibleHeight)
@@ -295,6 +300,9 @@ struct FileListBriefView: NSViewRepresentable {
         collectionView.onBackgroundClick = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onBackgroundPrimaryClick()
         }
+        collectionView.marquee.onChange = { [weak coordinator = context.coordinator] change in
+            coordinator?.parent.onMarquee(change)
+        }
         collectionView.onVisibleHeightChanged = { [weak coordinator = context.coordinator] visibleHeight in
             coordinator?.updateRowsPerColumn(forVisibleHeight: visibleHeight)
         }
@@ -305,6 +313,7 @@ struct FileListBriefView: NSViewRepresentable {
             layout.itemSize = NSSize(width: itemWidth, height: itemHeight)
             brief?.columnGap = columnGap
             layout.invalidateLayout()
+            collectionView.keepPinchAnchor()
         }
 
         context.coordinator.updateRowsPerColumn(forVisibleHeight: scrollView.contentView.bounds.height)
@@ -1024,6 +1033,8 @@ final class BriefCollectionView: NSCollectionView {
     var onItemDoubleClick: ((Int) -> Void)?
     var onItemRightClick: ((Int, NSPoint) -> Void)?
     var onBackgroundClick: (() -> Void)?
+    /// Выделение рамкой.
+    var marquee = MarqueeHost()
     var keyHandler: ((NSEvent) -> Bool)?
     var onVisibleHeightChanged: ((CGFloat) -> Void)?
     var selectedIndicesForDrag: (() -> [Int])?
@@ -1068,6 +1079,36 @@ final class BriefCollectionView: NSCollectionView {
         super.keyDown(with: event)
     }
 
+    // MARK: Щипок
+
+    /// Щипок двумя пальцами — шрифт и значки крупнее или мельче (ListPinch); имя под пальцами
+    /// остаётся на месте (PinchAnchor). Краткий вид листается вбок.
+    private var pinch = ListPinch(kind: .rows)
+    private var pinchAnchor = PinchAnchor(axis: .horizontal)
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        ListPinch.hitTarget(super.hitTest(point), list: self)
+    }
+
+    override func magnify(with event: NSEvent) {
+        pinchAnchor.note(event, in: self, itemAt: { self.itemNear($0) }, frameOf: { self.frameForItem(at: $0) })
+        pinch.feed(magnification: event.magnification, phase: event.phase, defaults: .standard)
+    }
+
+    private func itemNear(_ point: NSPoint) -> Int? {
+        if let index = indexPathForItem(at: point) { return index.item }
+        return indexPathsForVisibleItems().min { first, second in
+            let a = frameForItem(at: first.item), b = frameForItem(at: second.item)
+            return hypot(a.midX - point.x, a.midY - point.y) < hypot(b.midX - point.x, b.midY - point.y)
+        }?.item
+    }
+
+    /// Клетки поменяли размер — вернуть имя из-под пальцев на его место.
+    func keepPinchAnchor() {
+        pinchAnchor.restore(in: self, count: { [weak self] in self?.numberOfItems(inSection: 0) ?? 0 },
+                            frameOf: { [weak self] in self?.frameForItem(at: $0) ?? .zero })
+    }
+
     override func layout() {
         super.layout()
         // The layout deferred while the collection was 0-height (mode switch); now that a
@@ -1102,6 +1143,9 @@ final class BriefCollectionView: NSCollectionView {
         mouseDownIndexPath = indexPath
         dragInitiated = false
         deferredClickHandled = false
+        // Выделение рамкой (настройка «Мышь»): с пустого места — мимо ячеек или мимо значка и
+        // имени в ячейке — тянется рамка, а не сам файл.
+        var startsMarquee = marqueeStarts(at: point, item: indexPath?.item, event: event)
 
         if let indexPath {
             let now = Date()
@@ -1113,6 +1157,7 @@ final class BriefCollectionView: NSCollectionView {
                 onItemClick?(indexPath.item, event.modifierFlags)
                 onItemDoubleClick?(indexPath.item)
                 deferredClickHandled = true
+                startsMarquee = false   // двойной щелчок открывает файл
                 lastClickItem = -1
                 lastClickTime = .distantPast
                 // Don't start drag tracking on double-click
@@ -1140,9 +1185,27 @@ final class BriefCollectionView: NSCollectionView {
                 }
             }
         } else {
-            onBackgroundClick?()
+            // С ⇧ или ⌘ рамка добавляет к выделенному, поэтому щелчок его не снимает.
+            if !(startsMarquee && MarqueeSelection.mode(for: event.modifierFlags) != .replace) {
+                onBackgroundClick?()
+            }
             mouseDownEvent = nil
             mouseDownIndexPath = nil
+        }
+        if startsMarquee {
+            // Рамку ведём здесь же, до отпускания мыши: mouseDragged и mouseUp за это время
+            // не придут, поэтому работу mouseUp — отложенный щелчок по выделенному файлу —
+            // делаем сами. После рамки он не нужен: выделено то, что в неё попало.
+            let pressed = mouseDownIndexPath
+            let clickDeferred = !deferredClickHandled
+            let framed = runMarquee(from: event, pressed: indexPath?.item)
+            if !framed, clickDeferred, let pressed {
+                onItemClick?(pressed.item, event.modifierFlags)
+            }
+            mouseDownEvent = nil
+            mouseDownIndexPath = nil
+            dragInitiated = false
+            deferredClickHandled = false
         }
         // NOTE: Do NOT call super.mouseDown — NSCollectionView enters a
         // blocking mouse-tracking loop that consumes all subsequent events
@@ -1788,8 +1851,12 @@ final class BriefItemView: NSView, DropRingCell {
         } else {
             nameLabel.textColor = resolvedColor
         }
-        extensionLabel.stringValue = displayedExtensionText
         extensionLabel.textColor = resolvedColor
+        // Расширение — часть имени: и межбуквенный интервал тот же.
+        extensionLabel.attributedStringValue = PanelAppearanceSettings.withLetterSpacing(
+            NSAttributedString(string: displayedExtensionText,
+                               attributes: [.font: extensionLabel.font ?? PanelAppearanceSettings.resolvedListFont(),
+                                            .foregroundColor: resolvedColor]))
         // The Git mark keeps the LIST's font: a gutter that widened under the cursor would
         // shift every name as the cursor went past.
         let gitFont = PanelAppearanceSettings.resolvedListFont(atDistance: .max)
@@ -1888,5 +1955,40 @@ extension NSScrollView {
     /// 13. Одна на краткий и подробный виды, чтобы нижние полосы панелей были одинаковыми.
     func useCompactHorizontalScroller() {
         horizontalScroller?.controlSize = .small
+    }
+}
+
+// MARK: - Выделение рамкой
+
+extension BriefCollectionView: MarqueeList {
+    func marqueeItem(at point: NSPoint) -> Int? { indexPathForItem(at: point)?.item }
+
+    func marqueeFrame(ofItem index: Int) -> NSRect {
+        layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame ?? .zero
+    }
+
+    func marqueeGrabArea(ofItem index: Int) -> MarqueeSelection.GrabArea? {
+        guard let cell = item(at: IndexPath(item: index, section: 0))?.view as? any MarqueeGrabCell else { return nil }
+        return cell.grabArea.converted(from: cell, to: self)
+    }
+
+    /// В кратком виде рамка берёт строку целиком: задела строку — файл выделен.
+    func marqueeItems(in rect: NSRect) -> Set<Int> {
+        guard let attributes = collectionViewLayout?.layoutAttributesForElements(in: rect) else { return [] }
+        return Set(attributes
+            .filter { $0.representedElementCategory == .item && $0.frame.intersects(rect) }
+            .compactMap { $0.indexPath?.item })
+    }
+}
+
+extension BriefItemView: MarqueeGrabCell {
+    /// Значок, буквы имени и расширение. Место между именем и расширением — пустое.
+    var grabArea: MarqueeSelection.GrabArea {
+        var area = MarqueeSelection.grabRect(
+            icon: iconView.isHidden ? .zero : iconView.frame,
+            label: nameLabel.isHidden ? .zero : nameLabel.frame,
+            textWidth: FolderNewsChip.textEnd(of: nameLabel), centered: false)
+        if !extensionLabel.isHidden { area.rects.append(extensionLabel.frame) }
+        return area
     }
 }

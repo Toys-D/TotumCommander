@@ -144,7 +144,9 @@ final class PanelTabsViewModel: ObservableObject {
         if std == PlainPath.of(iCloudRoot) { return L("volume.icloud") }
         if CloudStorageVolumes.isRoot(std, root: cloudStorageRoot),
            let cloud = CloudStorageVolumes.label(forFolder: lastComponent) {
-            return cloud
+            // Аккаунтов у облака несколько — вкладка зовётся как кнопка своего аккаунта.
+            return CloudStorageVolumes.volumes(in: cloudStorageRoot)
+                .first { PlainPath.of($0.path) == std }?.label ?? cloud
         }
         return lastComponent.isEmpty ? path : lastComponent
     }
@@ -406,15 +408,16 @@ final class PanelTabsViewModel: ObservableObject {
     }
 
     func closeRemoteTabs() {
+        // Выбранной остаётся та же вкладка, а не та, что встанет на её номер.
+        let activeID = activeTab.id
+        let activeAt = activeIndex
         tabs.removeAll { $0.isRemote && !$0.pinned }
         // Ensure at least one tab remains — an all-remote panel would otherwise leave `tabs`
         // empty and crash on the next `activeTab` (tabs[0]).
         if tabs.isEmpty {
             tabs = [PanelTab(path: NSHomeDirectory())]
         }
-        if activeIndex >= tabs.count {
-            activeIndex = max(0, tabs.count - 1)
-        }
+        activeIndex = tabs.firstIndex(where: { $0.id == activeID }) ?? min(activeAt, tabs.count - 1)
         persist()
     }
 
@@ -551,22 +554,18 @@ final class PanelTabsViewModel: ObservableObject {
     }
 
     func closeAllUnpinned() {
-        // Kill terminal processes for unpinned terminal tabs being closed
-        for tab in tabs where !tab.pinned && tab.isTerminal {
-            // Don't kill the active tab if it's the only one left and unpinned
+        let activeID = tabs[activeIndex].id
+        let pinned = tabs.filter { $0.pinned }
+        // Закреплённых нет — остаётся активная.
+        let remaining = pinned.isEmpty ? [tabs[activeIndex]] : pinned
+        // Останавливаются оболочки только тех терминалов, что закрываются: остающийся на
+        // экране с убитой оболочкой был бы мёртвым.
+        let kept = Set(remaining.map(\.id))
+        for tab in tabs where tab.isTerminal && !kept.contains(tab.id) {
             TerminalProcessRegistry.shared.terminate(tabID: tab.id)
         }
-        let pinned = tabs.filter { $0.pinned }
-        if pinned.isEmpty {
-            // Keep at least the active tab
-            let kept = tabs[activeIndex]
-            tabs = [kept]
-            activeIndex = 0
-        } else {
-            let activeID = tabs[activeIndex].id
-            tabs = pinned
-            activeIndex = tabs.firstIndex(where: { $0.id == activeID }) ?? 0
-        }
+        tabs = remaining
+        activeIndex = tabs.firstIndex(where: { $0.id == activeID }) ?? 0
         persist()
     }
 

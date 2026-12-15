@@ -402,6 +402,31 @@ final class AppUninstallerTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: trash.path).count, 1)
     }
 
+    /// Скрипт, который выполнится от администратора, не лежит файлом в общей временной папке:
+    /// пока на экране окно пароля, такой файл можно подменить — и подменённый выполнится от root.
+    /// Он целиком внутри команды AppleScript и после разбора её строки — тот же самый.
+    func test_скриптАдминистратора_неФайл_аТекстКоманды() throws {
+        let paths = ["/Library/Preferences/\"кавычки\" и \\ обратная.plist", "/Library/x'; touch Y; echo '"]
+        let trash = "/Users/тест/.Trash"
+        let apple = AppUninstaller.administratorAppleScript(paths, trash: trash)
+        XCTAssertFalse(apple.contains(NSTemporaryDirectory()), apple)
+        XCTAssertFalse(apple.contains(".sh"), apple)
+        let prefix = "do shell script \"", suffix = "\" with administrator privileges"
+        XCTAssertTrue(apple.hasPrefix(prefix) && apple.hasSuffix(suffix), apple)
+        let literal = String(apple.dropFirst(prefix.count).dropLast(suffix.count))
+        // Обратно из строки AppleScript: \\ → \, \" → ".
+        var unescaped = "", escaping = false
+        for character in literal {
+            if escaping { unescaped.append(character); escaping = false }
+            else if character == "\\" { escaping = true }
+            else {
+                XCTAssertNotEqual(character, "\"", "кавычка без \\ закрыла бы строку раньше времени")
+                unescaped.append(character)
+            }
+        }
+        XCTAssertEqual(unescaped, AppUninstaller.scriptMovingToTrash(paths, trash: trash))
+    }
+
     func test_ordinaryPathsAreQuotedPlainly() {
         XCTAssertEqual(AppUninstaller.shellQuoted("/tmp/обычный"), "'/tmp/обычный'")
     }

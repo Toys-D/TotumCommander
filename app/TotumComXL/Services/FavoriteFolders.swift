@@ -12,7 +12,7 @@ enum FavoriteFolders {
     static let key = "fcxl.bookmarks"
 
     static var paths: [String] {
-        UserDefaults.standard.stringArray(forKey: key) ?? []
+        SharedDefaults.host.stringArray(forKey: key) ?? []
     }
 
     static func contains(_ path: String) -> Bool {
@@ -25,10 +25,10 @@ enum FavoriteFolders {
         var list = paths
         guard !list.contains(path) else { return }
         list.append(path)
-        UserDefaults.standard.set(list, forKey: key)
+        SharedDefaults.host.set(list, forKey: key)
     }
 
     static func remove(_ path: String) {
-        UserDefaults.standard.set(paths.filter { $0 != path }, forKey: key)
+        SharedDefaults.host.set(paths.filter { $0 != path }, forKey: key)
     }
 }

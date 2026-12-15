@@ -69,7 +69,9 @@ A folder then opens in the active panel, a file opens in its folder with the cur
 |---|---|
 | **Detailed** ⌘1 | A table with columns. Columns are enabled in "View ▸ Columns" or by right-clicking the header: type, size, date modified, date created, date added, permissions, owner, "From" (on the Shelf and in the Trash). Column widths are dragged with the mouse; the header menu offers "Reset column widths" and "Auto-fit all columns". Widths are remembered (setting). |
 | **Brief** ⌘2 | Names only, in several columns. Column width is set in the "List view" settings. |
-| **Thumbnails** ⌘3 | Picture thumbnails and icons. The tile size is set in the "List view" settings. |
+| **Thumbnails** ⌘3 | Picture thumbnails and icons. The tile size, the number of columns and rows and the gap between thumbnails are set in the "List view" settings. |
+
+A two-finger pinch on the trackpad zooms the list in place, in any mode: spread to make it bigger, pinch to make it smaller. In the detailed and brief modes it changes the font size, the icon size and the row height — a row always fits its icon and text with room to spare; in thumbnails the tile size (or the number of columns when that is set). The row under your fingers stays put. These are the same settings as the "Font" and "List view" sliders.
 
 The mode can be remembered per tab ("Remember view mode" in the tab menu) or saved for every tab automatically (setting "Save view mode per tab").
 
@@ -88,6 +90,7 @@ The default sorting (field and direction) is set in the "List view" settings. Th
 - Double-click — open (the double-click interval is a setting).
 - Force Touch on the trackpad — by setting: nothing, open, or view.
 - Dragging the selection — copies to the other panel or to another program (section 4.6).
+- A drag rectangle, as in Explorer — by the setting “Select with a drag rectangle” (Settings ▸ General ▸ Mouse; on from the start in the drawer). Press on an empty spot of the list — past the files, or in a row away from the icon and the name — and drag: everything the rectangle touches gets selected. With ⇧ the rectangle adds to the selection, with ⌘ it toggles. At the edge the list scrolls by itself. The file itself is then taken and dragged by its icon or name.
 
 **Keyboard**
 
@@ -146,7 +149,7 @@ Bubble buttons: **Select** what is shown, **Deselect**, **Invert**, **Delete** w
 
 Left to right: every mounted disk, the clouds you are signed in to through their own apps (iCloud Drive, Google Drive, OneDrive, Dropbox, Box, pCloud, Yandex Disk — with their logos), the network button. Click a disk to go to its root. The **⏏** button ejects a disk; if the disk is busy in other programs or in the program itself (operations running, unsaved files) you are told and offered a forced eject. After an eject — by the button, from Finder or by disconnecting a computer on the network — a tab goes back to where it came to the disk from, with the cursor on the same file, and a tab opened for the disk closes in favour of the one it was opened from. On a cloud the same button disconnects nothing: it moves the button from the bar into the network menu, where one click brings it back. Right-click — **Disk information**: interface, file system, total, free. From the disk's interface the program picks its working mode (full speed for internal SSDs and Thunderbolt, economy for USB and network).
 
-The network button opens a menu: **Local network** (browse computers and shares), **Connect network drive** (smb://, afp://, nfs://), **FTP disk** (the connection manager: servers and clouds through rclone, section 11.1), and below them the clouds that are not in the bar right now; each one says what a click will do: bring it back to the bar, **sign in** (the app is installed but nobody is signed in), **install** (no app) or **turn on in System Settings** (iCloud Drive is off). Details in section 11.4.
+The network button opens a menu: **Local network** (browse computers and shares), **Connect network drive** (smb://, afp://, nfs://), **FTP Disk / Clouds…** (the connection manager: servers and clouds, including one more account of a cloud; section 11.1), and below them the clouds: one with a single account opens with a click, one with several shows a list behind an arrow, one without accounts says "connect…"; **turn on in System Settings** means iCloud Drive is off. Details in section 11.4.
 
 ---
 
@@ -217,6 +220,7 @@ Settings: **concurrent operations** (how many the queue runs at once; one at a t
 
 - What you drop into a panel — from the other panel, from Finder or from another program — is copied; with ⇧ or ⌘ held it is moved. Dropped onto a folder row, it goes into that folder.
 - A drop takes the same road as F5 and F6: the same window with the destination folder opens. "Confirm copy/move" in "Settings ▸ General ▸ Confirmation dialogs" turns it off.
+- With a single panel (and in the drawer with one half) F5 and F6 always show this window, even when confirmation is off: the second panel is hidden, and without the window the files would go to a folder you cannot see. The window is filled in with the folder you copied or moved to last time; if there is none yet or it is gone — the hidden panel's folder. Pasting with ⌘V does not count.
 - From a panel into Finder and other programs it is always a copy.
 - Entries dragged out of an archive are unpacked where they are dropped.
 - A folder dropped into the tunnel lands where it was released (section 13).
@@ -405,11 +409,13 @@ The footer button and "View ▸ Terminal". Where it opens — by setting: **ask*
 
 **Searching the terminal.** On the left of the strip above every part is a search field; ⌘F (the key of the Search command) puts the cursor into it while the cursor is in the terminal. As you type, every match in that part lights up, scrolled-back history included; the one shown is brighter and the terminal scrolls to it, with a counter like "2 of 15" beside it. ↩ or ↓ goes to the next match, ⇧↩ or ↑ to the previous one, ⎋ clears the query and returns to the terminal. Letter case does not matter. New output is searched too. A very narrow part has no field, only the buttons.
 
-**Copying.** Select text with the mouse — ⌘C or right-click ▸ "Copy". If the terminal runs a program that takes the mouse for itself (tmux, mc, vim with the mouse on), select with **⌥** held — then the terminal selects, as in iTerm2. And what such a program copies on its own (tmux, vim — with OSC 52) lands on the Mac clipboard. A program in the terminal cannot read your clipboard.
+**Copying.** Select text with the mouse — ⌘C or right-click ▸ "Copy". If the terminal runs a program that takes the mouse for itself (tmux, mc, vim with the mouse on), select with **⌥** held — then the terminal selects, as in iTerm2. And what such a program copies on its own (tmux, vim — with OSC 52) lands on the Mac clipboard — up to 1 MB at a time; a checkbox in Settings ▸ Terminal turns it off if you don't want programs in the terminal (including on a server) to change your clipboard. A program in the terminal cannot read your clipboard.
 
 The system monitor opened in a panel with a terminal covers it completely; the terminal keeps running underneath and gets the keyboard back when the monitor closes.
 
-A file dropped into the terminal is typed into the line as its path, and the keyboard goes to the terminal at once; dropped from Finder, it also brings the window forward.
+A file dropped into the terminal is typed into the line as its path, and the keyboard goes to the terminal at once; dropped from Finder, it also brings the window forward. The whole path is quoted — even if the name holds a line break or other control characters, only the path is typed, no command runs.
+
+The shell gets the system ssh agent (`SSH_AUTH_SOCK`): ssh and git over ssh take keys from it, as in Terminal.app.
 
 ---
 
@@ -418,6 +424,7 @@ A file dropped into the terminal is typed into the line as its path, and the key
 ### 11.1. Connect to Server… (⇧⌘N)
 The "New Connection" window in two rows of tiles:
 - **Clouds — sign in with a browser**: Google Drive, Dropbox, OneDrive, Yandex Disk, Box, pCloud. Click a tile, give it a name, allow access in the browser — the cloud appears in the connection list. Another storage set up in rclone connects too.
+- **Another Cloud…** — everything else the built-in connection engine can reach: Mega, Proton Drive, Koofr, PikPak, Mail.ru Cloud, Jottacloud, Backblaze B2 and dozens more. Pick a storage from the list (there is a search), fill in its fields — a login and password, a key or a browser sign-in, each has its own — and click "Connect". The sign-in is checked at once: if the storage does not open, the window says why and saves nothing. An asterisk marks required fields; the hints under the fields come from the engine itself. The list comes from the engine, so new storages appear together with its updates.
 - **Servers — address and password**: FTP, FTPS, SFTP (password or key), WebDAV, WebDAV (HTTPS), SMB, S3 (access key, secret key, bucket, region, path-style addressing for MinIO, HTTPS). Fields: name, host, port, user, password, initial path, passive mode.
 
 The **Connection Manager** keeps saved connections: connect, edit, duplicate, delete, "connect to this server (new session)", quick connect.
@@ -438,7 +445,9 @@ A server opens in a panel tab. Everything works as with a folder: browsing, copy
 ### 11.4. Clouds through their own apps
 Google Drive, OneDrive, Dropbox, Box, pCloud and Yandex Disk can be connected without rclone — through the vendors' own apps. A cloud you are signed in to in such an app (the folders macOS keeps in Library/CloudStorage, a pCloud volume, a Yandex Disk folder in your home) takes its place in the volume bar by itself, as an ordinary place: no API quotas and no second sign-in; iCloud Drive works the same way. The eject button on such a cloud only moves it from the bar into the network menu, where one click brings it back.
 
-In the network menu every cloud says what a click will do. **Sign in** — the vendor's app is installed but nobody is signed in: the app is launched. **Install** — for Google Drive, OneDrive, Dropbox and Box the program downloads the installer from the vendor's official address into Downloads, shows the progress, checks the developer signature and selects the file in Finder; running the installer and signing in is up to you; a file without a signature or with someone else's is deleted, and you are told. pCloud and Yandex Disk open their download pages. **Turn on in System Settings** — iCloud Drive is off: System Settings open.
+In the network menu clouds are shown by account; an account is any sign-in to the cloud: through its app or through the browser. **One account** — the cloud's row opens it with a click (one removed from the bar comes back to it as well). **Several** — an arrow with the list of accounts and "Add Another Account…" at the bottom. **No accounts** — "connect…": a window with two ways, through the cloud's app or by signing in in the browser. **Installing the app** happens in that same window, with the "Install" button: for Google Drive, OneDrive, Dropbox and Box Totum downloads the installer from the vendor's official address into Downloads, shows the progress, checks the developer signature and opens the verified installer; following its steps and signing in is up to you; a file without a signature or with someone else's is deleted, and you are told. If it fails (no internet, a foreign signature), the window offers the vendor's download page. When a panel enters a cloud whose vendor app is not running, Totum starts the app itself, without a window ("Starting Google Drive…"): without it, files that are not on the Mac do not download. If you quit the app, a strip above the list offers "Start"; if the app is missing, "Install". Viewing, copying and moving out of a cloud also wake the app first, and if it is missing, say so in words right away.
+
+**Several accounts of one cloud.** Each account has its own button in the volume bar: one account is "Google Drive", two are "Google Drive · ivan" and "Google Drive · work" (the name is the e-mail before "@"). ⏏ removes only that account from the bar; in the network menu it stays among the accounts of its cloud. To add a cloud or one more account of it: network menu ▸ "FTP Disk / Clouds…" ▸ "New Connection" ▸ the cloud's tile; from a cloud button in the bar, right-click ▸ "Add Another … Account…" (the window opens right at that cloud). After the tile the same window offers two ways: **through the vendor's app** (files can be kept on the Mac; Totum opens the app or offers to install it and tells you where to add the account, and the drive appears in the bar by itself; Box, pCloud and Yandex Disk hold one account each) and **sign in in the browser** (no app; the connection lands in the list under its own name, "Google Drive 2"). "Back" returns to the tiles. pCloud and Yandex Disk open their download pages. **Turn on in System Settings** — iCloud Drive is off: System Settings open.
 
 ---
 
@@ -466,13 +475,15 @@ The strip between the panels. Everything in it is yours.
 
 **Folders (top)** — by default like the Finder sidebar: Applications, Desktop, Documents, Downloads, Movies, Music, Pictures, plus the "Network" button. A click opens the folder in the active panel.
 - **Add**: drag a folder from a panel or Finder — a line shows where it will land; or right-click "Add the active panel's folder here".
-- **Right-click a folder**: change the icon (a library of icons by section plus the icons of the menu commands), change the label (an empty one restores the original), move up/down, remove from the tunnel, restore the default folders.
+- **Right-click a folder**: change the icon (a library of icons by section plus the icons of the menu commands), the icon colour, change the label (an empty one restores the original), move up/down, remove from the tunnel, restore the default folders.
 - **Reorder**: press and drag — the button travels as a "ghost", the neighbours make way.
 
 **Operations (bottom)** — by default Copy, Move, Delete, Folder, View, Edit. The "Move" arrow points towards the neighbouring panel.
 - **Add an operation**: right-click — a submenu with every menu command by group, or the plus in the command palette (⌘P, ⌘↩). The command arrives with its icon from the menu.
-- Right-click an operation: change the icon, change the label, move, remove, restore the default operations.
+- Right-click an operation: change the icon, the icon colour, change the label, move, remove, restore the default operations.
 - Reordering — by dragging too.
+
+**Icon colours.** Every folder and operation has a colour of its own right away: the known ones a chosen one (Delete is red), your own ones by name, and it does not change from launch to launch. Right-click ▸ “Colour” — “Automatic”, any of eleven, or “No colour”. In “Settings ▸ Center Divider ▸ Tunnel icons”: icon size, “Coloured icons” (off — all grey again) and the style — “Coloured symbol” (the icon itself is coloured) or “Coloured tile” (a white icon on a coloured square). The drawer has the same settings in its own window.
 
 **Empty tunnel space, right-click**: centre (50/50), proportions 30/70, 40/60, 60/40, 70/30, swap the panels, open the left folder in the right panel and vice versa. The border between the panels can be dragged with the mouse.
 
@@ -496,7 +507,7 @@ The colours of the interface, cursor and tabs, the file-colour rules and the fol
 - **Toolbar** — buttons as icons only, icons with labels or labels only; separators between the buttons.
 - **At launch** — the window as it was last time, a normal window or maximized (as a window, not macOS full screen).
 - **Editor** — an external application for F4; with the field empty, the built-in editor works.
-- **Mouse** — double-click interval; force click on the trackpad: nothing, open or view.
+- **Mouse** — double-click interval; selecting with a drag rectangle, as in Explorer; force click on the trackpad: nothing, open or view.
 - **Confirmation dialogs** — whether to ask before copying and moving (drag and drop too), deleting, creating an archive, unpacking.
 - **Operation queue ▸ Simultaneous operations** — how many operations the queue runs at once, network and disk alike. On different disks operations run together; on one external or network disk, one at a time: together they only get in each other's way there. On the internal disk they run together. At most as many connections to one server; if it refuses one, the program switches to one at a time by itself.
 - **Breadcrumbs** — select all text when editing the path.
@@ -510,12 +521,30 @@ The colours of the interface, cursor and tabs, the file-colour rules and the fol
 - **Sound keys** — tells whether macOS holds one of F10–F12 with its own shortcut, and frees it with one button (section 15).
 - **Cmd+Q** — whether ⌘Q quits the program; switch it off so as not to quit by accident.
 
+### Drawer
+- **Drawer on a keyboard shortcut** — a one-panel Totum at the edge of the screen. The shortcut (⌃⌥T by default) slides it in from any app, and the same shortcut hides it. Until then it stays above other apps: drag a file from it into a browser, mail or a messenger, open, view or run it. It has tabs and folders of its own, while keys, menus, clouds and servers are the same as in the main window. The red button hides the drawer rather than closing it.
+- **A program of its own.** The drawer is a small program, "Totum Drawer", inside Totum, with its own menu bar icon: show the drawer, open Totum, drawer settings, quit the drawer. It works even when Totum itself is closed; turn it on and off in Settings ▸ Drawer.
+- **Its own settings.** The drawer has its own shortcut, edge, tunnel, list view, colours and font — in its own settings window (the drawer's icon ▸ "Drawer Settings…", or the same button in Totum's settings). On first launch it takes them from Totum, then they live separately. Bookmarks, servers, clouds and passwords are shared between the drawer and Totum.
+- **Launch at login** — the drawer is ready right after the Mac starts, even if you never open Totum. The program asks once; the entry is visible in System Settings ▸ General ▸ Login Items. Turning the drawer off removes the entry.
+- **Shortcut** — click and press a new one; it needs ⌘, ⌃ or ⌥ (or an F key on its own), ⎋ keeps the current one. A shortcut that another app or macOS already holds will not be taken — settings say so.
+- **Screen edge** — left, right, top or bottom. The drawer slides in on the screen under the pointer. A size you drag it to is remembered for each edge separately.
+- **Two panels** — the button in the drawer's title bar does the same.
+- **Viewing** (F3 with "viewer in panel") opens a small window next to the drawer, on the side facing the middle of the screen: the list and the tunnel stay in place. The arrows move the cursor and the window shows the file under it; Esc, F3 or a click on the list close it. Editing (F4) with one panel opens in its own window.
+- **Tunnel** — the strip of folders and operations, as between the main window's panels (section 13), but with a set of its own: what you add or remove with a right-click in the drawer's tunnel does not touch the main window's tunnel, and the other way round. With one panel the tunnel sits on the chosen side ("Tunnel with one panel": facing the middle of the screen, left or right), without swapping or proportions; with two it is between them. The palette's "to the tunnel" plus (⌘P) puts a command into the tunnel of the window the palette was opened from.
+- **Esc** hides the drawer when nothing else takes it: it first closes the quick filter, a rename, the preview window or the monitor; in the terminal Esc goes to the shell. The selection stays until next time.
+- **F-key buttons at the bottom** — the F2–F9 and Terminal strip under the list. It is off by default: the operations are in the tunnel, and the F keys work without it. The drawer has no Fn switch — the main window looks after the F-key mode.
+- **Hide when clicking outside the drawer** — a click in another app or in the main Totum window slides the drawer away. Dragging files into it from Finder still works: a drag is not a click. Dialogs opened from the drawer do not hide it.
+- **Stay when switching desktops** — off: the drawer hides when you move to another desktop. On: it comes with you to any desktop.
+- **Trackpad gesture: two fingers from the left edge** — slide two fingers from the case onto the trackpad, left to right, and the drawer slides in (or hides, or Totum opens — whatever is chosen under Trackpad gestures; by default the gesture does nothing). It works from any app, even when Totum is closed. Ordinary swipes inside the trackpad are unchanged: Back in the browser works as before. To keep the browser from going back on the gesture itself, the drawer needs “Totum Drawer” allowed in System Settings ▸ Privacy & Security ▸ Accessibility (the Allow… button in the drawer settings). After a Totum update you may have to turn that permission off and on again. If there is no trackpad, the settings say so.
+- **Reverse gesture: two fingers off the left edge** — with “Two fingers off the left edge hide the drawer” on (it is off by default), slide two fingers from right to left and on past the edge of the trackpad, and the drawer slides away. It fires once the fingers leave the trackpad; an ordinary left swipe that ends on the trackpad leaves the drawer alone. This gesture needs no permission. If the browser page has somewhere to go forward to, the same movement may turn that page too.
+
 ### Terminal
 - **Reverse scrolling** — the terminal scrolls the same way as everything else on the system; the switch is for a mouse or trackpad that still makes it go the other way.
 - **Open terminal in** — ask, the bottom of the window, the active, left or right panel.
 - **⌘` and terminal button** — hide the terminal (what runs in it keeps running) or close and stop it.
 - **External terminal** — what opens "Open in Terminal"; only installed terminals are listed.
-- **Terminal look** — colours of the background, text, cursor, the strip with the search field, and tabs (tabs default to the accent colour); "Default" in the colour window brings the original back. Sliders — tab height and largest tab width. Everything changes at once, shells are not restarted; on a light strip the search field and icons turn dark.
+- **Programs in the terminal may copy to the clipboard** — tmux, vim and other programs (also on a server over ssh) copy to you with OSC 52; uncheck it so the clipboard changes only with your own ⌘C.
+- **Terminal look** — colours of the background, text, cursor, selection, the strip with the search field, and tabs (tabs default to the accent colour; selection is picked from the background and text by default, so letters stay readable on it); "Default" in the colour window brings the original back. Sliders — tab height and largest tab width. Everything changes at once, shells are not restarted; on a light strip the search field and icons turn dark.
 - **Keys** — ⌘D and ⇧⌘D split the terminal, ⌥⌘ with the arrows moves to the neighbouring part, ⌘T opens a tab in the part, ⌘W closes a tab (the last one with its part), ⌥1…⌥9 and ⇧⌘] ⇧⌘[ pick a tab of the part, ⌘] and ⌘[ go to another terminal of the window (section 10).
 
 ### List view
@@ -577,7 +606,7 @@ An item still shows only when it applies to the file: "Unpack" for an archive, "
 - **NTFS writing** — the administrator password can be saved in the Keychain, after which the program stops asking for it on every write; "Remove password" deletes it.
 
 ### Updates
-The installed version and build, when the last check was, "Check", "You have the latest version" or a red **"Update to …"** button — the image is downloaded from GitHub, verified against the published checksum, put in place of the previous version, and the program relaunches; a program running straight from the image or from a temporary copy is first asked to be moved to Applications. **Check for updates** — at launch and every three days: one request to GitHub with nothing about you. When a new version is out, the Settings button gets a red dot, the section a red circle with the number of versions that came out, and below, under "What's new", the notes of each of them, newest first.
+The installed version and build, when the last check was, "Check", "You have the latest version" or a red **"Update to …"** button — the image is downloaded from GitHub, the release signature is checked (with the author's key built into the program) along with the published checksum — a tampered image will not install, put in place of the previous version, and the program relaunches; a program running straight from the image or from a temporary copy is first asked to be moved to Applications. **Check for updates** — at launch and every three days: one request to GitHub with nothing about you. When a new version is out, the Settings button gets a red dot, the section a red circle with the number of versions that came out, and below, under "What's new", the notes of each of them, newest first.
 
 ### About
 Version and build, developer, company, licence, repository, contact, an "All releases on GitHub" button. Below — a word on supporting the project through PayPal; nothing in the program depends on it.

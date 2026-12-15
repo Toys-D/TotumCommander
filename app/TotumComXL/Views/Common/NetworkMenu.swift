@@ -13,25 +13,26 @@ import AppKit
 /// of a popover and drew a blue ring around it.
 enum NetworkMenu {
 
-    /// Подпись пункта облака: что случится по щелчку.
-    static func cloudTitle(_ provider: CloudProvider, _ placement: CloudPlacement) -> String {
-        switch placement {
-        case .bar, .menuHidden:     return provider.title
-        case .menuSignIn:           return "\(provider.title) — \(L("cloud.menu.signIn"))"
-        case .menuInstall:          return "\(provider.title) — \(L("cloud.menu.install"))"
-        case .menuSystemSettings:   return "\(provider.title) — \(L("cloud.menu.systemSettings"))"
+    /// Подпись строки облака. Есть аккаунт — просто имя облака; нет — «подключить…». О том,
+    /// стоит ли программа поставщика, меню молчит: это решают в окне подключения.
+    static func cloudTitle(_ provider: CloudProvider, _ entry: CloudMenuEntry) -> String {
+        switch entry {
+        case .open, .accounts:  return provider.title
+        case .connect:          return "\(provider.title) — \(L("cloud.menu.connect"))"
+        case .systemSettings:   return "\(provider.title) — \(L("cloud.menu.systemSettings"))"
         }
     }
 
     /// - onLocalNetwork: browse computers discovered on the LAN.
     /// - onConnectNetworkDrive: Finder-style "Connect to Server" — mount a share by its address.
-    /// - onFTPDisk: the saved-connections manager (FTP/SFTP/WebDAV).
-    /// - clouds: облака, которых сейчас нет в полосе: подключить, войти, взять программу, вернуть.
+    /// - onFTPDisk: the saved-connections manager — servers (FTP/SFTP/WebDAV) AND clouds:
+    ///   a new cloud or one more account of it is added there, so the item names both.
+    /// - clouds: облака по аккаунтам — см. `CloudPlaces.menu`.
     static func build(onLocalNetwork: (() -> Void)?,
                       onConnectNetworkDrive: (() -> Void)?,
                       onFTPDisk: (() -> Void)?,
-                      clouds: [(provider: CloudProvider, placement: CloudPlacement)] = [],
-                      onCloud: ((CloudProvider, CloudPlacement) -> Void)? = nil) -> NSMenu {
+                      clouds: [(provider: CloudProvider, entry: CloudMenuEntry)] = [],
+                      onCloud: ((CloudProvider, CloudMenuAction) -> Void)? = nil) -> NSMenu {
         let menu = NSMenu()
         // "Computers on the network" — deliberately NOT a wifi glyph, which described the
         // transport (a wired machine appears here just the same).
@@ -43,14 +44,38 @@ enum NetworkMenu {
                            id: "network.ftpDisk") { onFTPDisk?() }
         if !clouds.isEmpty {
             menu.addItem(.separator())
-            for entry in clouds {
-                menu.addStyledItem(title: cloudTitle(entry.provider, entry.placement),
-                                   symbolName: entry.provider.icon,
-                                   id: "cloud." + entry.provider.title) {
-                    onCloud?(entry.provider, entry.placement)
+            for (provider, entry) in clouds {
+                let id = "cloud." + provider.title
+                switch entry {
+                case .accounts(let accounts):
+                    // Несколько аккаунтов — стрелка: список и «Добавить ещё аккаунт…» внизу.
+                    let parent = NSMenuItem(title: cloudTitle(provider, entry), action: nil, keyEquivalent: "")
+                    parent.identifier = NSUserInterfaceItemIdentifier(id)
+                    parent.image = NSImage(systemSymbolName: provider.icon, accessibilityDescription: nil)
+                    let list = NSMenu()
+                    for (n, account) in accounts.enumerated() {
+                        list.addStyledItem(title: account.title, symbolName: provider.icon,
+                                           id: id + ".account.\(n)") { onCloud?(provider, .open(account)) }
+                        if let logo = provider.logo { list.items.last?.image = logo }
+                    }
+                    list.addItem(.separator())
+                    list.addStyledItem(title: L("cloud.account.addAnother"),
+                                       symbolName: "person.crop.circle.badge.plus",
+                                       id: id + ".add") { onCloud?(provider, .connect) }
+                    parent.submenu = list
+                    menu.addItem(parent)
+                case .open(let account):
+                    menu.addStyledItem(title: cloudTitle(provider, entry), symbolName: provider.icon,
+                                       id: id) { onCloud?(provider, .open(account)) }
+                case .connect:
+                    menu.addStyledItem(title: cloudTitle(provider, entry), symbolName: provider.icon,
+                                       id: id) { onCloud?(provider, .connect) }
+                case .systemSettings:
+                    menu.addStyledItem(title: cloudTitle(provider, entry), symbolName: provider.icon,
+                                       id: id) { onCloud?(provider, .systemSettings) }
                 }
                 // Фирменный логотип вместо системного значка — своими цветами, не шаблон.
-                if let logo = entry.provider.logo { menu.items.last?.image = logo }
+                if let logo = provider.logo { menu.items.last?.image = logo }
             }
         }
         return menu

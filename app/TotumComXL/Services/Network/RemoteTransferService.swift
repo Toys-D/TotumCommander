@@ -268,11 +268,13 @@ final class RemoteTransferService {
         }
 
         // Anything already at the destination was agreed to be replaced by the conflict
-        // dialog long before this line — otherwise the caller handed us a free name.
-        if (try? FileManager.default.attributesOfItem(atPath: localPath)) != nil {
-            try FileManager.default.removeItem(atPath: localPath)
+        // dialog long before this line — otherwise the caller handed us a free name. The old
+        // file is not removed first: if taking its place fails, it stays as it was.
+        if DarwinFileOperations.rawStat(localPath).exists {
+            try DarwinFileOperations.replace(from: part, to: localPath, move: true)
+        } else {
+            try DarwinFileOperations.move(from: part, to: localPath)
         }
-        try FileManager.default.moveItem(atPath: part, toPath: localPath)
     }
 
     /// The same idea pointing the other way: the half-sent twin lives on the SERVER and is

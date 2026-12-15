@@ -395,4 +395,159 @@ final class RcloneRealTests: XCTestCase {
         task.waitUntilExit()
         return task.terminationStatus == 0
     }
+
+    // MARK: - Любое хранилище («Другое облако»)
+
+    /// Список хранилищ и их поля отдаёт сам rclone — тот, что едет внутри программы.
+    func testTheCatalogComesFromTheRealRclone() async throws {
+        let key = "fcxl.test.backendTitles.\(UUID().uuidString)"
+        let kept = RcloneBackendCatalog.titlesKey
+        RcloneBackendCatalog.titlesKey = key
+        defer {
+            RcloneBackendCatalog.titlesKey = kept
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+
+        let all = try await RcloneBackendCatalog.load(binary: Self.realPath)
+        let mega = try XCTUnwrap(all.first { $0.name == "mega" }, "rclone знает Mega")
+        XCTAssertEqual(RcloneBackendCatalog.fields(of: mega, values: [:]).prefix(2).map(\.name), ["user", "pass"])
+        XCTAssertTrue(RcloneBackendCatalog.fields(of: mega, values: [:])[1].isPassword)
+
+        let offered = RcloneBackendCatalog.offered(all).map(\.name)
+        XCTAssertGreaterThan(offered.count, 30, "десятки хранилищ: \(offered.count)")
+        for known in ["mega", "protondrive", "koofr", "pikpak", "mailru", "jottacloud"] {
+            XCTAssertTrue(offered.contains(known), "\(known) предлагается")
+        }
+        for own in ["drive", "dropbox", "onedrive", "sftp", "s3", "crypt", "alias", "union", "local"] {
+            XCTAssertFalse(offered.contains(own), "\(own) — не «другое облако»")
+        }
+        // Имя для каждого rclone примет: ни запятых, ни скобок.
+        for backend in RcloneBackendCatalog.offered(all) {
+            let name = RcloneBackendCatalog.connectionName(for: backend)
+            XCTAssertFalse(name.isEmpty, backend.name)
+            XCTAssertEqual(RcloneBackendCatalog.cleanName(name), name, backend.title)
+        }
+        XCTAssertEqual(RcloneBackendCatalog.rememberedTitle(forType: "protondrive"), "Proton Drive",
+                       "название запомнено для списка подключений")
+    }
+
+    /// Облако с логином и паролем заводится одним заходом, а пароль в настройку ложится
+    /// не как набран: rclone его прячет.
+    func testAPasswordCloudIsSetUpAndThePasswordIsNotWrittenPlain() async throws {
+        let turn = try await RcloneCloudSetup.setUp(
+            name: "Мега", type: "mega",
+            parameters: ["user": "ivan@example.com", "pass": "Тайное-Слово-1"], daemon: daemon)
+        XCTAssertEqual(turn, .done)
+
+        let written = try String(contentsOfFile: configPath, encoding: .utf8)
+        XCTAssertTrue(written.contains("[Мега]"), written)
+        XCTAssertTrue(written.contains("type = mega"))
+        XCTAssertTrue(written.contains("user = ivan@example.com"))
+        XCTAssertTrue(written.contains("pass = "), "пароль записан")
+        XCTAssertFalse(written.contains("Тайное-Слово-1"), "но не открытым текстом")
+    }
+
+    /// Вопросы, на которые может ответить только человек, доходят до него — и разговор
+    /// продолжается с его ответом.
+    func testRcloneQuestionsReachThePerson() async throws {
+        let first = try await RcloneCloudSetup.setUp(name: "Ётта", type: "jottacloud",
+                                                     parameters: [:], daemon: daemon)
+        guard case .ask(let kind, let state, let complaint) = first else {
+            return XCTFail("ждали вопрос, получили \(first)")
+        }
+        XCTAssertEqual(kind.name, "config_type")
+        XCTAssertTrue(kind.isExclusive)
+        XCTAssertEqual(kind.defaultValue, "standard")
+        XCTAssertTrue(kind.choices.map(\.value).contains("standard"))
+        XCTAssertEqual(complaint, "")
+
+        let second = try await RcloneCloudSetup.setUp(name: "Ётта", type: "jottacloud", parameters: [:],
+                                                      reply: (state, "standard"), daemon: daemon)
+        guard case .ask(let token, _, _) = second else {
+            return XCTFail("ждали второй вопрос, получили \(second)")
+        }
+        XCTAssertEqual(token.name, "config_login_token")
+        XCTAssertTrue(token.isRequired)
+        XCTAssertTrue(token.choices.isEmpty, "это текст, а не выбор")
+    }
+
+    /// Служба со входом через браузер так и говорит — и мы ведём человека в браузер сами.
+    func testBrowserCloudsAskForTheBrowser() async throws {
+        let turn = try await RcloneCloudSetup.setUp(name: "Хай", type: "hidrive",
+                                                    parameters: [:], daemon: daemon)
+        XCTAssertEqual(turn, .browser)
+    }
+
+    /// Жалоба rclone («не выбран регион») доходит словами, а не молчанием.
+    func testAComplaintComesBackInWords() async throws {
+        do {
+            _ = try await RcloneCloudSetup.setUp(name: "Зохо", type: "zoho", parameters: [:], daemon: daemon)
+            XCTFail("без региона Zoho не заводится")
+        } catch let error as RemoteFileSystemError {
+            XCTAssertTrue((error.errorDescription ?? "").contains("no region set"), "\(error)")
+        }
+    }
+
+    /// Заведённое проверяется сразу: открывается — хорошо, нет — человек узнаёт сейчас.
+    func testASetUpCloudIsCheckedAtOnce() async throws {
+        try await RcloneCloudSetup.verify(name: "мойдиск", daemon: daemon)
+        do {
+            try await RcloneCloudSetup.verify(name: "нет-такого", daemon: daemon)
+            XCTFail("несуществующее хранилище не открывается")
+        } catch {}
+    }
+
+    /// Весь путь «Другого облака» на настоящем rclone: список → форма → заведение →
+    /// проверка. Хранилище — псевдоним на папку: облако без облака, сеть не нужна.
+    @MainActor
+    func testAnotherCloudGoesAllTheWayThroughTheRealRclone() async throws {
+        let key = "fcxl.test.backendTitles.\(UUID().uuidString)"
+        let kept = RcloneBackendCatalog.titlesKey
+        RcloneBackendCatalog.titlesKey = key
+        defer {
+            RcloneBackendCatalog.titlesKey = kept
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        let everything = try await RcloneBackendCatalog.load(binary: Self.realPath)
+        let alias = try XCTUnwrap(everything.first { $0.name == "alias" })
+
+        let model = OtherCloudModel(engine: .real(daemon: daemon, binary: Self.realPath))
+        var done: [String] = []
+        model.onDone = { name, backend in done.append("\(name):\(backend.name)") }
+        model.load()
+        await model.loading?.value
+        XCTAssertTrue(model.shown.contains { $0.name == "mega" }, "список пришёл от rclone")
+
+        // 1. Занятое имя: чужое хранилище не перезаписано.
+        model.choose(alias)
+        await model.naming?.value
+        model.name = "мойдиск"
+        model.values["remote"] = "/tmp/чужое"
+        model.submit()
+        await model.work?.value
+        XCTAssertEqual(model.trouble, L("rclone.other.nameTaken", "мойдиск"))
+        XCTAssertTrue(try String(contentsOfFile: configPath, encoding: .utf8).contains("remote = \(storage)"),
+                      "«мойдиск» остался как был")
+
+        // 2. Не открывается: человек узнаёт сразу, огрызка в настройке не остаётся.
+        model.name = "Проба"
+        model.values["remote"] = storage + "/нет-такой-папки"
+        model.submit()
+        await model.work?.value
+        XCTAssertEqual(done, [])
+        XCTAssertEqual(model.stage, .form)
+        XCTAssertNotNil(model.trouble)
+        XCTAssertFalse(try String(contentsOfFile: configPath, encoding: .utf8).contains("[Проба]"),
+                       "неудачная попытка убрана")
+
+        // 3. Открывается: хранилище заведено и готово.
+        model.values["remote"] = storage
+        model.submit()
+        await model.work?.value
+        XCTAssertEqual(done, ["Проба:alias"])
+        let written = try String(contentsOfFile: configPath, encoding: .utf8)
+        XCTAssertTrue(written.contains("[Проба]"), written)
+        let remotes = try await RcloneRemoteFileSystem.availableRemotes(daemon: daemon)
+        XCTAssertTrue(remotes.contains("Проба"))
+    }
 }

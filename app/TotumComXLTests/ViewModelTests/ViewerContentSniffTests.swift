@@ -56,4 +56,38 @@ final class ViewerContentSniffTests: XCTestCase {
         let missing = await sniffContentMode(path: dir.appendingPathComponent("нет").path)
         XCTAssertEqual(missing, .info, "не прочиталось — карточка сведений")
     }
+
+    /// Чтение, которое не дождалось данных, — ошибка, которую просмотр покажет надписью, а не
+    /// падение программы. Так было с файлом Google Drive, который не успел скачаться: открыть
+    /// его можно, а чтение кончается «время ожидания истекло», и программа вылетала. Здесь то
+    /// же самое даёт соединение, по которому ничего не приходит, с ожиданием в 0,2 секунды.
+    func test_чтениеНеДождалось_ошибка_аНеПадение() throws {
+        let server = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        defer { Darwin.close(server) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                _ = Darwin.bind(server, $0, length)
+                _ = Darwin.getsockname(server, $0, &length)
+            }
+        }
+        XCTAssertEqual(Darwin.listen(server, 1), 0)
+        let client = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        let connected = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(client, $0, length) }
+        }
+        XCTAssertEqual(connected, 0)
+        let accepted = Darwin.accept(server, nil, nil)
+        defer { Darwin.close(accepted) }
+        // Другая сторона молчит; ждём не дольше 0,2 секунды.
+        var wait = timeval(tv_sec: 0, tv_usec: 200_000)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+
+        let handle = FileHandle(fileDescriptor: client, closeOnDealloc: true)
+        XCTAssertThrowsError(try readPrefix(of: handle, maxBytes: 64 * 1024),
+                             "не дождались — ошибка; просмотр покажет её, программа жива")
+    }
 }

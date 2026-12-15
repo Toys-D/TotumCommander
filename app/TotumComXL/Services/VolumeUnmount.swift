@@ -48,11 +48,13 @@ enum VolumeUnmount {
         box.signal = done   // до просьбы: ответ может прийти раньше, чем вернётся вызов
         let options = force ? DADiskUnmountOptions(kDADiskUnmountOptionForce)
                             : DADiskUnmountOptions(kDADiskUnmountOptionDefault)
+        // Ящик держит сам ответ, а не эта функция: она может вернуться по сроку раньше ответа,
+        // и поздний ответ писал бы в уже освобождённую память.
         DADiskUnmount(disk, options, { _, dissenter, context in
-            let box = Unmanaged<OutcomeBox>.fromOpaque(context!).takeUnretainedValue()
+            let box = Unmanaged<OutcomeBox>.fromOpaque(context!).takeRetainedValue()
             box.outcome = dissenter.map { VolumeUnmount.outcome(of: $0) } ?? .done
             box.signal?.signal()
-        }, Unmanaged.passUnretained(box).toOpaque())
+        }, Unmanaged.passRetained(box).toOpaque())
         guard done.wait(timeout: .now() + timeout) == .success else {
             return .failed("timeout")
         }

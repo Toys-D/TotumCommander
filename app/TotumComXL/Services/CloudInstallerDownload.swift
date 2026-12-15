@@ -2,8 +2,9 @@ import AppKit
 import Foundation
 
 /// Установщик программы поставщика облака: скачивается с его официального адреса в
-/// «Загрузки», проверяется подпись разработчика, файл показывается в Finder. Запускает
-/// его человек сам — программа установщики не запускает.
+/// «Загрузки», проверяется подпись разработчика, и проверенный установщик открывается сам —
+/// человеку остаётся пройти его шаги и войти в учётную запись. Не вышло — предлагается
+/// страница загрузки поставщика.
 enum CloudInstallerDownload {
 
     enum Failure: Error, Equatable {
@@ -11,6 +12,13 @@ enum CloudInstallerDownload {
         case unsigned(String)
         case wrongSigner(found: String, expected: String)
         case nothingInside
+    }
+
+    /// Какую страницу предложить, когда установщик не получен: страницу загрузки поставщика,
+    /// откуда программу можно взять руками. Отменили сами — предлагать нечего.
+    static func pageToOffer(after error: Error, for provider: CloudProvider) -> URL? {
+        if error is CancellationError { return nil }
+        return provider.downloadPage
     }
 
     @MainActor
@@ -47,7 +55,8 @@ enum CloudInstallerDownload {
         do {
             try await job?.value
             progress.close()
-            NSWorkspace.shared.activateFileViewerSelecting([destination])
+            // Подпись поставщика проверена — открыть установщик сразу, без похода в Finder.
+            NSWorkspace.shared.open(destination)
             DialogService.shared.showInfo(title: L("cloud.install.done.title", provider.title),
                                           message: L("cloud.install.done.message", destination.lastPathComponent))
         } catch is CancellationError {
@@ -56,8 +65,17 @@ enum CloudInstallerDownload {
         } catch {
             progress.close()
             try? FileManager.default.removeItem(at: destination)
-            DialogService.shared.showError(title: L("cloud.install.failed.title", provider.title),
-                                           message: message(for: error))
+            let title = L("cloud.install.failed.title", provider.title)
+            if let page = pageToOffer(after: error, for: provider) {
+                let open = DialogService.shared.showConfirmationCustom(
+                    title: title,
+                    message: message(for: error) + "\n\n" + L("cloud.install.failed.pageHint"),
+                    confirmTitle: L("cloud.install.openPage"),
+                    cancelTitle: L("button.close"))
+                if open { NSWorkspace.shared.open(page) }
+            } else {
+                DialogService.shared.showError(title: title, message: message(for: error))
+            }
         }
     }
 
@@ -104,6 +122,14 @@ enum CloudInstallerDownload {
         }
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: temporary, to: destination)
+        markQuarantined(destination)
+    }
+
+    /// Метка «скачано из сети», как у Safari: при первом открытии установщика его проверит
+    /// и сама система (Gatekeeper), а не только эта программа.
+    static func markQuarantined(_ file: URL) {
+        let value = String(format: "0081;%08lx;Totum Commander;", Int(Date().timeIntervalSince1970))
+        _ = value.withCString { setxattr(file.path, "com.apple.quarantine", $0, strlen($0), 0, 0) }
     }
 
     // MARK: - Проверка подписи
@@ -126,15 +152,21 @@ enum CloudInstallerDownload {
                 try check(signerOf: try UpdateSteps.run("/usr/sbin/pkgutil", ["--check-signature", pkg.path]),
                           expected: signer)
             } else if let app = items.first(where: { $0.pathExtension == "app" }) {
-                try check(signerOf: try UpdateSteps.run("/usr/bin/codesign", ["-dv", "--verbose=2", app.path]),
-                          expected: signer)
+                try checkCodeSignature(of: app, expected: signer)
             } else {
                 throw Failure.nothingInside
             }
         default:
-            try check(signerOf: try UpdateSteps.run("/usr/bin/codesign", ["-dv", "--verbose=2", installer.path]),
-                      expected: signer)
+            try checkCodeSignature(of: installer, expected: signer)
         }
+    }
+
+    /// `codesign -dv` только показывает, чья подпись записана, — целость не проверяет: в
+    /// подменённой программе запись та же. Сначала проверка самой подписи, потом — чья она.
+    private static func checkCodeSignature(of code: URL, expected signer: String) throws {
+        try UpdateSteps.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", code.path])
+        try check(signerOf: try UpdateSteps.run("/usr/bin/codesign", ["-dv", "--verbose=2", code.path]),
+                  expected: signer)
     }
 
     /// Имя разработчика из выдачи pkgutil («1. Developer ID Installer: Google LLC (…)») или

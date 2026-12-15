@@ -35,8 +35,7 @@ actor RcloneDaemon {
 
     /// Своя, внутри бандла. Она и есть основной случай: человек ничего не ставит.
     nonisolated static var bundledPath: String? {
-        let inside = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Helpers/rclone").path
+        let inside = AppResources.helperURL("rclone").path
         return FileManager.default.isExecutableFile(atPath: inside) ? inside : nil
     }
 

@@ -56,6 +56,11 @@ final class TerminalTabStrip: NSView {
     /// Показать вкладки с этими именами, выбрана `selected`. `custom` — у каких имя своё, а
     /// не по папке.
     func show(titles: [String], custom: [Bool] = [], selected: Int) {
+        // Плашки привязаны к номерам: закрылась вкладка — номера сдвинулись, и введённое в
+        // поле имя досталось бы соседке. Начатое переименование отменяется.
+        if titles.count != chips.count {
+            for chip in chips where chip.editor != nil { chip.cancelRename() }
+        }
         while chips.count > titles.count { chips.removeLast().removeFromSuperview() }
         while chips.count < titles.count {
             let chip = TerminalTabChip()
@@ -357,6 +362,9 @@ final class TerminalTabChip: NSView, NSTextFieldDelegate {
         window?.makeFirstResponder(field)
         field.currentEditor()?.selectAll(nil)
     }
+
+    /// Бросить переименование без сохранения.
+    func cancelRename() { finishRename(save: false) }
 
     private func finishRename(save: Bool) {
         guard let field = editor else { return }

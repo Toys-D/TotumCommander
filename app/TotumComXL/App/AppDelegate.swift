@@ -35,7 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)
+        // Выдвижная панель — программа без значка в Dock и без главного окна.
+        app.setActivationPolicy(AppMode.isDrawer ? .accessory : .regular)
         MenuImageVisibility.keepVisible()
         setupMainMenu()
         updateQuitKeyEquivalent()
@@ -45,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Выдвижная панель при первом запуске берёт вид у Totum — до того, как кто-либо
+        // прочитает настройки.
+        DrawerFirstRun.importHostSettingsIfNeeded()
         // Подвисания главного потока — в журнал (SwitchTrace): откуда бы ни пришли.
         SwitchTrace.watchMainThread()
         watchForTermination()
@@ -52,14 +56,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         QuitRequest.settingsWindow = { [weak self] in self?.settingsWindowController?.window }
         QuitRequest.install()
         installHelpShortcut()
-        // F-клавиши — этой программе, пока она впереди, даже если их держит другая (FKeyCapture).
-        FKeyCapture.shared.start()
-        // Once the window is up: say out loud if another program holds any of the panel's
-        // F-keys as a global hotkey. Found the hard way — Parallels held F6, and inside this
-        // app that looked like a key that does nothing at all.
-        FKeyAvailability.warnOnceWhenActive()
-        FKeyModeManager.shared.syncOnLaunch()
-        FKeyModeManager.shared.installCrashGuard()
+        // Режим F-клавиш всей системы и их перехват — дело самого Totum: две программы,
+        // правящие одну системную настройку, спорили бы друг с другом.
+        if !AppMode.isDrawer {
+            // F-клавиши — этой программе, пока она впереди, даже если их держит другая (FKeyCapture).
+            FKeyCapture.shared.start()
+            // Once the window is up: say out loud if another program holds any of the panel's
+            // F-keys as a global hotkey. Found the hard way — Parallels held F6, and inside this
+            // app that looked like a key that does nothing at all.
+            FKeyAvailability.warnOnceWhenActive()
+            FKeyModeManager.shared.syncOnLaunch()
+            FKeyModeManager.shared.installCrashGuard()
+        }
         PanelAppearanceSettings.migrateAccentFromTabAccentIfNeeded()
         PanelAppearanceSettings.migrateCursorCustomFlagIfNeeded()
         PanelAppearanceSettings.migratePanelBackgroundPerThemeIfNeeded()
@@ -81,6 +89,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // Программа выдвижной панели: ни главного окна, ни проверки обновлений — только
+        // значок в строке меню, сочетание и сама панель.
+        if AppMode.isDrawer {
+            startDrawerProgram()
+            return
+        }
+
         let defaults = UserDefaults.standard
         let homePath = NSHomeDirectory()
         let leftPath = defaults.string(forKey: "leftPanelPath") ?? homePath
@@ -100,6 +115,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The look for a newer release (every three days) — after the window is up and the panels loaded,
         // so it never competes with the launch.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { UpdateChecker.shared.start() }
+
+        // Выдвижная панель — отдельная программа: включена, а не запущена — запустить.
+        DrawerProgram.startIfEnabled()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.offerDrawerOnce() }
+        // Подключения и закладки общие с выдвижной панелью: вернулись в Totum — перечитать.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { _ in MainActor.assumeIsolated { ConnectionManagerService.shared.reloadIfChangedElsewhere() } }
 
         // Keep the Quit item's ⌘Q ownership in sync with the setting toggle
         // (UserDefaults KVO can't observe dotted keys like "fcxl.cmdQToQuit").
@@ -182,7 +205,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminationWatch = source
     }
 
+    /// Несохранённый текст в редакторе молча не теряется: перед выходом — тот же вопрос, что
+    /// при закрытии редактора, и «Отмена» выход отменяет (UnsavedOnQuit).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        UnsavedOnQuit.shouldTerminate()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        // Панель выключили — её программа не возвращается при входе в систему. Желание
+        // «запускать при входе» остаётся: включат снова — вернётся.
+        if AppMode.isDrawer, !DrawerSettings.isEnabled { DrawerLoginItem.suspend() }
         // The pasteboard outlives the app, but the "these were cut" mark is ours and in-memory.
         // Clear it explicitly so a paste after a restart can never be treated as a move.
         FileClipboard.clearCutMark()
@@ -191,11 +223,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ReaderMarksStore.shared.flush()
         FileOperationsService.cleanupSendDirectories()
         CompressedSVG.removeCopies()
-        FKeyModeManager.shared.restoreSystemStateOnExit()
+        if !AppMode.isDrawer { FKeyModeManager.shared.restoreSystemStateOnExit() }
         mainWindowController?.pauseFSWatchers()
+        DrawerController.shared.windowController?.pauseFSWatchers()
         TerminalProcessRegistry.shared.terminateAll()
         NTFSSessionManager.shared.deactivateAllSessions()
         mainWindowController?.disconnectAllRemoteSessions()
+        DrawerController.shared.windowController?.disconnectAllRemoteSessions()
         // Помощник rclone — чужой процесс, и сам он не уйдёт. Отключение сессий просит об
         // этом асинхронно, а выход асинхронных задач не дожидается — поэтому здесь прямо
         // и сразу.
@@ -204,8 +238,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RemoteFileCache.cleanupAll()
     }
 
+    /// Программа выдвижной панели живёт без окон: панель зовут сочетанием. Сам Totum, как и
+    /// раньше, закрывается вместе с главным окном.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !AppMode.isDrawer
+    }
+
+    /// Щелчок по значку в Dock, когда главное окно закрыто, — открыть его снова. Программу
+    /// выдвижной панели повторный запуск не трогает: панель выезжает только по сочетанию
+    /// и из своего значка.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if AppMode.isDrawer { return false }
+        if mainWindowController?.window?.isVisible != true { showMainWindow() }
+        return true
+    }
+
+    // MARK: - Программа выдвижной панели
+
+    /// Запуск второй программы: значок, сочетание, просьбы Totum.
+    @MainActor
+    private func startDrawerProgram() {
+        // Запущена, а панель выключена (устаревшая запись входа, запуск руками) — не жить
+        // в фоне без спроса.
+        guard DrawerSettings.isEnabled else {
+            DrawerLoginItem.suspend()
+            NSApp.terminate(nil)
+            return
+        }
+        DrawerLoginItem.resume()
+        DrawerController.shared.start()
+        DrawerProgram.observe(.quit) { NSApp.terminate(nil) }
+        DrawerProgram.observe(.toggle) { DrawerController.shared.toggle() }
+        DrawerProgram.observe(.showSettings) { [weak self] in self?.showSettings(section: .drawer) }
+        if CommandLine.arguments.contains(DrawerProgram.Command.showSettings.argument) {
+            DispatchQueue.main.async { [weak self] in self?.showSettings(section: .drawer) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.askAboutLoginItemOnce() }
+    }
+
+    /// Один раз — спросить про запуск при входе: это постоянная запись в системе, и без
+    /// слова человека её не делают.
+    @MainActor
+    private func askAboutLoginItemOnce() {
+        guard DrawerLoginItem.wanted == nil else { return }
+        // Уже записана (человек сам добавил её в объекты входа) — спрашивать не о чем.
+        guard DrawerLoginItem.state == .off else {
+            UserDefaults.standard.set(true, forKey: DrawerLoginItem.wantedKey)
+            return
+        }
+        NSApp.activate()
+        fcxlPresentModal {
+            // Вопрос всплывает сам, поверх того, чем человек занят: согласие — только щелчком,
+            // Enter и Esc отвечают «Не сейчас» (showConsent).
+            let yes = DialogService.shared.showConsent(
+                title: L("drawer.login.title"), message: L("drawer.login.message"),
+                allowTitle: L("drawer.login.enable"), declineTitle: L("drawer.offer.later"))
+            if let failure = DrawerLoginItem.choose(yes), yes {
+                DialogService.shared.showError(title: L("drawer.login.failed"), message: failure)
+            }
+        }
+    }
+
+    /// Главное окно — из значка в строке меню и из Dock.
+    @MainActor
+    func showMainWindow() {
+        // Из программы выдвижной панели — открыть сам Totum.
+        if AppMode.isDrawer { DrawerProgram.openCommander(); return }
+        guard let controller = mainWindowController, let window = controller.window else { return }
+        controller.showWindow(nil)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        DispatchQueue.main.async { controller.focusActivePanelList() }
+    }
+
+    /// Настройки сразу на нужной странице.
+    @MainActor
+    func showSettings(section: SettingsSection) {
+        UserDefaults.standard.set(section.rawValue, forKey: SettingsSection.lastKey)
+        NSApp.activate()
+        fcxlPresentModal { [weak self] in self?.showSettingsWindow(nil) }
+    }
+
+    /// Один раз — предложить выдвижную панель: это отдельная привычка, и навязывать её не
+    /// хочется, но и прятать в настройках — тоже.
+    @MainActor
+    private func offerDrawerOnce() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: DrawerSettings.offeredKey), !DrawerSettings.isEnabled,
+              DrawerProgram.isInstalled else { return }
+        defaults.set(true, forKey: DrawerSettings.offeredKey)
+        fcxlPresentModal {
+            let yes = DialogService.shared.showConfirmationCustom(
+                title: L("drawer.offer.title"),
+                message: L("drawer.offer.message", DrawerSettings.hotKey.text),
+                confirmTitle: L("drawer.offer.enable"), cancelTitle: L("drawer.offer.later"))
+            if yes { DrawerProgram.setEnabled(true) }
+        }
     }
 
     // MARK: - Cmd+Q
@@ -293,7 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func restoreSettingsPreview() {
         guard SettingsSection.wantsContextMenuPreview(
             lastSection: UserDefaults.standard.string(forKey: SettingsSection.lastKey)) else { return }
-        mainWindowController?.showContextMenuPreview()
+        (mainWindowController ?? MainWindowController.all.first)?.showContextMenuPreview()
     }
 
     // MARK: - Help Window

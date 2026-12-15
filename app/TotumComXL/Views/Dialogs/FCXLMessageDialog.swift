@@ -38,6 +38,11 @@ struct FCXLMessageConfig {
     var secureText: Bool = false
     /// Select only the base name (up to the last dot) on focus, like a rename field.
     var selectNameOnly: Bool = false
+
+    /// Кнопка, которую нажимает Enter: главная (или опасная), а нет такой — первая, то есть
+    /// отказная. На этом держится вопрос-согласие (`DialogService.showConsent`): в нём
+    /// главной кнопки нет нарочно.
+    var defaultButtonIndex: Int { buttons.firstIndex { $0.kind != .normal } ?? 0 }
     var width: CGFloat = 460
 }
 
@@ -166,8 +171,7 @@ private struct FCXLMessageDialogView: View {
 
     /// Return-key path: trigger the default (primary/destructive) button, else the first.
     private func confirmDefault() {
-        let defaultIndex = config.buttons.firstIndex { $0.kind != .normal } ?? 0
-        session.finish(FCXLMessageResult(buttonIndex: defaultIndex,
+        session.finish(FCXLMessageResult(buttonIndex: config.defaultButtonIndex,
                                          checkboxOn: checkboxOn, text: text))
     }
 }

@@ -41,7 +41,7 @@ struct SettingsSidebar: View {
                     .padding(.vertical, 5).padding(.horizontal, 8)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
                     .padding(.bottom, 6)
-                    ForEach(SettingsSection.allCases) { section in
+                    ForEach(SettingsSection.visible) { section in
                         let isSelected = section == selection && query.isEmpty
                         // При поиске разделы без совпадений блёкнут, чтобы видеть, где искать.
                         let dimmed = matched.map { !$0.contains(section) } ?? false
@@ -112,7 +112,7 @@ struct SettingsSidebar: View {
     /// Move the pill one step and keep it on screen. Clamped at both ends — wrapping around
     /// from the last section to the first is disorienting in a short settings list.
     private func move(_ direction: MoveCommandDirection, proxy: ScrollViewProxy) {
-        let sections = SettingsSection.allCases
+        let sections = SettingsSection.visible
         guard let current = sections.firstIndex(of: selection) else { return }
         let target: Int
         switch direction {

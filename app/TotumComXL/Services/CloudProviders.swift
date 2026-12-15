@@ -162,22 +162,64 @@ enum CloudPlacement: Equatable {
     case menuInstall
     /// В меню: iCloud Drive выключен — по щелчку открываются Системные настройки.
     case menuSystemSettings
+}
 
-    var isInBar: Bool { if case .bar = self { return true } else { return false } }
+/// Аккаунт облака: один вход в него.
+struct CloudAccount: Equatable {
+    enum Source: Equatable {
+        /// Через программу облака: папка на диске. `hidden` — убрана с полосы дисков.
+        case folder(path: String, hidden: Bool)
+        /// Через браузер: подключение из списка «Подключений».
+        case connection(id: RemoteConnection.ID)
+    }
+    let title: String
+    let source: Source
+}
+
+/// Строка облака в меню сети.
+enum CloudMenuEntry: Equatable {
+    /// Один аккаунт — щелчок открывает его.
+    case open(CloudAccount)
+    /// Несколько — стрелка со списком.
+    case accounts([CloudAccount])
+    /// Ни одного — «подключить…».
+    case connect
+    /// iCloud Drive выключен — в Системные настройки.
+    case systemSettings
+}
+
+/// Что выбрали в меню облаков.
+enum CloudMenuAction: Equatable {
+    case open(CloudAccount)
+    /// Подключить облако или ещё один его аккаунт.
+    case connect
+    case systemSettings
 }
 
 enum CloudPlaces {
     static let hiddenKey = "fcxl.clouds.hidden"
 
-    static var hidden: Set<CloudProvider> {
-        get {
-            Set((UserDefaults.standard.stringArray(forKey: hiddenKey) ?? [])
-                .compactMap(CloudProvider.init(rawValue:)))
-        }
-        set { UserDefaults.standard.set(newValue.map(\.rawValue).sorted(), forKey: hiddenKey) }
+    static var hidden: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: hiddenKey) ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: hiddenKey) }
     }
 
-    static func hide(_ provider: CloudProvider) { hidden.insert(provider) }
+    /// Чем облако записано в списке убранных. Аккаунт в CloudStorage — именем своей папки:
+    /// у облака их бывает несколько, и убирают их по одному. Остальное (iCloud, Яндекс в
+    /// домашней) — именем поставщика. Старые записи — тоже имена поставщиков: облако,
+    /// убранное целиком до появления аккаунтов, остаётся убранным со всеми аккаунтами.
+    static func hiddenEntry(_ provider: CloudProvider, at path: String?) -> String {
+        if let path, CloudStorageVolumes.isRoot(path) { return (PlainPath.of(path) as NSString).lastPathComponent }
+        return provider.rawValue
+    }
+
+    static func hide(_ provider: CloudProvider, at path: String? = nil) {
+        hidden.insert(hiddenEntry(provider, at: path))
+    }
+
+    static func isHidden(_ provider: CloudProvider, at path: String?, in entries: Set<String> = hidden) -> Bool {
+        entries.contains(provider.rawValue) || entries.contains(hiddenEntry(provider, at: path))
+    }
 
     /// Корень облака, в котором лежит путь: iCloud Drive, папка поставщика в CloudStorage или
     /// его папка в домашней (Яндекс Диск). nil — путь не в облаке. Только сравнение строк, без
@@ -201,34 +243,59 @@ enum CloudPlaces {
             .map { PlainPath.of($0.replacingOccurrences(of: "~", with: home)) }
             .first(where: holds)
     }
-    static func show(_ provider: CloudProvider) { hidden.remove(provider) }
-
-    /// Чистое решение: куда класть облако при таких обстоятельствах.
-    static func placement(of provider: CloudProvider, connectedAt path: String?,
-                          installed: Bool, hidden: Bool) -> CloudPlacement {
-        if let path {
-            return hidden ? .menuHidden(path: path) : .bar(path: path)
+    /// Вернуть облако в полосу. Было убрано целиком, а вернули один аккаунт — остальные его
+    /// аккаунты остаются убранными, теперь каждый своей записью.
+    static func show(_ provider: CloudProvider, at path: String? = nil,
+                     cloudStorage: [CloudStorageVolumes.Volume]? = nil) {
+        var entries = hidden
+        let entry = hiddenEntry(provider, at: path)
+        entries.remove(entry)
+        if entry != provider.rawValue, entries.remove(provider.rawValue) != nil {
+            for other in (cloudStorage ?? CloudStorageVolumes.volumes())
+            where other.provider == provider && other.path != path {
+                entries.insert(hiddenEntry(provider, at: other.path))
+            }
         }
-        if provider == .icloud { return .menuSystemSettings }
-        return installed ? .menuSignIn : .menuInstall
+        hidden = entries
     }
 
-    /// Куда класть каждое облако сейчас: iCloud — по его доступности, остальные — по папкам
-    /// в CloudStorage и по наличию программы.
-    static func placements(icloudAvailable: Bool,
-                           cloudStorage: [CloudStorageVolumes.Volume] = CloudStorageVolumes.volumes(),
-                           hidden: Set<CloudProvider> = hidden,
-                           installed: (CloudProvider) -> Bool = { $0.isInstalled }
-    ) -> [(provider: CloudProvider, placement: CloudPlacement)] {
+    /// Меню облаков — по аккаунтам, а не по тому, стоит ли программа поставщика. Аккаунт —
+    /// любой вход в облако: через его программу (папка на диске, на полосе или убранная с
+    /// неё) и через браузер (подключение из списка). Один аккаунт открывается щелчком,
+    /// несколько — списком, ни одного — «подключить…»: как именно, решают уже в окне
+    /// подключения, там же и установка программы.
+    static func menu(icloudAvailable: Bool,
+                     cloudStorage: [CloudStorageVolumes.Volume] = CloudStorageVolumes.volumes(),
+                     hidden: Set<String> = hidden,
+                     connections: [RemoteConnection],
+                     extraPath: (CloudProvider) -> String? = { $0.connectedPath(cloudStorage: []) }
+    ) -> [(provider: CloudProvider, entry: CloudMenuEntry)] {
         CloudProvider.allCases.map { provider in
-            let path: String?
             if provider == .icloud {
-                path = icloudAvailable ? CloudStatusService.cloudDriveRoot : nil
-            } else {
-                path = provider.connectedPath(cloudStorage: cloudStorage)
+                guard icloudAvailable else { return (provider, .systemSettings) }
+                let root = CloudStatusService.cloudDriveRoot
+                return (provider, .open(CloudAccount(
+                    title: provider.title,
+                    source: .folder(path: root, hidden: isHidden(provider, at: root, in: hidden)))))
             }
-            return (provider, placement(of: provider, connectedAt: path,
-                                        installed: installed(provider), hidden: hidden.contains(provider)))
+            var accounts = cloudStorage.filter { $0.provider == provider }.map {
+                CloudAccount(title: $0.label,
+                             source: .folder(path: $0.path, hidden: isHidden(provider, at: $0.path, in: hidden)))
+            }
+            // Диск поставщика не в CloudStorage (Яндекс — папкой в домашней, pCloud — томом).
+            if accounts.isEmpty, let path = extraPath(provider) {
+                accounts.append(CloudAccount(
+                    title: provider.title,
+                    source: .folder(path: path, hidden: isHidden(provider, at: path, in: hidden))))
+            }
+            accounts += connections
+                .filter { $0.proto == .rclone && CloudAccountAdding.provider(forServiceType: $0.cloudService) == provider }
+                .map { CloudAccount(title: $0.label, source: .connection(id: $0.id)) }
+            switch accounts.count {
+            case 0:  return (provider, .connect)
+            case 1:  return (provider, .open(accounts[0]))
+            default: return (provider, .accounts(accounts))
+            }
         }
     }
 
@@ -236,7 +303,12 @@ enum CloudPlaces {
     /// взять программу или открыть Системные настройки для iCloud.
     @MainActor
     static func activate(_ provider: CloudProvider, placement: CloudPlacement) {
-        show(provider)
+        switch placement {
+        case .bar(let path), .menuHidden(let path):
+            show(provider, at: path)
+        default:
+            show(provider)
+        }
         switch placement {
         case .bar, .menuHidden:
             break
@@ -259,6 +331,94 @@ enum CloudPlaces {
             }
         }
         NotificationCenter.default.post(name: .volumeBarNeedsRefresh, object: nil)
+    }
+}
+
+/// Подключение облака и ещё одного его аккаунта. Два пути: через программу поставщика
+/// (файлы можно держать на Mac; аккаунт сам появится в полосе отдельной кнопкой) или вход в
+/// браузере (без программы; подключение ложится в «Подключения»). Оба — в окне «Новое
+/// подключение», шагом после плитки облака.
+enum CloudAccountAdding {
+    /// У кого можно добавить аккаунт: все, кроме iCloud — у него одна учётная запись на Mac.
+    static let providers: [CloudProvider] = CloudProvider.allCases.filter { $0 != .icloud }
+
+    /// Та же служба в «Подключениях».
+    static func service(for provider: CloudProvider) -> RcloneCloudService? {
+        let type: String
+        switch provider {
+        case .icloud:      return nil
+        case .googleDrive: type = "drive"
+        case .oneDrive:    type = "onedrive"
+        case .dropbox:     type = "dropbox"
+        case .box:         type = "box"
+        case .pCloud:      type = "pcloud"
+        case .yandexDisk:  type = "yandex"
+        }
+        return RcloneCloudService.popular.first { $0.type == type }
+    }
+
+    /// Облако, которое стоит за плиткой «Нового подключения».
+    static func provider(for service: RcloneCloudService) -> CloudProvider? {
+        provider(forServiceType: service.type)
+    }
+
+    /// Облако по имени службы, как оно записано в подключении («onedrive», «drive»).
+    static func provider(forServiceType type: String) -> CloudProvider? {
+        guard !type.isEmpty else { return nil }
+        return providers.first { service(for: $0)?.type == type }
+    }
+
+    /// Есть ли у облака уже подключённый аккаунт: папка в CloudStorage или диск поставщика.
+    static func isConnected(_ provider: CloudProvider,
+                            cloudStorage: [CloudStorageVolumes.Volume] = CloudStorageVolumes.volumes()) -> Bool {
+        provider.connectedPath(cloudStorage: cloudStorage) != nil
+    }
+
+    /// Что даёт путь через программу поставщика.
+    enum AppRoute: Equatable {
+        /// Программа стоит — открыть её и войти.
+        case open
+        /// Программы нет — поставить.
+        case install
+        /// Аккаунт уже подключён, а второго программа не держит.
+        case unavailable
+    }
+
+    static func appRoute(_ provider: CloudProvider, connected: Bool, installed: Bool) -> AppRoute {
+        if connected, !appAddsAccounts(provider) { return .unavailable }
+        return installed ? .open : .install
+    }
+
+    /// Умеет ли программа поставщика держать больше одного аккаунта. Box Drive, pCloud Drive
+    /// и Яндекс Диск — по одному: второй у них только через «Подключения».
+    static func appAddsAccounts(_ provider: CloudProvider) -> Bool {
+        [.googleDrive, .oneDrive, .dropbox].contains(provider)
+    }
+
+    /// Где в программе поставщика добавить аккаунт — подсказка человеку.
+    static func appHint(_ provider: CloudProvider) -> String {
+        switch provider {
+        case .googleDrive: return L("cloud.account.hint.googleDrive")
+        case .oneDrive:    return L("cloud.account.hint.oneDrive")
+        case .dropbox:     return L("cloud.account.hint.dropbox")
+        default:           return L("cloud.account.hint.single", provider.title)
+        }
+    }
+
+    /// Открыть программу поставщика и сказать, что в ней сделать: войти (первый аккаунт) или
+    /// где добавить второй. Программы нет — предложить её поставить, как пункт «— установить».
+    @MainActor
+    static func openProviderApp(_ provider: CloudProvider) {
+        guard let app = CloudAppStatus.installedAppURL(provider) else {
+            CloudPlaces.activate(provider, placement: .menuInstall)
+            return
+        }
+        let connected = isConnected(provider)
+        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+        DialogService.shared.showInfo(
+            title: L("cloud.account.opened.title", provider.title),
+            message: connected ? appHint(provider) + "\n\n" + L("cloud.account.opened.message")
+                               : L("cloud.account.opened.first"))
     }
 }
 

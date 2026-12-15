@@ -8,6 +8,9 @@ struct SettingsDividerView: View {
     @AppStorage("dividerShowQuickLinks") private var dividerShowQuickLinks: Bool = true
     @AppStorage("dividerShowLabels") private var dividerShowLabels: Bool = true
     @AppStorage(TunnelLabelFont.defaultsKey) private var labelFontSize: Double = TunnelLabelFont.defaultSize
+    @AppStorage(TunnelIconTint.coloredKey) private var iconsColored: Bool = true
+    @AppStorage(TunnelIconLook.styleKey) private var iconStyleRaw: String = TunnelIconLook.Style.glyph.rawValue
+    @AppStorage(TunnelIconLook.sizeKey) private var iconSize: Double = TunnelIconLook.defaultSize
 
     var body: some View {
         Form {
@@ -29,6 +32,25 @@ struct SettingsDividerView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
+            }
+
+            Section(L("design.section.tunnelIcons")) {
+                slider(L("design.tunnelIcons.size"), value: $iconSize,
+                       in: TunnelIconLook.sizeRange, step: 1, unit: "pt")
+                    .settingAnchor("design.tunnelIcons.size")
+                Toggle(L("design.tunnelIcons.colored"), isOn: $iconsColored)
+                    .settingAnchor("design.tunnelIcons.colored")
+                LabeledContent(L("design.tunnelIcons.style")) {
+                    FCXLDialogMenuPicker(items: TunnelIconLook.Style.allCases.map(\.rawValue),
+                                         selection: $iconStyleRaw,
+                                         title: { L(TunnelIconLook.Style(rawValue: $0)?.titleKey ?? $0) })
+                }
+                .settingAnchor("design.tunnelIcons.style")
+                // Серым значкам вид не нужен: и рисунок, и плитка без цвета — один и тот же значок.
+                .disabled(!iconsColored)
+                Text(L("design.tunnelIcons.hint"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
         .formStyle(.grouped)

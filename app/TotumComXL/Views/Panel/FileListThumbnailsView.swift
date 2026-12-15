@@ -12,6 +12,9 @@ struct FileListThumbnailsView: NSViewRepresentable {
     /// Промежуток между эскизами, по горизонтали и по вертикали (настройка, общая с кратким режимом).
     let cellGap: CGFloat
     let previewSize: CGFloat
+    /// Сетка (ThumbnailGrid): столбцов в ряд и строк на высоту; 0 — «Авто», как было всегда.
+    var columns: Int = 0
+    var rows: Int = 0
     let useQuickLookPreviews: Bool
     let folderIconStyle: FolderIconStyle
     let folderIconTintColor: NSColor?
@@ -49,6 +52,8 @@ struct FileListThumbnailsView: NSViewRepresentable {
     let menuForItem: (FileItem) -> NSMenu
     let backgroundMenu: () -> NSMenu
     let onBackgroundPrimaryClick: () -> Void
+    /// Выделение рамкой: что в неё попало. По умолчанию никуда — рамка тогда только рисуется.
+    var onMarquee: (MarqueeSelection.Change) -> Void = { _ in }
     let onBeginDrag: (FileItem) -> NSItemProvider
     let onDropPaths: ([String], FileItem?, Bool) -> Void
     /// Entries dropped out of an ARCHIVE — they carry no file URL, so they cannot travel
@@ -100,8 +105,11 @@ struct FileListThumbnailsView: NSViewRepresentable {
         collectionView.onBackgroundClick = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onBackgroundPrimaryClick()
         }
-        collectionView.onVisibleWidthChanged = { [weak coordinator = context.coordinator] visibleWidth in
-            coordinator?.updateColumnsPerRow(forVisibleWidth: visibleWidth)
+        collectionView.marquee.onChange = { [weak coordinator = context.coordinator] change in
+            coordinator?.parent.onMarquee(change)
+        }
+        collectionView.onVisibleSizeChanged = { [weak coordinator = context.coordinator] visible in
+            coordinator?.applyGeometry(visible: visible, fromLayout: true)
         }
         collectionView.onDragExited = { [weak coordinator = context.coordinator, weak collectionView] in
             guard let coordinator, let collectionView else { return }
@@ -145,8 +153,10 @@ struct FileListThumbnailsView: NSViewRepresentable {
         }
 
         context.coordinator.parent = self
+        // Клетка по сетке — до эскизов: размер картинки в них идёт от клетки.
+        context.coordinator.applyGeometry(visible: scrollView.contentView.bounds.size)
         let pictureToken = ThumbnailAppearance.pictureToken(
-            previewSize: previewSize,
+            previewSize: context.coordinator.previewSize,
             quickLook: useQuickLookPreviews,
             folderTint: folderTintCacheToken(),
             fileIcons: fileIconLook.cacheToken,
@@ -183,19 +193,12 @@ struct FileListThumbnailsView: NSViewRepresentable {
         collectionView.onBackgroundClick = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onBackgroundPrimaryClick()
         }
-        collectionView.onVisibleWidthChanged = { [weak coordinator = context.coordinator] visibleWidth in
-            coordinator?.updateColumnsPerRow(forVisibleWidth: visibleWidth)
+        collectionView.marquee.onChange = { [weak coordinator = context.coordinator] change in
+            coordinator?.parent.onMarquee(change)
         }
-
-        let desiredSize = NSSize(width: cellSize, height: cellSize)
-        if layout.itemSize != desiredSize || layout.minimumInteritemSpacing != cellGap {
-            layout.itemSize = desiredSize
-            layout.minimumInteritemSpacing = cellGap
-            layout.minimumLineSpacing = cellGap
-            layout.invalidateLayout()
+        collectionView.onVisibleSizeChanged = { [weak coordinator = context.coordinator] visible in
+            coordinator?.applyGeometry(visible: visible, fromLayout: true)
         }
-
-        context.coordinator.updateColumnsPerRow(forVisibleWidth: scrollView.contentView.bounds.width)
 
         // The tag scan finishes after the cells are already on screen, so a tag-only change has to
         // count as a reason to redraw — otherwise the dots appear only on the next folder change.
@@ -368,8 +371,53 @@ struct FileListThumbnailsView: NSViewRepresentable {
                                   targetIndex: dropFolderIP?.item, targetPath: dropFolderPath)
         }
 
+        /// Клетка и картинка в ней — по сетке и видимой части списка (ThumbnailGrid).
+        private(set) var cell: NSSize
+        private(set) var previewSize: CGFloat
+        private var reloadScheduled = false
+
+        /// Пересчитать клетку: сменилась сетка в настройках или размер видимой части.
+        /// Из разметки (`fromLayout`) новая картинка перезагружает ячейки не сразу, а следующим
+        /// ходом — посреди разметки перезагружать список нельзя.
+        func applyGeometry(visible: NSSize, fromLayout: Bool = false) {
+            let grid = ThumbnailGrid(columns: parent.columns, rows: parent.rows,
+                                     size: parent.cellSize, gap: parent.cellGap)
+            let newCell = grid.cell(visible: visible)
+            if let layout = collectionView?.collectionViewLayout as? NSCollectionViewFlowLayout,
+               layout.itemSize != newCell || layout.minimumInteritemSpacing != grid.gap
+                || layout.minimumLineSpacing != grid.gap {
+                layout.itemSize = newCell
+                layout.minimumInteritemSpacing = grid.gap
+                layout.minimumLineSpacing = grid.gap
+                cell = newCell
+                layout.invalidateLayout()
+                if !fromLayout { collectionView?.keepPinchAnchor() }
+            }
+            cell = newCell
+            // В «Авто» картинка — та, что прислала панель: ровно как было.
+            let newPreview = grid.isCounted ? grid.previewSide(cell: newCell) : parent.previewSize
+            if newPreview != previewSize {
+                previewSize = newPreview
+                if fromLayout { scheduleReloadForNewPicture() }
+            }
+            updateColumnsPerRow(forVisibleWidth: visible.width)
+        }
+
+        private func scheduleReloadForNewPicture() {
+            guard !reloadScheduled else { return }
+            reloadScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.reloadScheduled = false
+                self.resetThumbnailCache()
+                self.collectionView?.reloadData()
+            }
+        }
+
         init(_ parent: FileListThumbnailsView) {
             self.parent = parent
+            cell = NSSize(width: parent.cellSize, height: parent.cellSize)
+            previewSize = parent.previewSize
             lastItemCount = parent.viewModel.items.count
             lastPath = parent.viewModel.currentPath
             lastCursorIndex = parent.viewModel.cursorIndex
@@ -555,7 +603,7 @@ struct FileListThumbnailsView: NSViewRepresentable {
         func collectionView(_ collectionView: NSCollectionView,
                             layout collectionViewLayout: NSCollectionViewLayout,
                             sizeForItemAt indexPath: IndexPath) -> NSSize {
-            NSSize(width: parent.cellSize, height: parent.cellSize)
+            cell
         }
 
         func collectionView(_ collectionView: NSCollectionView,
@@ -608,7 +656,7 @@ struct FileListThumbnailsView: NSViewRepresentable {
                                  spacing: CGFloat? = nil) {
             let spacing = spacing ?? parent.cellGap
             let usableWidth = max(1, visibleWidth - sectionInset.left - sectionInset.right + spacing)
-            let columns = max(1, Int(floor(usableWidth / max(parent.cellSize + spacing, 1))))
+            let columns = max(1, Int(floor(usableWidth / max(cell.width + spacing, 1))))
             if columns != lastColumnsPerRow {
                 lastColumnsPerRow = columns
                 parent.onColumnsPerRowChanged(columns)
@@ -714,7 +762,7 @@ struct FileListThumbnailsView: NSViewRepresentable {
 
             let previewImage = thumbnailProvider.image(
                 for: model,
-                previewSize: parent.previewSize,
+                previewSize: previewSize,
                 useQuickLookPreviews: parent.useQuickLookPreviews,
                 folderIconStyle: parent.folderIconStyle,
                 folderIconTintColor: parent.folderIconTintColor,
@@ -738,7 +786,7 @@ struct FileListThumbnailsView: NSViewRepresentable {
                 git: parent.viewModel.gitByPath[model.path],
                 tags: parent.viewModel.tagsByPath[model.path] ?? [],
                 image: previewImage,
-                previewSize: parent.previewSize,
+                previewSize: previewSize,
                 iconTint: iconTint,
                 folderNameColor: parent.folderNameColor,
                 fileNameColor: parent.fileNameColor,
@@ -1003,8 +1051,11 @@ final class ThumbnailsCollectionView: NSCollectionView {
     var onItemDoubleClick: ((Int) -> Void)?
     var onItemRightClick: ((Int, NSPoint) -> Void)?
     var onBackgroundClick: (() -> Void)?
+    /// Выделение рамкой.
+    var marquee = MarqueeHost()
     var keyHandler: ((NSEvent) -> Bool)?
-    var onVisibleWidthChanged: ((CGFloat) -> Void)?
+    /// Видимая часть списка сменила размер — сетка пересчитывает клетки.
+    var onVisibleSizeChanged: ((NSSize) -> Void)?
     var selectedIndicesForDrag: (() -> [Int])?
     /// Called when a drag leaves or ends, so the coordinator can clear any drop-target ring.
     var onDragExited: (() -> Void)?
@@ -1073,8 +1124,38 @@ final class ThumbnailsCollectionView: NSCollectionView {
 
     override func layout() {
         super.layout()
-        let visibleWidth = enclosingScrollView?.contentView.bounds.width ?? bounds.width
-        onVisibleWidthChanged?(visibleWidth)
+        onVisibleSizeChanged?(enclosingScrollView?.contentView.bounds.size ?? bounds.size)
+    }
+
+    // MARK: Щипок
+
+    /// Щипок двумя пальцами — клетки крупнее или мельче (ListPinch); клетка под пальцами
+    /// остаётся на месте (PinchAnchor).
+    private var pinch = ListPinch(kind: .thumbnails)
+    private var pinchAnchor = PinchAnchor(axis: .vertical)
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        ListPinch.hitTarget(super.hitTest(point), list: self)
+    }
+
+    override func magnify(with event: NSEvent) {
+        pinchAnchor.note(event, in: self, itemAt: { self.itemNear($0) }, frameOf: { self.frameForItem(at: $0) })
+        pinch.feed(magnification: event.magnification, phase: event.phase, defaults: .standard)
+    }
+
+    /// Клетка под точкой, а между клетками — ближайшая видимая.
+    private func itemNear(_ point: NSPoint) -> Int? {
+        if let index = indexPathForItem(at: point) { return index.item }
+        return indexPathsForVisibleItems().min { first, second in
+            let a = frameForItem(at: first.item), b = frameForItem(at: second.item)
+            return hypot(a.midX - point.x, a.midY - point.y) < hypot(b.midX - point.x, b.midY - point.y)
+        }?.item
+    }
+
+    /// Сетка поменялась — вернуть клетку из-под пальцев на её место.
+    func keepPinchAnchor() {
+        pinchAnchor.restore(in: self, count: { [weak self] in self?.numberOfItems(inSection: 0) ?? 0 },
+                            frameOf: { [weak self] in self?.frameForItem(at: $0) ?? .zero })
     }
 
     /// A press past the second detent, on the item under the finger.
@@ -1097,6 +1178,9 @@ final class ThumbnailsCollectionView: NSCollectionView {
         mouseDownIndexPath = indexPath
         dragInitiated = false
         deferredClickHandled = false
+        // Выделение рамкой (настройка «Мышь»): с пустого места — мимо ячеек или мимо значка и
+        // имени в ячейке — тянется рамка, а не сам файл.
+        var startsMarquee = marqueeStarts(at: point, item: indexPath?.item, event: event)
 
         if let indexPath {
             let now = Date()
@@ -1108,6 +1192,7 @@ final class ThumbnailsCollectionView: NSCollectionView {
                 onItemClick?(indexPath.item, event.modifierFlags)
                 onItemDoubleClick?(indexPath.item)
                 deferredClickHandled = true
+                startsMarquee = false   // двойной щелчок открывает файл
                 lastClickItem = -1
                 lastClickTime = .distantPast
                 mouseDownEvent = nil
@@ -1133,9 +1218,27 @@ final class ThumbnailsCollectionView: NSCollectionView {
                 }
             }
         } else {
-            onBackgroundClick?()
+            // С ⇧ или ⌘ рамка добавляет к выделенному, поэтому щелчок его не снимает.
+            if !(startsMarquee && MarqueeSelection.mode(for: event.modifierFlags) != .replace) {
+                onBackgroundClick?()
+            }
             mouseDownEvent = nil
             mouseDownIndexPath = nil
+        }
+        if startsMarquee {
+            // Рамку ведём здесь же, до отпускания мыши: mouseDragged и mouseUp за это время
+            // не придут, поэтому работу mouseUp — отложенный щелчок по выделенному файлу —
+            // делаем сами. После рамки он не нужен: выделено то, что в неё попало.
+            let pressed = mouseDownIndexPath
+            let clickDeferred = !deferredClickHandled
+            let framed = runMarquee(from: event, pressed: indexPath?.item)
+            if !framed, clickDeferred, let pressed {
+                onItemClick?(pressed.item, event.modifierFlags)
+            }
+            mouseDownEvent = nil
+            mouseDownIndexPath = nil
+            dragInitiated = false
+            deferredClickHandled = false
         }
     }
 
@@ -1287,6 +1390,13 @@ enum ThumbnailCellLayout {
         return max(line, 1) * CGFloat(max(lines, 1))
     }
 
+    /// Зазор от рамки картинки до имени. Под курсором значок растёт от своей середины и
+    /// вылезает вниз на половину прибавки — имя опускается ровно на столько же, чтобы
+    /// увеличенный значок на него не наезжал. Ближе обычного не подходит.
+    static func nameGap(previewSize: CGFloat, liftScale: CGFloat) -> CGFloat {
+        iconToName + max(0, previewSize * (liftScale - 1) / 2)
+    }
+
     /// Отступ сверху, при котором картинка с именем стоят в середине ячейки.
     static func topInset(cellSize: CGFloat, previewSize: CGFloat, nameHeight: CGFloat,
                          gap: CGFloat = iconToName,
@@ -1385,6 +1495,9 @@ final class ThumbnailItemView: NSView, DropRingCell {
     private var previewHeightConstraint: NSLayoutConstraint?
     /// Отступ сверху — не постоянная величина: он держит содержимое в середине ячейки.
     private var iconTopConstraint: NSLayoutConstraint?
+    /// Зазор от картинки до имени и до поля переименования: под поднятым значком больше.
+    private var nameTopConstraint: NSLayoutConstraint?
+    private var renameTopConstraint: NSLayoutConstraint?
     private var displayedName = ""
     private var displayedIsDirectory = false
     private var displayedExtension = ""
@@ -1475,6 +1588,11 @@ final class ThumbnailItemView: NSView, DropRingCell {
         iconTopConstraint = iconView.topAnchor.constraint(equalTo: topAnchor,
                                                           constant: ThumbnailCellLayout.minimumTopInset)
 
+        nameTopConstraint = nameLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor,
+                                                           constant: ThumbnailCellLayout.iconToName)
+        renameTopConstraint = renameField.topAnchor.constraint(equalTo: iconView.bottomAnchor,
+                                                               constant: ThumbnailCellLayout.iconToName)
+
         NSLayoutConstraint.activate([
             iconTopConstraint,
             iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -1492,11 +1610,11 @@ final class ThumbnailItemView: NSView, DropRingCell {
             previewWidthConstraint,
             previewHeightConstraint,
 
-            nameLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 4),
+            nameTopConstraint,
             nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
 
-            renameField.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 4),
+            renameTopConstraint,
             renameField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             renameField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
         ].compactMap { $0 })
@@ -1627,14 +1745,30 @@ final class ThumbnailItemView: NSView, DropRingCell {
         }
         newsView.toolTip = newsCount > 0 ? String(format: L("folderNews.tooltip"), newsCount) : nil
         // "Lift" the icon on the cursor cell (settings-gated); grows from its centre.
-        CursorIconZoom.apply(to: iconView, scale: CursorIconZoom.scale(atDistance: cursorDistance),
-                             animated: liftAnimated)
+        let liftScale = CursorIconZoom.scale(atDistance: cursorDistance)
+        CursorIconZoom.apply(to: iconView, scale: liftScale, animated: liftAnimated)
 
         if previewWidthConstraint?.constant != previewSize {
             previewWidthConstraint?.constant = previewSize
         }
         if previewHeightConstraint?.constant != previewSize {
             previewHeightConstraint?.constant = previewSize
+        }
+        // Имя опускается под увеличенный значок — вместе с ним и так же плавно.
+        let gap = ThumbnailCellLayout.nameGap(previewSize: previewSize, liftScale: liftScale)
+        for constraint in [nameTopConstraint, renameTopConstraint].compactMap({ $0 })
+            where abs(constraint.constant - gap) > 0.25 {
+            if liftAnimated {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = CursorLift.duration
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    context.allowsImplicitAnimation = true
+                    constraint.animator().constant = gap
+                    layoutSubtreeIfNeeded()
+                }
+            } else {
+                constraint.constant = gap
+            }
         }
         centreContent()
 
@@ -1721,7 +1855,9 @@ final class ThumbnailItemView: NSView, DropRingCell {
         style.alignment = .center
         style.lineBreakMode = .byTruncatingTail
         text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-        nameLabel.attributedStringValue = text
+        // Шрифт — и самому полю: по нему строится поле переименования.
+        nameLabel.font = font
+        nameLabel.attributedStringValue = PanelAppearanceSettings.withLetterSpacing(text)
         if liftAnimated {
             CursorLift.animateTextGrowth(of: nameLabel, ratio: liftRatio, centred: true)
         }
@@ -1822,5 +1958,41 @@ extension NSCollectionView {
             return
         }
         reloadItems(at: indexPaths)
+    }
+}
+
+// MARK: - Выделение рамкой
+
+extension ThumbnailsCollectionView: MarqueeList {
+    func marqueeItem(at point: NSPoint) -> Int? { indexPathForItem(at: point)?.item }
+
+    func marqueeFrame(ofItem index: Int) -> NSRect {
+        layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame ?? .zero
+    }
+
+    func marqueeGrabArea(ofItem index: Int) -> MarqueeSelection.GrabArea? {
+        guard let cell = item(at: IndexPath(item: index, section: 0))?.view as? any MarqueeGrabCell else { return nil }
+        return cell.grabArea.converted(from: cell, to: self)
+    }
+
+    /// У плитки широкие поля, поэтому рамка берёт файл, когда задела его значок или подпись,
+    /// а не край плитки. Плитки за краем экрана (список прокручен рамкой) — по всей плитке.
+    func marqueeItems(in rect: NSRect) -> Set<Int> {
+        guard let attributes = collectionViewLayout?.layoutAttributesForElements(in: rect) else { return [] }
+        return Set(attributes
+            .filter { $0.representedElementCategory == .item && $0.frame.intersects(rect) }
+            .compactMap { $0.indexPath?.item }
+            .filter { marqueeGrabArea(ofItem: $0)?.intersects(rect) ?? true })
+    }
+}
+
+extension ThumbnailItemView: MarqueeGrabCell {
+    /// Значок и подпись под ним. Поля плитки вокруг них — пустое место.
+    var grabArea: MarqueeSelection.GrabArea {
+        let textWidth = nameLabel.isHidden ? 0 : ceil(nameLabel.attributedStringValue.size().width)
+        return MarqueeSelection.grabRect(
+            icon: iconView.isHidden ? .zero : iconView.frame,
+            label: nameLabel.isHidden ? .zero : nameLabel.frame,
+            textWidth: textWidth, centered: true)
     }
 }

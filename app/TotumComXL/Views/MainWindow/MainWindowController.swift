@@ -37,6 +37,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
 
     // MARK: - State
     private(set) var showHiddenFiles: Bool
+    /// Главное окно или выдвижная панель (см. DrawerController).
+    let role: MainWindowRole
     private var terminalWindowController: NSWindowController?
     private var viewerWindowController: NSWindowController?
     private var terminalKeyMonitor: Any?
@@ -52,8 +54,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
 
     // MARK: - Init
 
-    init(leftInitialPath: String, rightInitialPath: String, showHiddenFiles: Bool) {
+    init(leftInitialPath: String, rightInitialPath: String, showHiddenFiles: Bool,
+         role: MainWindowRole = .main) {
         self.showHiddenFiles = showHiddenFiles
+        self.role = role
+        let keys = role.keys
 
         let bridgeService = CoreBridgeService()
         let fileOps = FileOperationsService(bridgeService: bridgeService)
@@ -66,35 +71,42 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
 
         // Вкладки — раньше панелей: панель открывает папку активной вкладки, если вкладка,
         // активная при выходе, не вернулась.
-        let leftTabsVM = PanelTabsViewModel(panelKey: "left", initialPath: leftInitialPath)
-        let rightTabsVM = PanelTabsViewModel(panelKey: "right", initialPath: rightInitialPath)
+        let leftTabsVM = PanelTabsViewModel(panelKey: keys.leftTabs, initialPath: leftInitialPath)
+        let rightTabsVM = PanelTabsViewModel(panelKey: keys.rightTabs, initialPath: rightInitialPath)
 
         let leftVM = PanelViewModel(
             service: bridgeService,
             initialPath: leftInitialPath,
-            pathDefaultsKey: "leftPanelPath",
-            viewModeDefaultsKey: "leftViewMode",
+            pathDefaultsKey: keys.leftPath,
+            viewModeDefaultsKey: keys.leftViewMode,
             showHiddenFiles: showHiddenFiles,
             launchPath: leftTabsVM.launchPath
         )
         let rightVM = PanelViewModel(
             service: bridgeService,
             initialPath: rightInitialPath,
-            pathDefaultsKey: "rightPanelPath",
-            viewModeDefaultsKey: "rightViewMode",
+            pathDefaultsKey: keys.rightPath,
+            viewModeDefaultsKey: keys.rightViewMode,
             showHiddenFiles: showHiddenFiles,
             launchPath: rightTabsVM.launchPath
         )
 
         splitVC = MainSplitViewController(
             leftPanel: leftVM, rightPanel: rightVM,
-            leftTabs: leftTabsVM, rightTabs: rightTabsVM
+            leftTabs: leftTabsVM, rightTabs: rightTabsVM,
+            tunnelStore: role.tunnelStore
         )
 
         // Window
         let contentRect = NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let styleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-        let window = NSWindow(contentRect: contentRect, styleMask: styleMask, backing: .buffered, defer: false)
+        let window: NSWindow
+        switch role {
+        case .main:
+            let styleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window = NSWindow(contentRect: contentRect, styleMask: styleMask, backing: .buffered, defer: false)
+        case .drawer:
+            window = DrawerWindow(contentRect: contentRect)
+        }
         // ARC owns this window (a strong reference is kept) — without this flag
         // close() ALSO releases it and the second release crashes (SearchWindow bug).
         window.isReleasedWhenClosed = false
@@ -103,12 +115,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             ?? "Totum Commander"
         window.title = AppIdentity.windowTitle(product: productName, version: AppIdentity.version,
                                                build: APP_BUILD, showsBuild: AppIdentity.showsBuildInTitle)
-        window.minSize = NSSize(width: 980, height: 640)
-        window.setFrameAutosaveName("MainWindowFrame")
-        // Из автосохранения берётся только РАЗМЕР; место — всегда середина экрана. Место
-        // с прошлого разрешения или отстёгнутого монитора система молча втискивала в
-        // левый нижний угол, и окно каждый раз открывалось не там, где его ждут.
-        Self.placeAtLaunch(window)
+        if role == .main {
+            window.minSize = NSSize(width: 980, height: 640)
+            window.setFrameAutosaveName("MainWindowFrame")
+            // Из автосохранения берётся только РАЗМЕР; место — всегда середина экрана. Место
+            // с прошлого разрешения или отстёгнутого монитора система молча втискивала в
+            // левый нижний угол, и окно каждый раз открывалось не там, где его ждут.
+            Self.placeAtLaunch(window)
+        } else {
+            // Место и размер выдвижной панели — забота DrawerController: она у края экрана.
+            window.minSize = DrawerGeometry.minimumSize
+            window.title = L("drawer.title")
+        }
         // NO .moveToActiveSpace on the MAIN window, and that is a lesson learned twice over.
         // The flag was here so that ACTIVATING the app brought the window to the current
         // desktop — but a window with this flag moves whenever it is ordered front, and the
@@ -140,7 +158,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                 onTerminalBottom: { [weak self] in self?.handleTerminalBottom() },
                 onTerminalActive: { [weak self] in self?.handleTerminalActive() },
                 onTerminalLeft: { [weak self] in self?.handleTerminalInPanel(.left) },
-                onTerminalRight: { [weak self] in self?.handleTerminalInPanel(.right) }
+                onTerminalRight: { [weak self] in self?.handleTerminalInPanel(.right) },
+                showsFnToggle: FooterBar.fnToggleShown(for: role)
             )
         )
         // Operation queue in center divider — MUST be set BEFORE contentViewController
@@ -243,10 +262,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         // which app to front on a Space switch, and a window carrying .moveToActiveSpace does not
         // count as belonging to that desktop — so anything else open there won the z-order and
         // covered us. Nothing else brings the window back, so ask for it.
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.reclaimFocusOnArrival()
+        // У выдвижной панели свои правила рабочих столов (DrawerController): ей выходить
+        // вперёд на чужом столе незачем.
+        if role == .main {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.reclaimFocusOnArrival()
+            }
         }
 
         terminalKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -668,6 +691,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         guard let reason = session.notReadyReason else { return true }
         DialogService.shared.showError(title: L("network.manager"), message: reason)
         return false
+    }
+
+    /// Все окна Totum с панелями — главное первым, потом выдвижная панель. Извлечение диска,
+    /// закрытие сетевой вкладки, убранное облако касаются вкладок во всех окнах, а не в одном.
+    static var all: [MainWindowController] {
+        NSApp.windows.compactMap { $0.windowController as? MainWindowController }
+            .sorted { $0.role == .main && $1.role != .main }
     }
 
     func prepareForVolumeEject(_ volumePath: String) {
@@ -2652,14 +2682,34 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         performEdit(item: item, vm: vm)
     }
 
+    /// Правка на месте (true) или своим окном.
+    /// - Главное окно: на месте — если так задано и есть вторая панель, куда встать.
+    /// - Выдвижная панель (`popup`): место правки — окошко рядом, одна панель не мешает. F4
+    ///   слушается той же настройки, а «Править» в самом окошке просмотра правит в нём же при
+    ///   любой настройке: второе окно поверх окошка человеку ни к чему.
+    nonisolated static func editorGoesInPanel(setting: Bool, singlePanel: Bool,
+                                              popup: Bool = false,
+                                              fromViewerInPopup: Bool = false) -> Bool {
+        if popup { return setting || fromViewerInPopup }
+        return setting && !singlePanel
+    }
+
+    private func editorGoesInPanel(fromViewer: Bool = false) -> Bool {
+        Self.editorGoesInPanel(setting: UserDefaults.standard.bool(forKey: "fcxl.editorInPanel"),
+                               singlePanel: splitVC.isSinglePanel,
+                               popup: splitVC.viewerPopupFrame != nil,
+                               fromViewerInPopup: fromViewer && splitVC.viewerPopupWindow != nil)
+    }
+
     /// Single entry point for edit (F4, context menu).
     private func performEdit(item: FileItem, vm: PanelViewModel) {
-        let editorInPanel = UserDefaults.standard.bool(forKey: "fcxl.editorInPanel")
+        let editorInPanel = editorGoesInPanel()
 
         // Toggle: F4 while the panel editor is open closes it through the save-aware
         // handler (never tear it down directly). Check this BEFORE extracting, so a
-        // toggle-close doesn't create an unused temp dir.
-        if editorInPanel, splitVC.isEditorEmbedded {
+        // toggle-close doesn't create an unused temp dir. У выдвижной панели правка в окошке
+        // могла открыться и кнопкой «Править» при выключенной настройке — F4 закрывает и её.
+        if splitVC.isEditorEmbedded, editorInPanel || splitVC.slotPopupWindow != nil {
             NotificationCenter.default.post(name: .fcxlRequestEditorClose, object: nil)
             return
         }
@@ -2672,22 +2722,24 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     /// закроется (MainSplitViewController.stepViewerAsideForEditor).
     func editFromViewer(vm: PanelViewModel) {
         guard let item = vm.cursorItem, item.name != "..", !item.isDirectory else { return }
-        let editorInPanel = UserDefaults.standard.bool(forKey: "fcxl.editorInPanel")
+        // Решается сейчас, пока просмотр ещё на месте: из окошка просмотра — в то же окошко.
+        let editorInPanel = editorGoesInPanel(fromViewer: true)
         guard editorInPanel, splitVC.isEditorEmbedded else {
-            openEditor(for: item, vm: vm)
+            openEditor(for: item, vm: vm, inPanel: editorInPanel)
             return
         }
         // В панели уже правка (просмотр был отдельным окном): сначала закрыть её своим путём.
         splitVC.afterEmbeddedEditorCloses { [weak self, weak vm] in
             guard let self, let vm else { return }
-            self.openEditor(for: item, vm: vm)
+            self.openEditor(for: item, vm: vm, inPanel: editorInPanel)
         }
     }
 
     /// The editor road without F4's toggle: a file that was just created must open, whatever
-    /// the panel editor is showing at the moment.
-    private func openEditor(for item: FileItem, vm: PanelViewModel) {
-        let editorInPanel = UserDefaults.standard.bool(forKey: "fcxl.editorInPanel")
+    /// the panel editor is showing at the moment. `inPanel` — уже принятое решение, где
+    /// править; nil — решить по настройке.
+    private func openEditor(for item: FileItem, vm: PanelViewModel, inPanel: Bool? = nil) {
+        let editorInPanel = inPanel ?? editorGoesInPanel()
         let road = FileOperationsService.editorRoad(
             externalConfigured: FileOperationsService.externalEditorPath != nil,
             editorInPanel: editorInPanel, insideArchive: vm.insideArchive)
@@ -3379,6 +3431,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         window?.contentViewController as? MainContainerViewController
     }
 
+    /// Полоса кнопок F внизу — у выдвижной панели по её настройке.
+    func setFooterVisible(_ visible: Bool) { containerVC?.setFooterVisible(visible) }
+
     /// ⌘` и кнопка терминала. Видимый терминал прячется или закрывается — как выбрано в
     /// настройках; спрятанный возвращается; нет ни одного — открывается по месту из настроек.
     private func handleTerminal() {
@@ -3590,8 +3645,30 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                                     destinationVM: PanelViewModel?,
                                     skipConfirmation: Bool = false) {
         let dstVM = destinationVM ?? splitVC.inactivePanelViewModel
-        let defaultDst = destination ?? dstVM.currentPath
-        cplog("[COPY] performTransferNow isCopy=\(isCopy) destinationArg=\(destination ?? "nil") defaultDst=\(defaultDst)")
+        // При одной панели получатель F5/F6 — папка второй, СКРЫТОЙ панели: окно «куда» тогда
+        // показывается всегда, и в него подставляется папка прошлого копирования.
+        let dstPlace = TransferDestination.OtherPanel(
+            path: dstVM.currentPath,
+            server: dstVM.insideRemote ? (dstVM.remoteSession?.connection.label ?? "") : nil,
+            archive: dstVM.insideArchive
+                ? ((dstVM.archivePath ?? dstVM.currentPath) as NSString).lastPathComponent : nil)
+        let srcIsPlainLocal = !sourceVM.insideRemote && !sourceVM.insideArchive
+        let ask = TransferDestination.ask(
+            explicit: destination,
+            singlePanel: splitVC.isSinglePanel,
+            other: dstPlace,
+            sourceFolder: srcIsPlainLocal ? sourceVM.currentPath : nil,
+            last: TransferDestination.last(),
+            exists: { path in
+                // Сетевой том не спрашивают: мёртвый сервер подвесил бы окно. Отключённый том
+                // из таблицы томов уже пропал — его путь проверяется как местный и не находится.
+                if VolumeInterfaceDetector.isOnNetworkVolume(path) { return true }
+                var isDirectory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+                    && isDirectory.boolValue
+            })
+        let defaultDst = ask.destination
+        cplog("[COPY] performTransferNow isCopy=\(isCopy) destinationArg=\(destination ?? "nil") defaultDst=\(defaultDst) hiddenPanel=\(ask.alwaysAsk)")
 
         // Show dialog (or skip if user disabled confirmation / this is a Paste)
         var resolvedDestination: String
@@ -3605,7 +3682,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             guard let result = DialogService.shared.showCopyMoveDialog(
                 items: items,
                 defaultDestination: defaultDst,
-                isCopy: isCopy
+                isCopy: isCopy,
+                hiddenPanelNote: ask.note
             ) else { cplog("[COPY] copy/move dialog CANCELLED"); return }
             resolvedDestination = result.destinationPath
             sendToQueue = result.sendToQueue
@@ -3621,6 +3699,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                 return
             }
             resolvedDestination = volume
+        }
+        if TransferDestination.remembers(skipConfirmation: skipConfirmation, destination: dstPlace) {
+            TransferDestination.remember(resolvedDestination)
         }
 
         cplog("[COPY] resolvedDestination=\(resolvedDestination) srcRemote=\(sourceVM.insideRemote) dstRemote=\(dstVM.insideRemote) srcArchive=\(sourceVM.insideArchive)")
@@ -5307,6 +5388,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             vc?.toggleMonitor()
             return
         }
+        // Клавиатура ни у кого (щёлкнули по туннелю, по пустому месту) — у выдвижной панели
+        // Esc всё равно её уводит.
+        if splitVC.onEscapeAtRest?() == true { return }
         super.cancelOperation(sender)
     }
 
@@ -5376,6 +5460,26 @@ extension MainWindowController: QLPreviewPanelDataSource, QLPreviewPanelDelegate
 /// Simple container that stacks NSSplitView + bottom terminal + footer vertically.
 final class MainContainerViewController: NSViewController {
 
+    /// Полоса кнопок F внизу. У выдвижной панели её можно убрать (DrawerSettings).
+    private(set) var isFooterVisible = true
+    private var footerHosting: NSView?
+    private var footerSeparator: NSView?
+    private var footerHeight: NSLayoutConstraint?
+    private var footerSeparatorHeight: NSLayoutConstraint?
+    private var terminalToFooter: NSLayoutConstraint?
+
+    /// Показать или убрать полосу кнопок F: без неё список и нижний терминал доходят до края.
+    func setFooterVisible(_ visible: Bool) {
+        loadViewIfNeeded()
+        guard isFooterVisible != visible else { return }
+        isFooterVisible = visible
+        footerHosting?.isHidden = !visible
+        footerSeparator?.isHidden = !visible
+        footerHeight?.constant = visible ? 29 : 0
+        footerSeparatorHeight?.constant = visible ? 1 : 0
+        terminalToFooter?.constant = visible ? -1 : 0
+    }
+
     private let splitVC: MainSplitViewController
     private let footerBar: FooterBar
     private var terminalView: TerminalSplitView?
@@ -5431,6 +5535,12 @@ final class MainContainerViewController: NSViewController {
         container.addSubview(footerHosting)
 
         splitBottomToFooter = splitView.bottomAnchor.constraint(equalTo: separator.topAnchor)
+        let separatorHeight = separator.heightAnchor.constraint(equalToConstant: 1)
+        let footerHeight = footerHosting.heightAnchor.constraint(equalToConstant: 29)
+        self.footerHosting = footerHosting
+        self.footerSeparator = separator
+        self.footerHeight = footerHeight
+        self.footerSeparatorHeight = separatorHeight
 
         NSLayoutConstraint.activate([
             topSeparator.topAnchor.constraint(equalTo: container.topAnchor),
@@ -5445,13 +5555,13 @@ final class MainContainerViewController: NSViewController {
 
             separator.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             separator.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1),
+            separatorHeight,
 
             footerHosting.topAnchor.constraint(equalTo: separator.bottomAnchor),
             footerHosting.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             footerHosting.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             footerHosting.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            footerHosting.heightAnchor.constraint(equalToConstant: 29),
+            footerHeight,
         ])
 
         self.view = container
@@ -5507,6 +5617,9 @@ final class MainContainerViewController: NSViewController {
 
         let heightConstraint = term.heightAnchor.constraint(equalToConstant: 200)
         terminalHeightConstraint = heightConstraint
+        let toFooter = term.bottomAnchor.constraint(equalTo: footerTop.topAnchor,
+                                                    constant: isFooterVisible ? -1 : 0)
+        terminalToFooter = toFooter
 
         NSLayoutConstraint.activate([
             splitBottomToDivider!,
@@ -5518,7 +5631,7 @@ final class MainContainerViewController: NSViewController {
             term.topAnchor.constraint(equalTo: divider.bottomAnchor),
             term.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             term.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            term.bottomAnchor.constraint(equalTo: footerTop.topAnchor, constant: -1),
+            toFooter,
             heightConstraint,
         ])
 
@@ -5547,6 +5660,7 @@ final class MainContainerViewController: NSViewController {
         terminalView = nil
         dividerView = nil
         terminalHeightConstraint = nil
+        terminalToFooter = nil
 
         splitBottomToDivider?.isActive = false
         splitBottomToDivider = nil

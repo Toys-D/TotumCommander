@@ -196,6 +196,51 @@ final class TerminalInnerTabsTests: XCTestCase {
         XCTAssertEqual(look.tabStripHeight, 28)
     }
 
+    /// Выделение красит только фон под буквами, сами буквы остаются своего цвета. Стандартный
+    /// светло-голубой macOS под светлыми буквами терминала их прятал. Цвет выделения берётся из
+    /// цветов терминала: заметно отличается от фона, а буквы на нём читаются — и на тёмном фоне,
+    /// и на светлом. Свой цвет из настроек — главнее.
+    func test_выделениеЧитается() throws {
+        let suite = "test.terminal.selection.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        func luminance(_ color: NSColor) throws -> CGFloat {
+            let c = try XCTUnwrap(color.usingColorSpace(.sRGB))
+            func lin(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+            return 0.2126 * lin(c.redComponent) + 0.7152 * lin(c.greenComponent) + 0.0722 * lin(c.blueComponent)
+        }
+        func contrast(_ a: NSColor, _ b: NSColor) throws -> CGFloat {
+            let (la, lb) = (try luminance(a), try luminance(b))
+            return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+        }
+
+        // Тёмный терминал по умолчанию и светлый, выбранный в настройках.
+        for (name, bg, fg) in [("тёмный", "", ""), ("светлый", "#FFFFFF", "#202020")] {
+            defaults.set(bg, forKey: TerminalLook.backgroundKey)
+            defaults.set(fg, forKey: TerminalLook.foregroundKey)
+            let look = TerminalLook.read(defaults)
+            XCTAssertGreaterThanOrEqual(try contrast(look.foreground, look.selection), 4.5,
+                                        "буквы на выделении читаются (\(name))")
+            XCTAssertGreaterThanOrEqual(try contrast(look.background, look.selection), 1.5,
+                                        "выделение видно на фоне (\(name))")
+        }
+
+        defaults.set("#335577", forKey: TerminalLook.selectionKey)
+        let chosen = try XCTUnwrap(TerminalLook.read(defaults).selection.usingColorSpace(.sRGB))
+        XCTAssertEqual(chosen.blueComponent, 0x77 / 255, accuracy: 0.01, "свой цвет из настроек")
+    }
+
+    /// Терминал на экране получает этот цвет выделения, а не стандартный голубой macOS.
+    func test_выделениеДоходитДоТерминала() throws {
+        let pane = try XCTUnwrap(split.pane(split.activePane))
+        let shown = try XCTUnwrap(pane.terminalView?.selectedTextBackgroundColor.usingColorSpace(.sRGB))
+        let wanted = try XCTUnwrap(TerminalLook.current.selection.usingColorSpace(.sRGB))
+        XCTAssertEqual(shown.redComponent, wanted.redComponent, accuracy: 0.01)
+        XCTAssertEqual(shown.greenComponent, wanted.greenComponent, accuracy: 0.01)
+        XCTAssertEqual(shown.blueComponent, wanted.blueComponent, accuracy: 0.01)
+    }
+
     /// Как выглядит: левая часть и правая — по две вкладки. Картинки — в FCXL_LOOK_DIR, в обеих
     /// темах (терминал один для обеих). Выбранная вкладка заметно отличается.
     func test_вид_вкладкиВЧастях() throws {
@@ -260,6 +305,26 @@ final class TerminalInnerTabsTests: XCTestCase {
 
         split.renameTab(0, in: part, to: "  ")
         XCTAssertEqual(split.tabTitles(part)[0], folderTitle, "пустое — снова по папке")
+    }
+
+    /// Переименовывали вторую вкладку, а первая закрылась (`exit` в ней): введённое имя не
+    /// достаётся бывшей третьей, на чьё место встала плашка, — переименование отменяется.
+    func test_закрытиеВкладкиВоВремяПереименования_неОтдаётИмяДругой() throws {
+        let part = split.activePane
+        split.newTab()
+        split.newTab()
+        split.layoutSubtreeIfNeeded()
+        let strip = try XCTUnwrap(split.tabStrip(part))
+        let thirdTitle = split.tabTitles(part)[2]
+        strip.chips[1].beginRename()
+        let field = try XCTUnwrap(strip.chips[1].editor)
+        field.stringValue = "Имя для второй"
+
+        split.closeTab(0, in: part)
+
+        XCTAssertTrue(strip.chips.allSatisfy { $0.editor == nil }, "переименование отменено")
+        XCTAssertFalse(split.tabTitles(part).contains("Имя для второй"))
+        XCTAssertEqual(split.tabTitles(part).last, thirdTitle, "третья вкладка — со своим именем")
     }
 
     /// Меню правого щелчка по вкладке: переименовать, вернуть имя по папке (если своё), закрыть.

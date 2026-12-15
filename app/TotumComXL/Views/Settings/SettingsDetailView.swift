@@ -28,6 +28,7 @@ struct SettingsDetailView: View {
         switch section {
         case .general:     SettingsGeneralView()
         case .keys:        SettingsKeysView()
+        case .drawer:      SettingsDrawerView()
         case .terminal:    SettingsTerminalView()
         case .list:        SettingsListView()
         case .colors:      SettingsColorsView()

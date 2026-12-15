@@ -102,6 +102,18 @@ final class DarwinFileOperationsTests: XCTestCase {
         XCTAssertTrue(DarwinFileOperations.rawStat(dst).exists)
     }
 
+    /// Обычное перемещение (не «Заменить») чужой файл не затирает, даже если тот появился
+    /// после проверки на совпадения: rename(2) заменял его молча.
+    func test_move_sameVolume_doesNotOverwriteExisting() throws {
+        let src = try makeFile("новый.txt", "новое")
+        let dst = try makeFile("занято.txt", "чужое")
+        XCTAssertThrowsError(try DarwinFileOperations.move(from: src, to: dst)) { error in
+            XCTAssertEqual((error as NSError).code, Int(EEXIST))
+        }
+        XCTAssertEqual(try String(contentsOfFile: dst, encoding: .utf8), "чужое", "чужой файл цел")
+        XCTAssertTrue(DarwinFileOperations.rawStat(src).exists, "и свой на месте")
+    }
+
     func test_move_directoryTree() throws {
         let src = try makeDir("src_dir")
         try Data("hi".utf8).write(to: URL(fileURLWithPath: src + "/inner.txt"))

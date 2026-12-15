@@ -85,7 +85,7 @@ extension AppLanguage {
     ///   alive instead of quitting into nothing.
     @MainActor
     @discardableResult
-    static func relaunchApp() -> Bool {
+    static func relaunchApp(terminate: () -> Void = { NSApp.terminate(nil) }) -> Bool {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         // The path travels as an ARGUMENT, never inside the script text: sh's double quotes do
@@ -102,8 +102,21 @@ extension AppLanguage {
         } catch {
             return false
         }
-        NSApp.terminate(nil)
+        relauncher = task
+        terminate()
         return true
+    }
+
+    /// Помощник, который ждёт выхода программы, чтобы открыть её снова.
+    @MainActor private(set) static var relauncher: Process?
+
+    /// Выход отменили — в редакторе несохранённый текст, и человек ответил «Отмена»
+    /// (UnsavedOnQuit). Перезапуска не будет, и помощник дальше не ждёт: иначе он открыл бы
+    /// программу заново, когда из неё выйдут когда-нибудь потом.
+    @MainActor
+    static func cancelRelaunch() {
+        relauncher?.terminate()
+        relauncher = nil
     }
 }
 

@@ -14,6 +14,7 @@ struct SettingsGeneralView: View {
         Binding(get: { ForceTouchSupport.Action(rawValue: forceClickActionRaw) ?? .open },
                 set: { forceClickActionRaw = $0.rawValue })
     }
+    @AppStorage(MarqueeSelection.enabledKey) private var marqueeSelection: Bool = MarqueeSelection.defaultValue
     @AppStorage(DialogService.skipCopyMoveDialogKey) private var skipCopyMoveDialog: Bool = false
     @AppStorage(DialogService.skipDeleteDialogKey) private var skipDeleteDialog: Bool = false
     @AppStorage(DialogService.skipPackDialogKey) private var skipPackDialog: Bool = false
@@ -164,6 +165,14 @@ struct SettingsGeneralView: View {
                         in: DoubleClickSettings.minimumIntervalSeconds...DoubleClickSettings.maximumIntervalSeconds
                     )
                 }
+
+                // Выделение рамкой, как в Проводнике. У выдвижной панели включено сразу, в самом
+                // Totum — по желанию: с ним файл берут только за значок и имя.
+                Toggle(L("settings.marqueeSelection"), isOn: $marqueeSelection)
+                    .settingAnchor("settings.marqueeSelection")
+                Text(L("settings.marqueeSelection.hint"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
 
                 // The trackpad's second detent. Shown even where there is no sensor — greyed
                 // with the reason, because a setting that vanishes on some Macs looks lost

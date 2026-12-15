@@ -25,6 +25,34 @@ final class PanelNSTableView: NSTableView {
 
     var keyHandler: ((NSEvent) -> Bool)?
 
+    // MARK: Щипок
+
+    /// Щипок двумя пальцами — шрифт и значки крупнее или мельче (ListPinch); строка под
+    /// пальцами остаётся на месте (PinchAnchor).
+    private var pinch = ListPinch(kind: .rows)
+    private var pinchAnchor = PinchAnchor(axis: .vertical)
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        ListPinch.hitTarget(super.hitTest(point), list: self)
+    }
+
+    override func magnify(with event: NSEvent) {
+        pinchAnchor.note(event, in: self, itemAt: { point in
+            let row = self.row(at: point)
+            if row >= 0 { return row }
+            let shown = self.rows(in: self.visibleRect)
+            return shown.length > 0 ? shown.location + shown.length / 2 : nil
+        }, frameOf: { self.rect(ofRow: $0) })
+        pinch.feed(magnification: event.magnification, phase: event.phase, defaults: .standard)
+    }
+
+    /// Строки поменяли высоту — вернуть строку из-под пальцев на её место.
+    override func tile() {
+        super.tile()
+        pinchAnchor.restore(in: self, count: { [weak self] in self?.numberOfRows ?? 0 },
+                            frameOf: { [weak self] in self?.rect(ofRow: $0) ?? .zero })
+    }
+
     /// Поле переименования, пока оно открыто. Таблица по умолчанию не пускает щелчок в поле
     /// невыделенной строки (первый щелчок — выбрать строку, второй — править) и забирает
     /// его себе, а обработчик щелчка по строке закрывает правку. Щелчок по буквам должен
@@ -170,14 +198,32 @@ final class PanelNSTableView: NSTableView {
             }
         }
 
+        // Выделение рамкой (настройка «Мышь»): с пустого места — мимо строк или мимо значка и
+        // имени в строке — тянется рамка, а не сам файл.
+        let startsMarquee = marqueeStarts(at: point, item: row >= 0 ? row : nil, event: event)
+
         if row >= 0, let handler = clickHandler {
             if handler(row, event.modifierFlags) {
                 // Double-click caused navigation — skip super to avoid stale data
                 return
             }
         } else if row < 0 {
-            // Click on empty area below file list — activate panel
-            emptyAreaClickHandler?()
+            // Click on empty area below file list — activate panel. С ⇧ или ⌘ рамка
+            // добавляет к выделенному, поэтому щелчок его не снимает.
+            if !(startsMarquee && MarqueeSelection.mode(for: event.modifierFlags) != .replace) {
+                emptyAreaClickHandler?()
+            }
+        }
+        if startsMarquee {
+            // Рамку ведём сами, до отпускания мыши: у таблицы на это место — перетаскивание
+            // файла, а его отсюда не начинают.
+            let framed = runMarquee(from: event, pressed: row >= 0 ? row : nil)
+            let deselect = pendingDeselectHandler
+            pendingDeselectHandler = nil
+            // Простой щелчок по выделенному файлу снимает выделение, как и без рамки; после
+            // рамки выделено то, что в неё попало.
+            if !framed { deselect?() }
+            return
         }
         super.mouseDown(with: event)
 
@@ -204,6 +250,50 @@ final class PanelNSTableView: NSTableView {
         }
         super.keyDown(with: event)
     }
+
+    // MARK: - Выделение рамкой
+
+    var marquee = MarqueeHost()
+}
+
+extension PanelNSTableView: MarqueeList {
+    func marqueeItem(at point: NSPoint) -> Int? {
+        let row = self.row(at: point)
+        return row >= 0 ? row : nil
+    }
+
+    func marqueeFrame(ofItem index: Int) -> NSRect {
+        (0..<numberOfRows).contains(index) ? rect(ofRow: index) : .zero
+    }
+
+    /// Значок в своей колонке и буквы имени. Остальное в строке — размер, дата, место правее
+    /// имени — пустое: оттуда тянется рамка.
+    func marqueeGrabArea(ofItem index: Int) -> MarqueeSelection.GrabArea? {
+        guard (0..<numberOfRows).contains(index) else { return nil }
+        var icon = NSRect.zero, label = NSRect.zero, textWidth: CGFloat = 0
+        let iconColumn = column(withIdentifier: NSUserInterfaceItemIdentifier("icon"))
+        if iconColumn >= 0,
+           let cell = view(atColumn: iconColumn, row: index, makeIfNecessary: false) as? NSTableCellView,
+           let image = cell.imageView, !image.isHidden {
+            icon = convert(image.bounds, from: image)
+        }
+        let nameColumn = column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+        if nameColumn >= 0,
+           let cell = view(atColumn: nameColumn, row: index, makeIfNecessary: false) as? NameCellView {
+            label = convert(cell.label.bounds, from: cell.label)
+            textWidth = FolderNewsChip.textEnd(of: cell.label)
+        }
+        guard !icon.isEmpty || !label.isEmpty else { return nil }
+        return MarqueeSelection.grabRect(icon: icon, label: label, textWidth: textWidth, centered: false)
+    }
+
+    /// В таблице рамка берёт строку целиком: задела строку — файл выделен.
+    func marqueeItems(in rect: NSRect) -> Set<Int> {
+        guard rect.height > 0 || rect.width > 0 else { return [] }
+        let range = rows(in: rect)
+        guard range.length > 0 else { return [] }
+        return Set(range.location..<(range.location + range.length))
+    }
 }
 
 
@@ -223,6 +313,9 @@ final class PanelViewController: NSViewController,
     let side: MainSplitViewController.PanelSide
 
     weak var actionDelegate: PanelActionDelegate?
+    /// Esc на списке, который не забрали ни фильтр, ни переименование, ни монитор. Вернуть
+    /// true — Esc сделал своё (выдвижная панель уехала), и выделение не трогается.
+    var onEscapeAtRest: (() -> Bool)?
 
     var isActivePanel: Bool = false {
         didSet {
@@ -243,6 +336,16 @@ final class PanelViewController: NSViewController,
     private var networkBannerObservers: [NSObjectProtocol] = []
     /// Полоса «ищем компьютеры» / «никого не нашли» поверх пустого списка.
     private var networkBannerHost: NSHostingView<NetworkBrowseBanner>?
+    /// Полоска над списком, когда программа облака не работает (см. CloudAppStatus).
+    private var cloudBannerHost: NSHostingView<CloudAppBanner>?
+    /// Облако, в котором стоит панель; nil — не в облаке.
+    private var cloudHere: CloudProvider?
+    /// Облако, программу которого панель сейчас будит.
+    private var cloudLaunching: CloudProvider?
+    /// Полоску закрыли крестиком — до следующего входа в облако.
+    private var cloudBannerDismissed = false
+    /// Подписки на запуск и закрытие программ — полоска облака следит за своей.
+    private var cloudAppObservers: [NSObjectProtocol] = []
     /// Надпись поверх пустого списка: почему он пуст.
     ///
     /// Раньше причина уходила в журнал, а человек видел пустую панель и гадал, куда делись
@@ -400,7 +503,8 @@ final class PanelViewController: NSViewController,
             onDisconnectForeignRemote: { [weak self] session in
                 guard let self else { return }
                 self.actionDelegate?.panelDidRequestDisconnectRemote(self, session: session)
-            }
+            },
+            onAddCloudAccount: { [weak self] in self?.addCloudAccount($0) }
         )
         volumeBarHosting = NSHostingView(rootView: volumeBar)
         volumeBarHosting.translatesAutoresizingMaskIntoConstraints = false
@@ -423,6 +527,8 @@ final class PanelViewController: NSViewController,
             onNewTab: { [weak self] in self?.handleNewTab() },
             onSelectTab: { [weak self] in self?.handleSelectTab($0) },
             onCloseTab: { [weak self] in self?.handleCloseTab($0) },
+            onCloseOthers: { [weak self] in self?.handleCloseOtherTabs(keeping: $0) },
+            onCloseAllUnpinned: { [weak self] in self?.handleCloseUnpinnedTabs() },
             onShowFavorites: { [weak self] in
                 self?.showFavoriteFoldersMenu(at: NSEvent.mouseLocation)
             },
@@ -511,6 +617,9 @@ final class PanelViewController: NSViewController,
 
         tableView.emptyAreaClickHandler = { [weak self] in
             self?.handleEmptyAreaClick()
+        }
+        tableView.marquee.onChange = { [weak self] change in
+            self?.handleMarquee(change)
         }
 
         // Click/double-click handling via mouseDown override (always fires, even for clickCount > 2).
@@ -2274,6 +2383,8 @@ final class PanelViewController: NSViewController,
                 self?.tabsVM.panelNavigated(to: newPath, leaving: self?.viewModel.lastDeparture)
                 // Ушли из обзора сети — полосе «ищем компьютеры» там больше не место.
                 self?.updateNetworkBanner()
+                // Вошли в облако — разбудить его программу, если спит.
+                self?.cloudPathChanged(to: newPath)
                 // Navigation clears the filter TEXT (the path setter does that), but the bubble is
                 // this controller's view — left alone it keeps describing the previous folder's
                 // filter, and while it is up Esc and Backspace are claimed by it instead of doing
@@ -2293,6 +2404,16 @@ final class PanelViewController: NSViewController,
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { self?.updateNetworkBanner() }
                 }
+            })
+        }
+        // Программу облака запустили или закрыли — кнопкой, из строки меню, сами — полоске
+        // надо это увидеть.
+        for name in [NSWorkspace.didLaunchApplicationNotification,
+                     NSWorkspace.didTerminateApplicationNotification] {
+            cloudAppObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateCloudBanner() }
             })
         }
 
@@ -2394,7 +2515,55 @@ final class PanelViewController: NSViewController,
         tabsVM.newTab(path: viewModel.currentPath)
     }
 
-    func handleSelectTab(_ index: Int, preferredCursorPath: String? = nil) {
+    /// Показать вкладку сервера: продолжить сеанс, если он этого же подключения, иначе
+    /// подключиться заново к своему. Сеанс другого сервера здесь не продолжается.
+    private func showRemoteTab(_ tab: PanelTab) {
+        guard !viewModel.resumeRemote(connectionID: tab.remoteConnectionID),
+              let connID = tab.remoteConnectionID,
+              let conn = ConnectionManagerService.shared.connections.first(where: { $0.id == connID })
+        else { return }
+        let session = ConnectionManagerService.shared.createSession(for: conn)
+        viewModel.enterRemote(session: session)
+        Task { [weak self] in
+            try? await session.connect()
+            self?.viewModel.loadDirectory()
+        }
+    }
+
+    /// «Закрыть остальные» — из меню вкладки и из главного меню.
+    func handleCloseOtherTabs(keeping index: Int) {
+        closeTabsInBulk { $0.closeOthers(keeping: index) }
+    }
+
+    /// «Закрыть незакреплённые».
+    func handleCloseUnpinnedTabs() {
+        closeTabsInBulk { $0.closeAllUnpinned() }
+    }
+
+    /// Закрыть вкладки разом и показать оставшуюся активную.
+    ///
+    /// Терминалы закрытых вкладок уходят из окна и из памяти (их оболочки модель уже
+    /// остановила); сервер, у которого не осталось вкладки, отключается — как при закрытии
+    /// его вкладки. Вид закрытой вкладки не записывается в ту, что встала на её номер.
+    private func closeTabsInBulk(_ close: (PanelTabsViewModel) -> Void) {
+        let leaving = tabsVM.activeTab
+        close(tabsVM)
+        let remaining = Set(tabsVM.tabs.map(\.id))
+        for (id, container) in terminalContainers where !remaining.contains(id) {
+            container.removeFromSuperview()
+            terminalContainers[id] = nil
+        }
+        if let id = activeTerminalID, !remaining.contains(id) { activeTerminalID = nil }
+        if let session = viewModel.remoteSession,
+           !tabsVM.tabs.contains(where: { $0.remoteConnectionID == session.connection.id }) {
+            viewModel.exitRemote()
+        }
+        handleSelectTab(tabsVM.activeIndex, closedTab: remaining.contains(leaving.id) ? nil : leaving)
+    }
+
+    /// `closedTab` — вкладка, с которой ушли, уже закрыта: её вид некуда сохранять, а на её
+    /// номере стоит другая вкладка.
+    func handleSelectTab(_ index: Int, preferredCursorPath: String? = nil, closedTab: PanelTab? = nil) {
         SwitchTrace.begin("вкладка \(tabsVM.activeIndex + 1)→\(index + 1)"
                           + (viewModel.currentPathIsNetworkVolume ? " (с сетевой)" : ""))
         defer { SwitchTrace.mark("обработчик вкладки готов") }
@@ -2405,8 +2574,8 @@ final class PanelViewController: NSViewController,
 
         // Save current viewMode into the tab we're leaving
         let oldIndex = tabsVM.activeIndex
-        let oldTab = tabsVM.tabs[oldIndex]
-        if savePerTab || oldTab.viewModePinned {
+        let oldTab = closedTab ?? tabsVM.tabs[oldIndex]
+        if closedTab == nil, savePerTab || oldTab.viewModePinned {
             tabsVM.saveViewMode(at: oldIndex, mode: viewModel.viewMode.rawValue)
         }
         // When global setting is OFF and leaving a non-pinned tab,
@@ -2464,17 +2633,7 @@ final class PanelViewController: NSViewController,
             // Switching TO a remote tab — resume or re-enter remote
             let tabID = tab.id
             tabsVM.beginLoading(tabID, tag: "remote-tab-switch")
-            if viewModel.remoteSession != nil {
-                viewModel.resumeRemote()
-            } else if let connID = tab.remoteConnectionID,
-                      let conn = ConnectionManagerService.shared.connections.first(where: { $0.id == connID }) {
-                let session = ConnectionManagerService.shared.createSession(for: conn)
-                viewModel.enterRemote(session: session)
-                Task {
-                    try? await session.connect()
-                    viewModel.loadDirectory()
-                }
-            }
+            showRemoteTab(tab)
             // Clear loading flag when remote task finishes
             Task { [weak self] in
                 await self?.viewModel.remoteLoadTask?.value
@@ -2512,6 +2671,30 @@ final class PanelViewController: NSViewController,
     /// `place` — что это за диск, если его подключают (внешний, образ, облако): тогда настройка
     /// вкладок может велеть открыть его в своей вкладке. У системного диска и домашней папки
     /// его нет — они открываются на месте.
+    /// Ещё один аккаунт облака — с его кнопки на полосе: окно «Новое подключение» сразу на
+    /// шаге этого облака. Вход в браузере — новое подключение тут же открывается в этой панели.
+    func addCloudAccount(_ provider: CloudProvider) {
+        // Пункт меню выполняется блоком главной очереди: окно отсюда напрямую уморило бы
+        // очередь, а с ней и кнопки самого окна — см. fcxlPresentModal.
+        fcxlPresentModal { [weak self] in
+            switch NewConnectionController.show(route: provider) {
+            case .cloud(let name, let service)?:
+                let conn = RemoteConnection.cloud(name: name, service: service)
+                ConnectionManagerService.shared.addConnection(conn)
+                guard let self else { return }
+                self.actionDelegate?.panelDidRequestOpenRemote(self, connection: conn)
+            case .providerApp(let provider)?:
+                CloudAccountAdding.openProviderApp(provider)
+            case .server?, .rcloneManual?:
+                // Вернулись к плиткам и выбрали сервер — это дело «Подключений».
+                guard let self else { return }
+                self.actionDelegate?.panelDidRequestNetwork(self)
+            case nil:
+                break
+            }
+        }
+    }
+
     func openLocalVolume(at path: String, place: MountedPlace? = nil) {
         if let place {
             let kind = place == .externalDisk
@@ -2811,8 +2994,8 @@ final class PanelViewController: NSViewController,
             if tabPath.hasPrefix("/Volumes/"),
                let volumeName = tabPath.dropFirst("/Volumes/".count).split(separator: "/").first {
                 let volumePath = "/Volumes/" + String(volumeName)
-                let controller = NSApp.windows.compactMap({ $0.windowController as? MainWindowController }).first
-                let remaining = controller?.fileTabPaths(excluding: closingTab.id) ?? []
+                // Вкладки обоих окон: в выдвижной панели тот же том может быть ещё открыт.
+                let remaining = MainWindowController.all.flatMap { $0.fileTabPaths(excluding: closingTab.id) }
                 if NetworkTabClose.unmountsVolume(volumePath, remainingPaths: remaining) {
                     DispatchQueue.global(qos: .userInitiated).async {
                         let started = Date()
@@ -2846,9 +3029,7 @@ final class PanelViewController: NSViewController,
             showEmbeddedTerminal(tabID: newTab.id, directory: newTab.path)
         } else if newTab.isRemote {
             hideEmbeddedTerminal()
-            if viewModel.remoteSession != nil {
-                viewModel.resumeRemote()
-            }
+            showRemoteTab(newTab)
         } else {
             hideEmbeddedTerminal()
             if viewModel.insideRemote {
@@ -2876,6 +3057,8 @@ final class PanelViewController: NSViewController,
             onNewTab: { [weak self] in self?.handleNewTab() },
             onSelectTab: { [weak self] in self?.handleSelectTab($0) },
             onCloseTab: { [weak self] in self?.handleCloseTab($0) },
+            onCloseOthers: { [weak self] in self?.handleCloseOtherTabs(keeping: $0) },
+            onCloseAllUnpinned: { [weak self] in self?.handleCloseUnpinnedTabs() },
             onShowFavorites: { [weak self] in
                 self?.showFavoriteFoldersMenu(at: NSEvent.mouseLocation)
             },
@@ -3085,7 +3268,7 @@ final class PanelViewController: NSViewController,
     /// The standalone DjVu reader shipped inside our own bundle (Contents/Library).
     /// nil when running from a plain build product rather than the assembled .app.
     static var embeddedDjVuViewerURL: URL? {
-        let url = Bundle.main.bundleURL
+        let url = AppResources.hostAppURL
             .appendingPathComponent("Contents/Library/FCXL DjVu Viewer.app")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
@@ -3153,6 +3336,89 @@ final class PanelViewController: NSViewController,
     private func hideNetworkBanner() {
         networkBannerHost?.removeFromSuperview()
         networkBannerHost = nil
+    }
+
+    // MARK: - Программа облака
+
+    /// Панель сменила папку. Вошла в облако, программа которого спит, — разбудить её, чтобы
+    /// файлы сразу скачивались; полоску над списком показать или убрать.
+    private func cloudPathChanged(to path: String) {
+        let provider = CloudAppStatus.provider(for: path)
+        let previous = cloudHere
+        cloudHere = provider
+        if provider != previous { cloudBannerDismissed = false }
+        if let provider {
+            let state = CloudAppStatus.state(of: provider)
+            if CloudAppStatus.shouldLaunchOnEntry(into: provider, from: previous, state: state),
+               case .notRunning(let app) = state {
+                startCloudApp(provider, at: app)
+            }
+        }
+        updateCloudBanner()
+    }
+
+    /// Тихо запустить программу облака; пока поднимается — «Запускаю…».
+    private func startCloudApp(_ provider: CloudProvider, at app: URL) {
+        guard cloudLaunching != provider else { return }
+        cloudLaunching = provider
+        updateCloudBanner()
+        Task { @MainActor [weak self] in
+            await CloudAppStatus.launchAndWait(app)
+            guard let self, cloudLaunching == provider else { return }
+            cloudLaunching = nil
+            updateCloudBanner()
+        }
+    }
+
+    func updateCloudBanner() {
+        let status = CloudAppBannerStatus.of(
+            provider: cloudHere,
+            state: cloudHere.map { CloudAppStatus.state(of: $0) },
+            launching: cloudLaunching != nil && cloudLaunching == cloudHere,
+            dismissed: cloudBannerDismissed)
+        guard status != .hidden else {
+            cloudBannerHost?.removeFromSuperview()
+            cloudBannerHost = nil
+            return
+        }
+        let banner = CloudAppBanner(
+            status: status,
+            onAction: { [weak self] in self?.cloudBannerAction(status) },
+            onClose: { [weak self] in
+                self?.cloudBannerDismissed = true
+                self?.updateCloudBanner()
+            })
+        if let host = cloudBannerHost {
+            host.rootView = banner
+            return
+        }
+        let host = NSHostingView(rootView: banner)
+        host.translatesAutoresizingMaskIntoConstraints = false
+        // Над списком, но под терминалом и монитором: те ложатся поверх, когда их открывают.
+        let lists = [scrollView as NSView?, alternateHosting].compactMap { $0 }.filter { $0.superview === view }
+        let topList = lists.max { (view.subviews.firstIndex(of: $0) ?? 0) < (view.subviews.firstIndex(of: $1) ?? 0) }
+        view.addSubview(host, positioned: .above, relativeTo: topList)
+        NSLayoutConstraint.activate([
+            host.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            host.bottomAnchor.constraint(equalTo: statusBarHosting.topAnchor, constant: -10),
+            host.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24)
+        ])
+        cloudBannerHost = host
+    }
+
+    /// Кнопка на полоске: «Запустить» будит программу, «Установить» — тот же путь, что у меню
+    /// глобуса (скачать установщик поставщика или открыть его страницу загрузки).
+    private func cloudBannerAction(_ status: CloudAppBannerStatus) {
+        switch status {
+        case .stopped(let provider):
+            if case .notRunning(let app) = CloudAppStatus.state(of: provider) {
+                startCloudApp(provider, at: app)
+            }
+        case .notInstalled(let provider):
+            CloudPlaces.activate(provider, placement: .menuInstall)
+        case .hidden, .launching:
+            break
+        }
     }
 
     /// Finder-style "Connect to Server": ask for an address, let macOS mount it (it handles
@@ -3449,6 +3715,9 @@ final class PanelViewController: NSViewController,
             return true
 
         case 53: // ESC — clear selection, and abandon a pending cut
+            // Выдвижная панель: Esc, который больше ничто не взяло (фильтр, переименование,
+            // монитор — выше), уводит её. Выделение остаётся до следующего раза.
+            if let onEscapeAtRest, onEscapeAtRest() { return true }
             if !viewModel.selectedPaths.isEmpty {
                 viewModel.clearSelection()
             }
@@ -6352,6 +6621,12 @@ final class PanelViewController: NSViewController,
         alternateTopConstraint = top
         alternateBottomConstraint = bottom
         alternateHosting = hosting
+        // Новый список лёг поверх полоски облака — положить её заново, над ним.
+        if cloudBannerHost != nil {
+            cloudBannerHost?.removeFromSuperview()
+            cloudBannerHost = nil
+            updateCloudBanner()
+        }
     }
 
     private func removeAlternateHosting() {
@@ -6383,6 +6658,39 @@ final class PanelViewController: NSViewController,
         reclaimListFocusIfLost()
     }
 
+    // MARK: - Выделение рамкой
+
+    /// Что было выделено, когда рамку начали, и файл под нажатием. Один обработчик на все три
+    /// вида списка: они сообщают только номера строк, попавших в рамку.
+    private var marqueeBase: Set<String>?
+    private var marqueePressedPath: String?
+
+    private func handleMarquee(_ change: MarqueeSelection.Change) {
+        switch change {
+        case .began(let pressed):
+            // Нажатие в списке — это и запрос клавиатуры, и выбор панели. Щелчок по строке
+            // всё это уже сделал; нажатие мимо строк с ⇧ или ⌘ — ещё нет.
+            cancelInlineRename()
+            onBecameActive?()
+            reclaimListFocusIfLost()
+            marqueeBase = viewModel.selectedPaths
+            marqueePressedPath = pressed.flatMap { viewModel.items.indices.contains($0) ? viewModel.items[$0].path : nil }
+        case .moved(let indices, let mode):
+            guard let base = marqueeBase else { return }
+            let items = viewModel.items
+            // «..» не выделяется ничем — и рамкой тоже.
+            let hit = Set(indices.compactMap { index -> String? in
+                guard items.indices.contains(index), items[index].name != ".." else { return nil }
+                return items[index].path
+            })
+            let selection = MarqueeSelection.result(base: base, hit: hit, mode: mode, pressed: marqueePressedPath)
+            if selection != viewModel.selectedPaths { viewModel.selectedPaths = selection }
+        case .ended:
+            marqueeBase = nil
+            marqueePressedPath = nil
+        }
+    }
+
     private func makeAlternateView() -> some View {
         AlternateFileListWrapper(
             viewModel: viewModel,
@@ -6390,6 +6698,7 @@ final class PanelViewController: NSViewController,
             fileIconLook: resolvedFileIconLook,
             onActivate: { [weak self] in self?.onBecameActive?() },
             onBackgroundClear: { [weak self] in self?.handleEmptyAreaClick() },
+            onMarquee: { [weak self] change in self?.handleMarquee(change) },
             onItemClick: { [weak self] index, flags in
                 guard let self else { return }
                 self.cancelInlineRename()
@@ -6500,6 +6809,7 @@ private struct AlternateFileListWrapper: View {
     /// Left-click on empty background: clear the marked selection + activate (separate from
     /// onActivate, which item right-click reuses and must NOT clear the selection).
     let onBackgroundClear: () -> Void
+    let onMarquee: (MarqueeSelection.Change) -> Void
     let onItemClick: (Int, NSEvent.ModifierFlags) -> Void
     let onItemDoubleClick: (FileItem) -> Void
     let onDeepPress: (Int) -> Void
@@ -6522,6 +6832,9 @@ private struct AlternateFileListWrapper: View {
     @AppStorage("briefColumnWidth") private var briefItemWidth: Double = 190
     @AppStorage(PanelAppearanceSettings.columnGapKey) private var columnGap: Double = PanelAppearanceSettings.defaultColumnGap
     @AppStorage("briefRowHeight") private var briefRowHeight: Double = 26
+    /// Сетка значков: столбцов и строк на видимую часть, 0 — «Авто» (ThumbnailGrid).
+    @AppStorage(ThumbnailGrid.columnsKey) private var thumbnailColumns: Int = 0
+    @AppStorage(ThumbnailGrid.rowsKey) private var thumbnailRows: Int = 0
     @AppStorage(PanelAppearanceSettings.iconScaleKey) private var iconScale: Double = PanelAppearanceSettings.defaultIconScale
     @AppStorage(PanelAppearanceSettings.folderNameColorHexKey) private var folderNameColorHex: String = ""
     @AppStorage(PanelAppearanceSettings.fileNameColorHexKey) private var fileNameColorHex: String = ""
@@ -6642,6 +6955,7 @@ private struct AlternateFileListWrapper: View {
                 menuForItem: buildFileMenu,
                 backgroundMenu: buildBackgroundMenu,
                 onBackgroundPrimaryClick: onBackgroundClear,
+                onMarquee: onMarquee,
                 onBeginDrag: { item in NSItemProvider(object: URL(fileURLWithPath: item.path) as NSURL) },
                 onDropPaths: onDropPaths,
                 onDropArchiveEntries: onDropArchiveEntries,
@@ -6654,6 +6968,8 @@ private struct AlternateFileListWrapper: View {
                 cellSize: thumbnailCellSize,
                 cellGap: CGFloat(columnGap),
                 previewSize: thumbnailPreviewSize,
+                columns: ThumbnailGrid.count(from: thumbnailColumns),
+                rows: ThumbnailGrid.count(from: thumbnailRows),
                 useQuickLookPreviews: true,
                 folderIconStyle: resolvedFolderIconStyle,
                 folderIconTintColor: resolvedFolderIconTintColor,
@@ -6687,6 +7003,7 @@ private struct AlternateFileListWrapper: View {
                 menuForItem: buildFileMenu,
                 backgroundMenu: buildBackgroundMenu,
                 onBackgroundPrimaryClick: onBackgroundClear,
+                onMarquee: onMarquee,
                 onBeginDrag: { item in NSItemProvider(object: URL(fileURLWithPath: item.path) as NSURL) },
                 onDropPaths: onDropPaths,
                 onDropArchiveEntries: onDropArchiveEntries,

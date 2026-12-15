@@ -9,14 +9,29 @@ import AppKit
 @MainActor
 enum TunnelContextMenu {
 
-    private static var tunnel: TunnelStore { TunnelStore.shared }
-
     // MARK: - Пропорции и обмен панелей
 
     /// Меню пустого места туннеля. Картинки говорят, что делает строка: две половины
     /// прямоугольника, и ЗАЛИТАЯ половина — та панель, которой достаётся место.
     static func split(for view: CenterDividerView) -> NSMenu {
         let menu = NSMenu(title: "")
+        // Одна панель — ни пропорций, ни обмена: только то, что касается самого туннеля.
+        if view.singlePanel {
+            let tunnel = view.tunnel
+            menu.addStyledItem(title: L("tunnel.menu.addActiveFolder"), symbolName: "folder.badge.plus") {
+                _ = tunnel.addFolder(path: view.activePanelPath)
+            }
+            menu.addItem(addActionItem(store: tunnel))
+            menu.addItem(.separator())
+            menu.addStyledItem(title: L("tunnel.menu.resetFolders"), symbolName: "arrow.counterclockwise") {
+                tunnel.resetFolders()
+            }
+            menu.addStyledItem(title: L("tunnel.menu.resetActions"), symbolName: "arrow.counterclockwise") {
+                tunnel.resetActions()
+            }
+            menu.applyAccentStyle()
+            return menu
+        }
         menu.addStyledItem(title: L("divider.center"), symbolName: "rectangle.split.2x1") {
             view.onSetRatio?(0.5)
         }
@@ -47,11 +62,17 @@ enum TunnelContextMenu {
 
     // MARK: - Папка
 
-    static func folder(_ folder: TunnelStore.Folder, activePanelPath: String) -> NSMenu {
+    static func folder(_ folder: TunnelStore.Folder, activePanelPath: String,
+                       store tunnel: TunnelStore = .shared) -> NSMenu {
         let menu = NSMenu(title: "")
         menu.autoenablesItems = false
         menu.addStyledItem(title: L("tunnel.menu.changeIcon"), symbolName: "square.grid.2x2") {
             pickIcon(current: folder.icon) { tunnel.setFolderIcon(path: folder.path, icon: $0) }
+        }
+        if TunnelIconTint.isColored() {
+            menu.addItem(colorItem(current: folder.color, automatic: .automatic(folder: folder.path)) {
+                tunnel.setFolderColor(path: folder.path, color: $0)
+            })
         }
         menu.addStyledItem(title: L("tunnel.menu.rename"), symbolName: "character.cursor.ibeam") {
             askLabel(current: folder.label) { tunnel.setFolderLabel(path: folder.path, label: $0) }
@@ -83,11 +104,16 @@ enum TunnelContextMenu {
 
     // MARK: - Операция
 
-    static func action(_ action: TunnelStore.Action) -> NSMenu {
+    static func action(_ action: TunnelStore.Action, store tunnel: TunnelStore = .shared) -> NSMenu {
         let menu = NSMenu(title: "")
         menu.autoenablesItems = false
         menu.addStyledItem(title: L("tunnel.menu.changeIcon"), symbolName: "square.grid.2x2") {
             pickIcon(current: action.icon) { tunnel.setActionIcon(key: action.key, icon: $0) }
+        }
+        if TunnelIconTint.isColored() {
+            menu.addItem(colorItem(current: action.color, automatic: .automatic(action: action.key)) {
+                tunnel.setActionColor(key: action.key, color: $0)
+            })
         }
         menu.addStyledItem(title: L("tunnel.menu.rename"), symbolName: "character.cursor.ibeam") {
             askLabel(current: action.label) { tunnel.setActionLabel(key: action.key, label: $0) }
@@ -105,7 +131,7 @@ enum TunnelContextMenu {
             tunnel.removeAction(key: action.key)
         }
         menu.addItem(.separator())
-        menu.addItem(addActionItem())
+        menu.addItem(addActionItem(store: tunnel))
         menu.addStyledItem(title: L("tunnel.menu.resetActions"), symbolName: "arrow.counterclockwise") {
             tunnel.resetActions()
         }
@@ -116,7 +142,7 @@ enum TunnelContextMenu {
     /// «Добавить операцию» — команды из строки меню, разложенные по её же группам, каждая со
     /// своим значком. Список берётся из того же реестра, что и палитра (Cmd+P): новая
     /// команда программы попадает сюда сама, без отдельной регистрации.
-    private static func addActionItem() -> NSMenuItem {
+    private static func addActionItem(store tunnel: TunnelStore) -> NSMenuItem {
         let parent = NSMenuItem(title: L("tunnel.menu.addAction"), action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "plus.circle", accessibilityDescription: nil)
         let groups = CommandRegistry.commands().reduce(into: [String: [PaletteCommand]]()) {
@@ -136,6 +162,30 @@ enum TunnelContextMenu {
             groupItem.submenu = groupMenu
             submenu.addItem(groupItem)
         }
+        parent.submenu = submenu
+        return parent
+    }
+
+    /// «Цвет ▸» — подобранный автоматически, любой из набора или «Без цвета». Выбранный
+    /// отмечен галочкой в своём кружке. Пункт есть, только пока цвета включены: при серых
+    /// значках выбор ничего бы не показал.
+    private static func colorItem(current: String?, automatic: TunnelIconTint,
+                                  apply: @escaping (String?) -> Void) -> NSMenuItem {
+        let parent = NSMenuItem(title: L("tunnel.menu.color"), action: nil, keyEquivalent: "")
+        parent.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: nil)
+        let submenu = NSMenu(title: "")
+        submenu.addStyledItem(title: L("tunnel.color.auto"), symbolName: "circle") { apply(nil) }
+        submenu.items.last?.image = TunnelIconTint.swatch(automatic.color, checked: current == nil)
+        submenu.addItem(.separator())
+        for tint in TunnelIconTint.allCases {
+            submenu.addStyledItem(title: L(tint.titleKey), symbolName: "circle") { apply(tint.rawValue) }
+            submenu.items.last?.image = TunnelIconTint.swatch(tint.color, checked: current == tint.rawValue)
+        }
+        submenu.addItem(.separator())
+        submenu.addStyledItem(title: L("tunnel.color.none"), symbolName: "circle") {
+            apply(TunnelIconTint.noneValue)
+        }
+        submenu.items.last?.image = TunnelIconTint.swatch(nil, checked: current == TunnelIconTint.noneValue)
         parent.submenu = submenu
         return parent
     }

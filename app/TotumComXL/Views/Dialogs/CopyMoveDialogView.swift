@@ -17,6 +17,9 @@ struct CopyMoveDialogView: View {
     let session: FCXLDialogSession<CopyMoveDialogSelection>
     let items: [FileItem]
     let isCopy: Bool
+    /// Вторая панель скрыта: почему окно показано и откуда взялась папка. С припиской окно
+    /// показывается всегда, поэтому флажка «Не показывать это окно» в нём нет.
+    let note: String?
 
     @State private var fileName: String
     @State private var destination: String
@@ -28,13 +31,18 @@ struct CopyMoveDialogView: View {
     init(session: FCXLDialogSession<CopyMoveDialogSelection>,
          items: [FileItem],
          defaultDestination: String,
-         isCopy: Bool) {
+         isCopy: Bool,
+         note: String? = nil) {
         self.session = session
         self.items = items
         self.isCopy = isCopy
+        self.note = note
         _fileName = State(initialValue: items.count == 1 ? (items.first?.name ?? "") : "")
         _destination = State(initialValue: defaultDestination)
     }
+
+    /// Флажок обещает больше не показывать окно — при скрытой панели это невыполнимо.
+    var offersDontShowAgain: Bool { note == nil }
 
     private var actionName: String { isCopy ? L("button.copy") : L("button.move") }
     private var title: String { isCopy ? L("copy.title", items.count) : L("move.title", items.count) }
@@ -95,7 +103,19 @@ struct CopyMoveDialogView: View {
                 }
 
                 Section {
-                    Toggle(L("dialog.dontShowAgain"), isOn: $dontShowAgain)
+                    if let note {
+                        Label {
+                            Text(note)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "eye.slash")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Toggle(L("dialog.dontShowAgain"), isOn: $dontShowAgain)
+                    }
                 }
             }
             .formStyle(.grouped)

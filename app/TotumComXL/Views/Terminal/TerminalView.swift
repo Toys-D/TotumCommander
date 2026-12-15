@@ -56,6 +56,7 @@ struct TerminalLook: Equatable {
     static let backgroundKey = "terminalBackgroundHex"
     static let foregroundKey = "terminalForegroundHex"
     static let cursorKey = "terminalCursorHex"
+    static let selectionKey = "terminalSelectionHex"
     static let headerKey = "terminalHeaderHex"
     static let tabColorKey = "terminalTabColorHex"
     static let tabHeightKey = "terminalTabHeight"
@@ -68,6 +69,9 @@ struct TerminalLook: Equatable {
     var background: NSColor
     var foreground: NSColor
     var cursor: NSColor
+    /// Фон выделения. Выделение красит только фон под буквами — сами буквы остаются своего
+    /// цвета, — и стандартный светло-голубой macOS под светлыми буквами терминала их прятал.
+    var selection: NSColor
     var header: NSColor
     /// Цвет вкладок; не выбран — цвет акцента приложения.
     var tabColor: NSColor?
@@ -83,6 +87,34 @@ struct TerminalLook: Equatable {
 
     @MainActor static var current: TerminalLook { read(UserDefaults.standard) }
 
+    /// Выделение по умолчанию — из цветов самого терминала: фон, сдвинутый к цвету текста
+    /// настолько, чтобы выделение было заметно на фоне, но буквы на нём читались. Сколько
+    /// сдвигать, решают сами цвета: на тёмном фоне хватает пятой части, на светлом нужно больше.
+    static func autoSelection(background: NSColor, foreground: NSColor) -> NSColor {
+        let bg = background.usingColorSpace(.sRGB) ?? background
+        let fg = foreground.usingColorSpace(.sRGB) ?? foreground
+        var chosen = bg.blended(withFraction: 0.2, of: fg) ?? bg
+        for step in 5...50 {
+            guard let candidate = bg.blended(withFraction: CGFloat(step) / 100, of: fg),
+                  contrast(fg, candidate) >= 4.5 else { break }
+            chosen = candidate
+            if contrast(bg, candidate) >= 1.6 { break }
+        }
+        return chosen
+    }
+
+    /// Насколько различимы два цвета (отношение яркостей, как в WCAG): 1 — одинаковы, 21 —
+    /// чёрное и белое.
+    private static func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        func luminance(_ color: NSColor) -> CGFloat {
+            guard let c = color.usingColorSpace(.sRGB) else { return 0 }
+            func lin(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+            return 0.2126 * lin(c.redComponent) + 0.7152 * lin(c.greenComponent) + 0.0722 * lin(c.blueComponent)
+        }
+        let (la, lb) = (luminance(a), luminance(b))
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
     /// «По умолчанию» в окне цвета — вернуть исходный цвет терминала.
     static var resetTitle: String { L("terminal.colorDefault") }
 
@@ -95,10 +127,13 @@ struct TerminalLook: Equatable {
             let raw = (defaults.object(forKey: key) as? NSNumber)?.doubleValue ?? fallback
             return CGFloat(min(range.upperBound, max(range.lowerBound, raw)))
         }
+        let background = color(backgroundKey) ?? TerminalPalette.background
+        let foreground = color(foregroundKey) ?? TerminalPalette.foreground
         return TerminalLook(
-            background: color(backgroundKey) ?? TerminalPalette.background,
-            foreground: color(foregroundKey) ?? TerminalPalette.foreground,
+            background: background,
+            foreground: foreground,
             cursor: color(cursorKey) ?? TerminalPalette.cursor,
+            selection: color(selectionKey) ?? autoSelection(background: background, foreground: foreground),
             header: color(headerKey) ?? TerminalPalette.paneHeader,
             tabColor: color(tabColorKey),
             accent: PanelAppearanceSettings.accentNSColor,
@@ -218,9 +253,12 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
         if let clickFocusMonitor { NSEvent.removeMonitor(clickFocusMonitor) }
         if let contextMenuMonitor { NSEvent.removeMonitor(contextMenuMonitor) }
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+        if let optionSelectMonitor { NSEvent.removeMonitor(optionSelectMonitor) }
         let tv = localTermView
         MainActor.assumeIsolated {
+            let pid = tv?.process.shellPid ?? 0
             tv?.terminate()
+            ShellReaper.reap(pid)
         }
     }
 
@@ -236,6 +274,7 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
             kill(pid, SIGTERM)
         }
         tv.terminate()
+        ShellReaper.reap(pid)
         removeClickToFocus()
         localTermView = nil
     }
@@ -243,7 +282,8 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
     /// Отдать клавиатуру этой части.
     @discardableResult
     func takeKeyboard() -> Bool {
-        guard let tv = localTermView, let window else { return false }
+        // Спрятанный терминал клавиатуру не берёт: набранное ушло бы в невидимую оболочку.
+        guard let tv = localTermView, let window, !isHiddenOrHasHiddenAncestor else { return false }
         return window.makeFirstResponder(tv)
     }
 
@@ -252,6 +292,21 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
         guard let responder = window?.firstResponder as? NSView else { return false }
         return responder.isDescendant(of: self)
     }
+
+    /// Окружение оболочки: SwiftTerm даёт TERM, LANG, COLORTERM; отсюда — то, без чего
+    /// оболочка не работает как в Терминале. ZDOTDIR — где zsh держит .zshrc и историю, если
+    /// их перенесли (и куда их кладут проверки, подальше от настоящих). SSH_AUTH_SOCK — ssh-агент:
+    /// без него `ssh-add -l` и `ssh -A` в нашем терминале не видели ключей, а в Терминале видели.
+    nonisolated static func shellEnvironment(from current: [String: String]) -> [String] {
+        var env = Terminal.getEnvironmentVariables(termName: "xterm-256color", trueColor: true)
+        for key in ["PATH", "HOME", "SHELL", "TMPDIR", "ZDOTDIR", "SSH_AUTH_SOCK"] {
+            if let value = current[key] { env.append("\(key)=\(value)") }
+        }
+        return env
+    }
+
+    /// Номер процесса оболочки; 0 — оболочки нет.
+    var shellProcessID: pid_t { localTermView?.process.shellPid ?? 0 }
 
     /// Папка, в которой оболочка стоит сейчас: после `cd` новая часть открывается там же.
     /// Оболочка не обязана сообщать о смене папки, поэтому спрашиваем систему о процессе.
@@ -307,13 +362,14 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
     /// Своё имя вкладки этой оболочки; nil — имя по папке.
     var tabName: String?
 
-    /// Цвета из настроек поменялись — фон, текст и курсор сразу, без перезапуска оболочки.
+    /// Цвета из настроек поменялись — фон, текст, курсор и выделение сразу, без перезапуска оболочки.
     func applyLook(_ look: TerminalLook) {
         layer?.backgroundColor = look.background.cgColor
         guard let tv = localTermView else { return }
         tv.nativeBackgroundColor = look.background
         tv.nativeForegroundColor = look.foreground
         tv.caretColor = look.cursor
+        tv.selectedTextBackgroundColor = look.selection
         tv.needsDisplay = true
     }
 
@@ -347,6 +403,7 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
         tv.nativeBackgroundColor = look.background
         tv.nativeForegroundColor = look.foreground
         tv.caretColor = look.cursor
+        tv.selectedTextBackgroundColor = look.selection
         tv.caretTextColor = NSColor.black
 
         addSubview(tv)
@@ -360,17 +417,8 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
         tv.onScroll = { [weak search] in search?.redraw() }
         self.search = search
 
-        // Use SwiftTerm's default environment (TERM, LANG, COLORTERM)
-        // plus PATH and HOME for a working shell
-        var env = Terminal.getEnvironmentVariables(termName: "xterm-256color", trueColor: true)
         let currentEnv = ProcessInfo.processInfo.environment
-        // Ensure essential vars are present. ZDOTDIR — where zsh keeps its .zshrc and history,
-        // when someone moved them (and where the tests put them, away from the real ones).
-        for key in ["PATH", "HOME", "SHELL", "TMPDIR", "ZDOTDIR"] {
-            if let val = currentEnv[key] {
-                env.append("\(key)=\(val)")
-            }
-        }
+        let env = Self.shellEnvironment(from: currentEnv)
 
         let shell = currentEnv["SHELL"] ?? "/bin/zsh"
         let startDir = directory.isEmpty ? nil : directory
@@ -503,15 +551,6 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
 
     func pasteClipboard() { localTermView?.paste(self) }
 
-    func changeDirectory(_ path: String) {
-        guard let tv = localTermView, path != currentDirectory else { return }
-        currentDirectory = path
-        let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
-        let cmd = "cd '\(escaped)'\n"
-        let bytes = Array(cmd.utf8)
-        tv.send(bytes)
-    }
-
     // MARK: - Drag & Drop (file path insertion)
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -584,13 +623,37 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
     }
 
     /// Escapes a file path for safe insertion into a shell command line.
+    ///
+    /// Путь уходит в оболочку нажатиями клавиш, а строка оболочки исполняет управляющие знаки
+    /// даже внутри кавычек: ^U стирает начатое, ^M — это Enter. Имя файла может содержать
+    /// любые байты, кроме «/» и NUL, — и брошенный файл с именем `a^Urm -rf ~^M` выполнил бы
+    /// команду. Поэтому путь с управляющими знаками пишется как `$'…'` (zsh и bash), где
+    /// каждый такой знак — `\xNN`, и ни один сырой управляющий байт в терминал не уходит.
     static func shellEscapePath(_ path: String) -> String {
         let safeChars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/._-"))
         if path.unicodeScalars.allSatisfy({ safeChars.contains($0) }) {
             return path
         }
-        let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
-        return "'\(escaped)'"
+        guard path.unicodeScalars.contains(where: isControl) else {
+            let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
+            return "'\(escaped)'"
+        }
+        var out = "$'"
+        for scalar in path.unicodeScalars {
+            switch scalar {
+            case "\\": out += "\\\\"
+            case "'": out += "\\'"
+            case _ where isControl(scalar):
+                for byte in String(scalar).utf8 { out += String(format: "\\x%02x", byte) }
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out + "'"
+    }
+
+    /// Знаки, которые строка оболочки читает как клавиши: C0, DEL и C1.
+    private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value)
     }
 
     // MARK: - LocalProcessTerminalViewDelegate
@@ -620,6 +683,29 @@ final class SwiftTermContainerView: NSView, LocalProcessTerminalViewDelegate {
             }
             let msg = "\r\n[Process exited with code \(exitCode ?? -1)]\r\n"
             self.localTermView?.feed(text: msg)
+        }
+    }
+}
+
+/// Подобрать оболочку, которую остановили сами.
+///
+/// SwiftTerm в `terminate()` перестаёт следить за процессом раньше, чем тот умирает, а
+/// `waitpid` зовёт только оттуда — и каждый закрытый терминал оставлял процесс-зомби до
+/// выхода из программы. Здесь процесс ждут в фоне и подбирают; не ушёл за 5 с после
+/// SIGHUP/SIGTERM — получает SIGKILL (вкладку уже закрыли).
+enum ShellReaper {
+    static func reap(_ pid: pid_t, attempt: Int = 0) {
+        guard pid > 0 else { return }
+        var status: Int32 = 0
+        let result = waitpid(pid, &status, WNOHANG)
+        if result == pid || (result == -1 && errno == ECHILD) { return }
+        if attempt == 20 {
+            kill(-pid, SIGKILL)
+            kill(pid, SIGKILL)
+        }
+        guard attempt < 40 else { return }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
+            reap(pid, attempt: attempt + 1)
         }
     }
 }

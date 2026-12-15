@@ -40,7 +40,8 @@ final class MarqueeTextField: NSView {
             // per-run attribute went with it: the tag dots, the symlink marker, the name colours.
             // It only ever looked right when a later repaint happened to assign the same text.
             stringValue = newValue.string
-            attributed = newValue
+            // Межбуквенный интервал — как у простого имени (defaultAttributes).
+            attributed = PanelAppearanceSettings.withLetterSpacing(newValue)
             stopMarquee()
             stopGrowth()
             needsDisplay = true

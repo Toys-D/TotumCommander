@@ -375,20 +375,16 @@ enum AppUninstaller {
     /// the whole feature rests on the removal being undoable. An elevated `mv` into ~/.Trash
     /// keeps that promise where the Finder's own trashing cannot reach.
     ///
-    /// The paths never go through the shell as text. They are written into a script file we
-    /// create, each in single quotes with its own quotes escaped, and the shell is handed only
-    /// that file's path — so a folder named with a quote or a semicolon cannot become a command.
+    /// Each path goes into the script in single quotes with its own quotes escaped — so a
+    /// folder named with a quote or a semicolon cannot become a command.
+    ///
+    /// The script is not a file: a file in the temporary folder can be swapped while the
+    /// password prompt is on screen, and the swapped one would run as root. It travels inside
+    /// the AppleScript command itself, as an escaped string literal.
     static func trashWithAdministrator(_ paths: [String]) throws {
         guard !paths.isEmpty else { return }
         let trash = (NSHomeDirectory() as NSString).appendingPathComponent(".Trash")
-        let script = scriptMovingToTrash(paths, trash: trash)
-
-        let scriptURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("fcxl-uninstall-\(UUID().uuidString).sh")
-        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: scriptURL) }
-
-        let apple = "do shell script \"/bin/sh '\(scriptURL.path)'\" with administrator privileges"
+        let apple = administratorAppleScript(paths, trash: trash)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", apple]
@@ -409,6 +405,14 @@ enum AppUninstaller {
     }
 
     /// The script itself — pure, so the quoting can be tested without asking for a password.
+    /// The AppleScript command that runs `scriptMovingToTrash` with administrator rights.
+    nonisolated static func administratorAppleScript(_ paths: [String], trash: String) -> String {
+        let script = scriptMovingToTrash(paths, trash: trash)
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "do shell script \"\(script)\" with administrator privileges"
+    }
+
     nonisolated static func scriptMovingToTrash(_ paths: [String], trash: String) -> String {
         var lines = ["#!/bin/sh", "set -e"]
         for (index, path) in paths.enumerated() {

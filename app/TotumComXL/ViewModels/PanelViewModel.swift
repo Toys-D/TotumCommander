@@ -857,12 +857,48 @@ final class PanelViewModel: ObservableObject {
     private var networkScanObserver: Any?
 
     /// Load a virtual network directory: /NETWORK → computers, /NETWORK/Comp → shares
+    /// Сетевые запросы панели: список папок компьютера и подключение папки. Подменяются в
+    /// проверках.
+    struct NetworkCalls {
+        var listShares: @MainActor (String) async -> NetworkBrowserService.SharesResult
+        var mountShare: @MainActor (_ computer: String, _ share: String) async -> String?
+
+        static let live = NetworkCalls(
+            listShares: { await NetworkBrowserService.shared.listShares(computerName: $0) },
+            mountShare: { await NetworkBrowserService.shared.mountShare(computerName: $0, shareName: $1) })
+    }
+    var networkCalls = NetworkCalls.live
+
+    /// Чьё ожидание сети сейчас показывает кружок: погасить его может только оно само.
+    private var networkWaitID: UUID?
+
+    private func beginNetworkWait() -> UUID {
+        let wait = UUID()
+        networkWaitID = wait
+        state.isWaitingForNetwork = true
+        return wait
+    }
+
+    private func endNetworkWait(_ wait: UUID) {
+        guard networkWaitID == wait else { return }
+        networkWaitID = nil
+        state.isWaitingForNetwork = false
+    }
+
     private func loadNetworkDirectory(at path: String) async {
         state.insideNetworkBrowser = true
         stopFSWatcher()
         // Недочитанная папка (человек не дождался сетевой и пошёл в «Сеть») не ляжет поверх
         // обзора, и её кружок гаснет.
         dropPendingDirectoryLoad()
+        // Ответ сервера приходит через секунды, у спящего — через десятки. Человек тем временем
+        // мог уйти в другую папку: тогда ответ ничего не трогает, а не возвращает панель к
+        // серверу (или в подключённую папку) поверх того, куда человек ушёл.
+        let request = directoryLoadRequestID
+        let isStillWanted = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return self.directoryLoadRequestID == request && !self.insideRemote && !self.insideArchive
+        }
 
         if path == NetworkBrowserService.networkRoot {
             // Level 1: show discovered computers
@@ -916,11 +952,10 @@ final class PanelViewModel: ObservableObject {
             removeNetworkObserver()
             // Подключение папки — секунда, а у спящего компьютера и дольше: тот же кружок,
             // что при списке папок.
-            state.isWaitingForNetwork = true
-            let mounted = await NetworkBrowserService.shared.mountShare(
-                computerName: shareInfo.computer, shareName: shareInfo.share
-            )
-            state.isWaitingForNetwork = false
+            let wait = beginNetworkWait()
+            let mounted = await networkCalls.mountShare(shareInfo.computer, shareInfo.share)
+            endNetworkWait(wait)
+            guard isStillWanted() else { return }
             if let mountPath = mounted {
                 NSLog("[FCXL-NAV] share '%@/%@' mounted → navigating to '%@' (exists=%d)",
                       shareInfo.computer, shareInfo.share, mountPath, directoryStillExists(mountPath) ? 1 : 0)
@@ -943,9 +978,10 @@ final class PanelViewModel: ObservableObject {
             // Level 2: show shares on this computer.
             // Listing (smbutil view + possible auth) can take a few seconds — show the
             // cursor spinner so the click doesn't feel like nothing happened.
-            state.isWaitingForNetwork = true
-            let result = await NetworkBrowserService.shared.listShares(computerName: computerName)
-            state.isWaitingForNetwork = false
+            let wait = beginNetworkWait()
+            let result = await networkCalls.listShares(computerName)
+            endNetworkWait(wait)
+            guard isStillWanted() else { return }
             // «Отмена» во входе — это «я передумал», а не «папок нет»: панель возвращается
             // туда, откуда пришла, к списку компьютеров. Раньше она оставалась в пустой
             // папке, и выглядело это так, будто сеть исчезла.
@@ -1075,6 +1111,24 @@ final class PanelViewModel: ObservableObject {
             }
         }
     }
+    /// Присмотр за открытыми копиями файлов сервера и вопрос «отправить правки?» перед
+    /// отключением (true — отправить). Подменяются в проверках.
+    var editWatcher = RemoteEditWatcher.shared
+    var askToSendUnsentEdits: ([String]) -> Bool = { names in
+        FCXLMessageDialog.run(FCXLMessageConfig(
+            title: L("remoteEdit.exit.title"),
+            message: L("remoteEdit.exit.message", names.joined(separator: "\n")),
+            icon: "exclamationmark.icloud",
+            iconColor: .orange,
+            buttons: [
+                FCXLMessageButton(title: L("remoteEdit.exit.discard")),
+                FCXLMessageButton(title: L("remoteEdit.exit.send"), kind: .primary)
+            ])).buttonIndex == 1
+    }
+    /// Сеанс, из которого панель уже ушла и который ждёт отправки правок: второй раз о нём
+    /// не спрашивают и его не продолжают.
+    var leavingRemoteSessionID: UUID?
+
     /// Надпись на время подключения к хранилищу: пустая панель молчала полминуты, пока
     /// rclone ждал Google, и было непонятно, живо ли что-нибудь. Снимается с первым списком.
     @Published var connectingMessage: String?

@@ -111,7 +111,7 @@ final class ConnectionManagerService: ObservableObject {
     // MARK: - Persistence (UserDefaults JSON)
 
     private func loadConnections() {
-        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+        if let data = SharedDefaults.host.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([RemoteConnection].self, from: data) {
             connections = decoded
             return
@@ -179,7 +179,16 @@ final class ConnectionManagerService: ObservableObject {
 
     private func saveConnections() {
         guard let data = try? JSONEncoder().encode(connections) else { return }
-        UserDefaults.standard.set(data, forKey: Self.storageKey)
+        SharedDefaults.host.set(data, forKey: Self.storageKey)
+    }
+
+    /// Перечитать список: его могла изменить вторая программа (Totum или его выдвижная
+    /// панель) — список у них общий, а память у каждой своя.
+    func reloadIfChangedElsewhere() {
+        guard let data = SharedDefaults.host.data(forKey: Self.storageKey),
+              let decoded = try? JSONDecoder().decode([RemoteConnection].self, from: data),
+              decoded != connections else { return }
+        connections = decoded
     }
 
     // MARK: - Session factory

@@ -108,6 +108,41 @@ final class NetworkVolumeByMountTableTests: XCTestCase {
                        "похожее начало имени — другой том")
         XCTAssertFalse(VolumeInterfaceDetector.isNetwork("/Users/test", among: entries))
     }
+
+    /// Чьи папки подключены — по таблице ядра: ни один том не спрашивается, и пропавший
+    /// сервер не держит главный поток после обзора сети.
+    func test_подключённыеСерверыПоТаблице() {
+        let table = [
+            MountTable.Entry(source: "//GUEST:@NAS-Office.local/Общая", path: "/Volumes/Общая",
+                             type: "smbfs", isLocal: false),
+            MountTable.Entry(source: "//user@192.0.2.20/D", path: "/Volumes/192.0.2.20",
+                             type: "smbfs", isLocal: false),
+            MountTable.Entry(source: "/dev/disk3s1", path: "/", type: "apfs"),
+        ]
+        XCTAssertEqual(NetworkMountInfo.mountedHosts(among: table), ["nas-office.local", "192.0.2.20"])
+    }
+
+    /// Система подключила папку и не сказала куда: точка — по таблице подключений, а не
+    /// «/Volumes/имя папки», где может стоять свой диск с тем же именем.
+    func test_точкаПодключенияПоТаблице_аНеПоИмениПапки() {
+        let table = [
+            MountTable.Entry(source: "/dev/disk5s1", path: "/Volumes/Общая", type: "exfat"),
+            MountTable.Entry(source: "//user@192.0.2.20/Общая", path: "/Volumes/Общая-1",
+                             type: "smbfs", isLocal: false),
+        ]
+        XCTAssertEqual(NetworkBrowserService.mountPoint(of: "Общая", hosts: ["NAS-Office.local", "192.0.2.20"],
+                                                        among: table), "/Volumes/Общая-1")
+        XCTAssertNil(NetworkBrowserService.mountPoint(of: "Другая", hosts: ["192.0.2.20"], among: table))
+    }
+
+    /// Адрес перешёл к другому компьютеру (DHCP): запомненное «идти по имени NAS-1» к новому
+    /// хозяину адреса не относится.
+    func test_запомненныйПутьКАдресу_сИменемКомпьютера() {
+        XCTAssertNotEqual(NetworkBrowserService.connectCacheKey(address: "192.0.2.5", netbiosName: "NAS-1"),
+                          NetworkBrowserService.connectCacheKey(address: "192.0.2.5", netbiosName: "PC-2"))
+        XCTAssertEqual(NetworkBrowserService.connectCacheKey(address: "192.0.2.5", netbiosName: "NAS-1"),
+                       NetworkBrowserService.connectCacheKey(address: "192.0.2.5", netbiosName: "NAS-1"))
+    }
 }
 
 /// «Корень тома?» и «домашняя папка?» — строкой и по таблице томов. Раньше обе начинались с

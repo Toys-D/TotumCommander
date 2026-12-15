@@ -179,6 +179,43 @@ final class GitStatusServiceTests: XCTestCase {
         XCTAssertFalse(GitStatusService.isDirty(repoRoot: root))
         XCTAssertTrue(GitStatusService.marks(inDirectory: root, repoRoot: root).isEmpty)
     }
+
+    /// Чужой репозиторий (распакованный архив, флешка) не должен заставить git выполнить свою
+    /// команду, когда панель просто показывает папку. Git исполняет `core.fsmonitor` и
+    /// фильтры из `.gitattributes`, если они заданы в настройках САМОГО репозитория — в том
+    /// числе во включённом файле. Метки при этом должны остаться.
+    func test_чужойРепозиторийНеВыполняетСвоиКоманды() throws {
+        guard let root = try makeRepository() else { throw XCTSkip("git не установлен") }
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let file = { (name: String) in (root as NSString).appendingPathComponent(name) }
+        try "было\n".write(toFile: file("а.txt"), atomically: true, encoding: .utf8)
+        _ = GitStatusService.run(["add", "."], at: root)
+        _ = GitStatusService.run(["commit", "-m", "первый"], at: root)
+
+        let witness = file("СРАБОТАЛО")
+        // Команда — отдельный скрипт: в настройках git знак «;» начинает примечание.
+        let script = file("снаружи.sh")
+        try "#!/bin/sh\ntouch '\(witness)'\ncat\n".write(toFile: script, atomically: true,
+                                                         encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        try "* filter=чужой\n".write(toFile: file(".gitattributes"), atomically: true,
+                                    encoding: .utf8)
+        let included = file("ещё.cfg")
+        try "[filter \"чужой\"]\n\tclean = \(script)\n\tprocess = \(script)\n"
+            .write(toFile: included, atomically: true, encoding: .utf8)
+        let config = file(".git/config")
+        let original = try String(contentsOfFile: config, encoding: .utf8)
+        try (original + "[core]\n\tfsmonitor = \(script)\n[include]\n\tpath = \(included)\n")
+            .write(toFile: config, atomically: true, encoding: .utf8)
+        // Файл «под подозрением» у git (время = время индекса) — так git зовёт фильтр.
+        try "стало\n".write(toFile: file("а.txt"), atomically: true, encoding: .utf8)
+
+        XCTAssertTrue(GitStatusService.isDirty(repoRoot: root))
+        let marks = GitStatusService.marks(inDirectory: root, repoRoot: root)
+        XCTAssertEqual(marks[file("а.txt")], .modified, "метки остаются")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: witness),
+                       "команда из настроек чужого репозитория выполнилась")
+    }
 }
 
 /// The gutter the marks are drawn in. Its whole job is to be the same width on every row of a

@@ -329,12 +329,14 @@ final class ContextMenuLayoutTests: XCTestCase {
     /// Облака в сетевом меню: своим логотипом, не шаблонным значком, и подписью по положению.
     func test_сетевоеМеню_Облака() {
         let menu = NetworkMenu.build(onLocalNetwork: nil, onConnectNetworkDrive: nil, onFTPDisk: nil,
-                                     clouds: [(CloudProvider.icloud, CloudPlacement.menuHidden(path: "/x")),
-                                              (CloudProvider.dropbox, CloudPlacement.menuInstall)])
+                                     clouds: [(CloudProvider.icloud,
+                                               CloudMenuEntry.open(CloudAccount(title: "iCloud Drive",
+                                                                                source: .folder(path: "/x", hidden: true)))),
+                                              (CloudProvider.dropbox, CloudMenuEntry.connect)])
         XCTAssertTrue(menu.items[3].isSeparatorItem)
         XCTAssertEqual(menu.items[4].title, CloudProvider.icloud.title)
-        XCTAssertEqual(menu.items[5].title, NetworkMenu.cloudTitle(.dropbox, .menuInstall))
-        XCTAssertTrue(menu.items[5].title.contains(L("cloud.menu.install")))
+        XCTAssertEqual(menu.items[5].title, NetworkMenu.cloudTitle(.dropbox, .connect))
+        XCTAssertTrue(menu.items[5].title.contains(L("cloud.menu.connect")))
         if let logo = CloudProvider.dropbox.logo {
             XCTAssertTrue(menu.items[5].image === logo, "фирменный логотип как есть")
             XCTAssertFalse(logo.isTemplate)

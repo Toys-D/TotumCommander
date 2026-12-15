@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 APP="Totum Commander.app"
 # debug for the everyday run; release.sh sets FCXL_CONFIG=release and FCXL_NO_LAUNCH=1.
 CONFIG="${FCXL_CONFIG:-debug}"
-APP_VERSION="1.25"
+APP_VERSION="1.26"
 # One-time migration from the previous bundle name, so the skeleton (icon, entitlements) carries over.
 [ -d "$APP" ] || { [ -d "TotumComXL.app" ] && mv "TotumComXL.app" "$APP"; } || true
 # A fresh clone has no bundle yet: lay down the skeleton the steps below fill in.
@@ -353,6 +353,36 @@ done < <(find "$APP" -type f \( -perm -u+x -o -name '*.dylib' \) -print0)
 echo "=== Checking it runs on macOS 15 and later ==="
 python3 scripts/check_macos_compat.py "$APP" || echo "    WARNING: this build would not start on every macOS from 15 on"
 
+# Выдвижная панель — вторая программа внутри этой (см. AppMode.swift).
+# Собирается ЗДЕСЬ, после правки библиотек и до подписи: её исполняемый файл и её Frameworks
+# — копии уже готовых, а своя папка библиотек нужна по той же причине, что у просмотрщика
+# DjVu: @executable_path у каждой программы свой. Ресурсы и помощников (rclone, ffmpeg,
+# Ghostscript) она берёт из внешней программы и копий не возит.
+echo "=== Embedding the drawer program ==="
+DRAWER_APP="$APP/Contents/Library/LoginItems/Totum Drawer.app"
+rm -rf "$DRAWER_APP"
+mkdir -p "$DRAWER_APP/Contents/MacOS" "$DRAWER_APP/Contents/Resources"
+cp "$APP/Contents/MacOS/TotumComXL" "$DRAWER_APP/Contents/MacOS/TotumDrawer"
+cp -R "$APP/Contents/Frameworks" "$DRAWER_APP/Contents/Frameworks"
+cp "$APP/Contents/Resources/AppIcon.icns" "$DRAWER_APP/Contents/Resources/AppIcon.icns" 2>/dev/null || true
+# Язык системных меню и окон — как у самой программы.
+for lproj in "$APP/Contents/Resources/"*.lproj; do
+    [ -d "$lproj" ] && cp -R "$lproj" "$DRAWER_APP/Contents/Resources/"
+done
+# Info.plist — от самой программы: версия, языки, объяснения запросов доступа те же. Своё:
+# имя, идентификатор, «я — выдвижная панель», без значка в Dock и без приёма папок от системы.
+DRAWER_PLIST="$DRAWER_APP/Contents/Info.plist"
+cp "$APP/Contents/Info.plist" "$DRAWER_PLIST"
+MAIN_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Contents/Info.plist")"
+/usr/libexec/PlistBuddy -c "Set :CFBundleExecutable TotumDrawer" "$DRAWER_PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $MAIN_ID.drawer" "$DRAWER_PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleName 'Totum Drawer'" "$DRAWER_PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Totum Drawer'" "$DRAWER_PLIST"
+/usr/libexec/PlistBuddy -c "Add :FCXLAppMode string drawer" "$DRAWER_PLIST"
+/usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$DRAWER_PLIST"
+/usr/libexec/PlistBuddy -c "Delete :CFBundleDocumentTypes" "$DRAWER_PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Delete :UsesFunctionKeys" "$DRAWER_PLIST" 2>/dev/null || true
+
 # Signing. A STABLE identity is a convenience for the developer: macOS then remembers the
 # permissions and firewall rules it granted, instead of asking again after every build.
 #
@@ -396,8 +426,11 @@ echo "=== Launching ==="
 # Поэтому в шаблоне только хвост пути — общий для всех копий, без единой буквы вне ASCII.
 # LC_ALL=C: под UTF-8 pgrep не ищет вовсе, если в аргументах любого процесса в системе
 # попались байты, из которых буква не складывается (код 3, пустой список).
+# Второй довод — хвост пути исполняемого файла: у выдвижной панели (вторая программа внутри
+# бандла) он свой.
+DRAWER_INSIDE="/Contents/Library/LoginItems/Totum Drawer.app/Contents/MacOS/TotumDrawer"
 running_from() {
-    local pid args exe inside="/Contents/MacOS/TotumComXL"
+    local pid args exe inside="${2:-/Contents/MacOS/TotumComXL}"
     LC_ALL=C pgrep -lf "$inside" 2>/dev/null | while read -r pid args; do
         exe="${args%%"$inside"*}$inside"            # путь без аргументов запуска
         case "$exe" in /*) ;; *) continue ;; esac   # относительный путь — неизвестно чей
@@ -415,9 +448,15 @@ if [ "${1:-}" = "--fresh" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.fcxl.filecommander.fresh" "$FP"
     /usr/libexec/PlistBuddy -c "Set :CFBundleName 'Totum Commander (новый)'" "$FP"
     /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Totum Commander (новый)'" "$FP"
+    # У выдвижной панели новой копии идентификатор тоже свой: с прежним система сочла бы её
+    # той же программой, что панель основной копии, и вторую не запустила бы.
+    FDP="$FRESH/Contents/Library/LoginItems/Totum Drawer.app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.fcxl.filecommander.fresh.drawer" "$FDP"
     codesign --force --deep --sign - "$FRESH" 2>/dev/null
     # Every launch is a first launch.
     defaults delete com.fcxl.filecommander.fresh 2>/dev/null || true
+    defaults delete com.fcxl.filecommander.fresh.drawer 2>/dev/null || true
+    kill $(running_from "$FRESH" "$DRAWER_INSIDE") 2>/dev/null || true
     # Прежнюю копию закрыть: иначе `open` просто выведет её вперёд — со старой сборкой.
     # Ищется по самому бандлу, а не по имени: и скобки, и «й» в нём шаблону не по зубам
     # (см. running_from).
@@ -431,6 +470,9 @@ fi
 # By bundle, not by name: the fresh copy (--fresh) and the installed one share the executable
 # name and must live on (see running_from).
 kill $(running_from "$APP") 2>/dev/null || true
+# И выдвижную панель этой сборки: она — отдельная программа и сама вместе с Totum не уходит,
+# а её исполняемый файл только что заменён. Totum запустит новую, если панель включена.
+kill $(running_from "$APP" "$DRAWER_INSIDE") 2>/dev/null || true
 pkill -f "TotumComXLApp.app/Contents/MacOS/TotumComXL" 2>/dev/null || true
 # A copy from elsewhere (the installed one) shares the settings, so it cannot run alongside —
 # but it is asked to quit the ordinary way, never killed.
@@ -438,6 +480,14 @@ for other in $(pgrep -f "Totum Commander.app/Contents/MacOS/TotumComXL" 2>/dev/n
     bundle="$(ps -o command= -p "$other" | sed 's#/Contents/MacOS/TotumComXL.*##')"
     [ "$bundle" -ef "$APP" ] && continue           # this build's own copy, already on its way out
     echo "=== Asking the copy at $bundle to quit ==="
+    osascript -e "tell application \"$bundle\" to quit" 2>/dev/null || echo "    it refused to quit — left running"
+done
+# То же с выдвижной панелью копии из другого места: идентификатор у них один, и пока та
+# работает, панель этой сборки система не запустит.
+for other in $(pgrep -f "Totum Drawer.app/Contents/MacOS/TotumDrawer" 2>/dev/null); do
+    bundle="$(ps -o command= -p "$other" | sed 's#/Contents/MacOS/TotumDrawer.*##')"
+    [ "$bundle" -ef "$APP/Contents/Library/LoginItems/Totum Drawer.app" ] && continue
+    echo "=== Asking the drawer at $bundle to quit ==="
     osascript -e "tell application \"$bundle\" to quit" 2>/dev/null || echo "    it refused to quit — left running"
 done
 sleep 0.3

@@ -36,6 +36,9 @@ final class EditorWindowManager {
         controller.showWindow(nil)
     }
 
+    /// Окна редактора — их опрашивают перед выходом из программы (UnsavedOnQuit).
+    var windows: [MonacoEditorWindow] { Array(monacoControllers.values) }
+
     /// Paths of unsaved file-backed documents open in any standalone editor window that live on
     /// the given volume. Used to warn before ejecting so an edit isn't silently orphaned.
     func dirtyDocumentPaths(onVolume volumeRoot: String) -> [String] {

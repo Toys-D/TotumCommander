@@ -58,6 +58,86 @@ final class RemoteReconnectTests: XCTestCase {
 
     // MARK: - Восстановление связи
 
+    /// Хранилище, чья отправка ждёт, пока её не отпустят.
+    private final class SlowUploadFileSystem: RemoteFileSystemProtocol, @unchecked Sendable {
+        var isConnected = true
+        let protocolDisplayName = "МЕДЛЕННО"
+        var release: CheckedContinuation<Void, Never>?
+        var uploads = 0
+        var disconnects = 0
+        func connect() async throws { isConnected = true }
+        func disconnect() { disconnects += 1; isConnected = false }
+        func listDirectory(at path: String) async throws -> [FileItem] { [] }
+        func createDirectory(at path: String, name: String) async throws {}
+        func deleteItem(at path: String, isDirectory: Bool) async throws {}
+        func rename(at path: String, to newName: String) async throws {}
+        func moveItem(from sourcePath: String, to destinationPath: String) async throws {}
+        func download(remotePath: String, to localPath: String,
+                      progress: @escaping (Int64, Int64) -> Bool) async throws {}
+        func upload(localPath: String, to remotePath: String,
+                    progress: @escaping (Int64, Int64) -> Bool) async throws {
+            await withCheckedContinuation { release = $0 }
+            uploads += 1
+        }
+    }
+
+    /// Закрыли вкладку сервера, ответили «Отправить» на вопрос о правках. Панель уходит с
+    /// сервера сразу, второй раз не спрашивает (там «Выбросить» оборвало бы отправку), а
+    /// отключается, только когда правки ушли.
+    func test_отправкаПравокПриОтключении_одинВопрос_отключениеПослеОтправки() async throws {
+        let fs = SlowUploadFileSystem()
+        let session = RemoteSession(connection: RemoteConnection(label: "Сервер", proto: .sftp, host: "s.test"),
+                                    fileSystem: fs)
+        let vm = panel()
+        let watcher = RemoteEditWatcher()
+        watcher.makeProgress = { _, _ in nil }
+        watcher.complain = { _, _ in }
+        vm.editWatcher = watcher
+        var asked = 0
+        vm.askToSendUnsentEdits = { _ in asked += 1; return true }
+        vm.enterRemote(session: session)
+
+        let copy = NSTemporaryDirectory() + "правка-\(UUID().uuidString).txt"
+        FileManager.default.createFile(atPath: copy, contents: Data("было".utf8))
+        defer { try? FileManager.default.removeItem(atPath: copy) }
+        watcher.watch(localPath: copy, item: FileItem(path: "/письмо.txt", name: "письмо.txt", fileExtension: "txt",
+                                                      size: 4, isDirectory: false, isHidden: false, isSymlink: false,
+                                                      permissions: "-rw-r--r--", dateModified: Date()),
+                      session: session)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: copy)
+
+        vm.exitRemote()
+        XCTAssertEqual(asked, 1)
+        XCTAssertFalse(vm.insideRemote, "панель ушла с сервера сразу")
+        vm.exitRemote()
+        XCTAssertEqual(asked, 1, "второй раз не спрашивают")
+        XCTAssertEqual(fs.disconnects, 0, "пока правки не ушли — связь жива")
+
+        let deadline = Date().addingTimeInterval(5)
+        while fs.release == nil, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        fs.release?.resume()
+        while vm.remoteSession != nil, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(fs.uploads, 1, "правки ушли")
+        XCTAssertNil(vm.remoteSession)
+        XCTAssertEqual(fs.disconnects, 1, "и только потом — отключение")
+    }
+
+    /// Две вкладки разных серверов в одной панели. Панель держит один сеанс — сервера A; на
+    /// вкладке сервера B его нельзя продолжать: вкладка подписана B, а F8 удалил бы файл на A.
+    func test_чужойСеансНеПродолжаетсяВоВкладкеДругогоСервера() {
+        let serverA = RemoteConnection(label: "Сервер A", proto: .sftp, host: "a.test")
+        let serverB = RemoteConnection(label: "Сервер B", proto: .sftp, host: "b.test")
+        let vm = panel()
+        vm.enterRemote(session: RemoteSession(connection: serverA, fileSystem: FlakyFileSystem()))
+        vm.suspendRemote()
+
+        XCTAssertFalse(vm.resumeRemote(connectionID: serverB.id), "сеанс A во вкладке B не продолжается")
+        XCTAssertFalse(vm.insideRemote)
+        XCTAssertFalse(vm.resumeRemote(connectionID: nil))
+        XCTAssertTrue(vm.resumeRemote(connectionID: serverA.id), "своя вкладка — свой сеанс")
+        XCTAssertTrue(vm.insideRemote)
+    }
+
     /// Оборванная связь чинится сама: панель подключается заново и показывает файлы.
     func test_оборваннаяСвязьВосстанавливаетсяСама() async {
         let fs = FlakyFileSystem()

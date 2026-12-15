@@ -24,7 +24,7 @@ enum NetworkLoginMemory {
     // MARK: - Вход за эту работу программы
 
     static func sessionLogin(_ identity: NetworkServerIdentity) -> NetworkSessionLogin.Login? {
-        for alias in identity.aliases {
+        for alias in identity.secretAliases {
             if let login = NetworkSessionLogin.login(for: alias) { return login }
         }
         return nil
@@ -40,10 +40,11 @@ enum NetworkLoginMemory {
 
     // MARK: - Вход, сохранённый в связке ключей
 
-    /// Вход, который программа сама сохранила, — под любым из имён компьютера.
+    /// Вход, который программа сама сохранила, — под любым из имён компьютера (под адресом —
+    /// только у компьютера без имени, см. `secretAliases`).
     static func savedLogin(_ identity: NetworkServerIdentity,
                            lookup: (String) -> NetworkCredentialStore.Credentials?) -> NetworkCredentialStore.Credentials? {
-        for alias in identity.aliases {
+        for alias in identity.secretAliases {
             if let found = lookup(alias) { return found }
         }
         return nil

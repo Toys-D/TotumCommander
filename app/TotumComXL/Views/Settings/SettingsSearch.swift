@@ -35,7 +35,7 @@ enum SettingsSearch {
                      title: (String) -> String = { L($0) }) -> [SettingsSearchHit] {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
         var result: [SettingsSearchHit] = []
-        for section in SettingsSection.allCases {
+        for section in SettingsSection.visible {
             for entry in index[section] ?? [] {
                 let text = title(entry.key)
                 if matches(text, query: query) {

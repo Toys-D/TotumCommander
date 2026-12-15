@@ -514,10 +514,18 @@ func readFileDataAsync(path: String, maxBytes: Int? = nil) async throws -> Data 
         if let maxBytes {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
-            return handle.readData(ofLength: maxBytes)
+            return try readPrefix(of: handle, maxBytes: maxBytes)
         }
         return try Data(contentsOf: url, options: [.mappedIfSafe])
     }.value
+}
+
+/// Начало файла, не больше `maxBytes`. Сбой чтения — ошибка, которую просмотр покажет
+/// надписью. Прежний `readData(ofLength:)` на сбой бросал исключение Objective-C, а его Swift
+/// не ловит — программа вылетала: так было с файлом Google Drive, который не успел скачаться
+/// («Operation timed out»).
+func readPrefix(of handle: FileHandle, maxBytes: Int) throws -> Data {
+    try handle.read(upToCount: maxBytes) ?? Data()
 }
 
 func loadFolderPreviewSnapshotAsync(path: String) async throws -> ([FolderPreviewEntrySnapshot], UInt64) {

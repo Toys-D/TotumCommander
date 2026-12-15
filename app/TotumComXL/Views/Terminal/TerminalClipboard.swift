@@ -17,19 +17,35 @@ enum TerminalClipboard {
     nonisolated static func text(fromOSC52 data: ArraySlice<UInt8>) -> String? {
         guard let separator = data.firstIndex(of: UInt8(ascii: ";")) else { return nil }
         let payload = data[data.index(after: separator)...]
+        // Буфер обмена — для скопированного человеком, а не для потока с сервера.
+        guard payload.count <= (maxCopiedBytes / 3 + 1) * 4 else { return nil }
         guard !payload.isEmpty, payload.first != UInt8(ascii: "?"),
-              let decoded = Data(base64Encoded: Data(payload)),
+              let decoded = Data(base64Encoded: Data(payload)), decoded.count <= maxCopiedBytes,
               let text = String(data: decoded, encoding: .utf8), !text.isEmpty
         else { return nil }
         return text
     }
 
+    /// Предел скопированного: мегабайт текста.
+    nonisolated static let maxCopiedBytes = 1 << 20
+
+    /// Настройка «Программы в терминале могут писать в буфер обмена». Любой вывод — в том числе
+    /// `cat` чужого файла на сервере — может нести OSC 52 и молча подменить скопированное
+    /// человеком; кому это не нужно, выключает.
+    nonisolated static let allowWriteKey = "terminalAllowsClipboardWrite"
+
+    nonisolated static var isWriteAllowed: Bool {
+        UserDefaults.standard.object(forKey: allowWriteKey) as? Bool ?? true
+    }
+
     /// Подключить к терминалу: скопированное программой кодом OSC 52 — в буфер обмена Mac
-    /// (`write` подменяют проверки).
+    /// (`write` и `allowed` подменяют проверки).
     @MainActor
-    static func install(on view: TerminalView, write: @escaping @MainActor (String) -> Void = toPasteboard) {
+    static func install(on view: TerminalView,
+                        allowed: @escaping @Sendable () -> Bool = { isWriteAllowed },
+                        write: @escaping @MainActor (String) -> Void = toPasteboard) {
         view.getTerminal().registerOscHandler(code: 52) { data in
-            guard let copied = text(fromOSC52: data) else { return }
+            guard allowed(), let copied = text(fromOSC52: data) else { return }
             DispatchQueue.main.async { write(copied) }
         }
     }

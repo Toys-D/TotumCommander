@@ -13,6 +13,9 @@ struct NetworkServerIdentity: Equatable, Sendable {
     let key: String
     /// Все имена, под которыми вход мог быть запомнен раньше, — ключ первым. Строчными.
     let aliases: [String]
+    /// Имена, под которыми можно искать пароль. Адрес — только у компьютера без имени: адрес
+    /// по DHCP переходит к другому компьютеру, и пароль, запомненный под ним, ушёл бы чужому.
+    let secretAliases: [String]
     /// Как этот компьютер могла записать в связку ключей система: Finder пишет имя службы
     /// Bonjour как есть, с заглавными, а поиск в связке их различает.
     let finderServers: [String]
@@ -34,6 +37,9 @@ struct NetworkServerIdentity: Equatable, Sendable {
             aliases.append(name)
         }
         self.aliases = aliases
+        let lowAddress = address?.lowercased()
+        let ownKey = key
+        secretAliases = aliases.filter { $0 != lowAddress || $0 == ownKey }
         var finder: [String] = []
         for name in [service, local, netbios, netbios?.lowercased(), address].compactMap({ $0 })
             where !finder.contains(name) {
@@ -62,11 +68,26 @@ struct NetworkServerIdentity: Equatable, Sendable {
     /// Один ли это компьютер: имя NetBIOS у Mac — его имя .local заглавными, не длиннее
     /// 15 знаков («MacBook-Anna.local» → «MACBOOK-ANNA»). По нему строка обхода узнаёт Mac,
     /// которого Bonjour знает с другого адреса.
-    static func sameMachine(netbios: String, hostName: String) -> Bool {
+    ///
+    /// У имени длиннее 15 знаков NetBIOS хранит только начало. Если среди `among` (имена .local
+    /// известных компьютеров) с таким началом не один — имя не указывает ни на один из них.
+    static func sameMachine(netbios: String, hostName: String, among others: [String] = []) -> Bool {
+        let label = netbiosLabel(hostName)
+        guard !netbios.isEmpty, !label.isEmpty,
+              String(label.uppercased().prefix(15)) == netbios.uppercased() else { return false }
+        guard label.count > 15 else { return true }
+        var sharing = Set([label.uppercased()])
+        for other in others {
+            let otherLabel = netbiosLabel(other).uppercased()
+            if String(otherLabel.prefix(15)) == netbios.uppercased() { sharing.insert(otherLabel) }
+        }
+        return sharing.count == 1
+    }
+
+    private static func netbiosLabel(_ hostName: String) -> String {
         var label = trimmedHostName(hostName)
         if label.lowercased().hasSuffix(".local") { label = String(label.dropLast(6)) }
-        guard !netbios.isEmpty, !label.isEmpty else { return false }
-        return String(label.uppercased().prefix(15)) == netbios.uppercased()
+        return label
     }
 }
 
@@ -138,7 +159,10 @@ enum NetworkHostList {
             if row.resolvedIP == ip { return true }
             guard let netbios else { return false }
             if isNamed(row, netbios) { return true }
-            return row.localHostName.map { NetworkServerIdentity.sameMachine(netbios: netbios, hostName: $0) } ?? false
+            return row.localHostName.map {
+                NetworkServerIdentity.sameMachine(netbios: netbios, hostName: $0,
+                                                  among: hosts.compactMap(\.localHostName))
+            } ?? false
         }
         if !bonjourRows.isEmpty {
             for index in bonjourRows {
@@ -178,10 +202,13 @@ enum NetworkHostList {
         let before = hosts
         // Строки обхода этого же компьютера уступают место: имя у Bonjour человеческое.
         var netbios: String?
+        let knownNames = hosts.compactMap(\.localHostName)
         hosts.removeAll { row in
             guard row.viaScan else { return false }
             let byName = row.netbiosName.flatMap { name in
-                hostName.map { NetworkServerIdentity.sameMachine(netbios: name, hostName: $0) }
+                hostName.map {
+                    NetworkServerIdentity.sameMachine(netbios: name, hostName: $0, among: knownNames)
+                }
             } ?? false
             guard row.host == ip || byName else { return false }
             netbios = netbios ?? row.netbiosName

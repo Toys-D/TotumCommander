@@ -38,4 +38,46 @@ final class CloudStorageVolumesTests: XCTestCase {
         XCTAssertFalse(CloudStorageVolumes.isRoot(root, root: root), "сама CloudStorage — не диск")
         XCTAssertFalse(CloudStorageVolumes.isRoot("/Users/x/Documents", root: root))
     }
+
+    // MARK: - Несколько аккаунтов одного облака
+
+    /// Аккаунт — то, что поставщик дописал к имени папки после своего имени.
+    func test_аккаунтИзИмениПапки() {
+        XCTAssertEqual(CloudStorageVolumes.account(forFolder: "GoogleDrive-ivan@example.com"), "ivan@example.com")
+        XCTAssertEqual(CloudStorageVolumes.account(forFolder: "OneDrive-Personal"), "Personal")
+        XCTAssertEqual(CloudStorageVolumes.account(forFolder: "OneDrive-Contoso Ltd"), "Contoso Ltd")
+        XCTAssertEqual(CloudStorageVolumes.account(forFolder: "YandexDisk-ivan"), "ivan")
+        XCTAssertNil(CloudStorageVolumes.account(forFolder: "Dropbox"), "без приписки аккаунта нет")
+        XCTAssertNil(CloudStorageVolumes.account(forFolder: "iCloud Drive-iCloudDrive"))
+    }
+
+    /// Один аккаунт — кнопка зовётся как облако. Два — у каждой своё имя: почта до «@»,
+    /// а если начала совпали — вся почта.
+    func test_дваАккаунта_уКаждогоСвоёИмя() throws {
+        let root = NSTemporaryDirectory() + "fcxl-cloudstorage-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        for name in ["GoogleDrive-ivan@example.com", "GoogleDrive-work@example.org", "Dropbox"] {
+            try FileManager.default.createDirectory(atPath: root + "/" + name, withIntermediateDirectories: true)
+        }
+        XCTAssertEqual(CloudStorageVolumes.volumes(in: root).map(\.label),
+                       ["Dropbox", "Google Drive · ivan", "Google Drive · work"])
+
+        let same = [CloudStorageVolumes.Volume(label: "Google Drive", path: "/cs/GoogleDrive-ivan@example.com",
+                                               provider: .googleDrive),
+                    CloudStorageVolumes.Volume(label: "Google Drive", path: "/cs/GoogleDrive-ivan@example.org",
+                                               provider: .googleDrive)]
+        XCTAssertEqual(CloudStorageVolumes.labeled(same).map(\.label),
+                       ["Google Drive · ivan@example.com", "Google Drive · ivan@example.org"])
+    }
+
+    /// Вкладка в корне аккаунта зовётся так же, как его кнопка.
+    func test_вкладкаАккаунта_зовётсяКакКнопка() throws {
+        let root = NSTemporaryDirectory() + "fcxl-cloudstorage-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        for name in ["GoogleDrive-ivan@example.com", "GoogleDrive-work@example.org"] {
+            try FileManager.default.createDirectory(atPath: root + "/" + name, withIntermediateDirectories: true)
+        }
+        XCTAssertEqual(PanelTabsViewModel.folderTitle(root + "/GoogleDrive-work@example.org", cloudStorageRoot: root),
+                       "Google Drive · work")
+    }
 }

@@ -106,6 +106,13 @@ if ! "$OUT/Contents/MacOS/TotumComXL" --fcxl-resource-check; then
     exit 1
 fi
 
+# Выдвижная панель — вторая программа внутри: своих ресурсов у неё нет, она берёт их из
+# внешней. Тот же вопрос — и ей.
+if ! "$OUT/Contents/Library/LoginItems/Totum Drawer.app/Contents/MacOS/TotumDrawer" --fcxl-resource-check; then
+    echo "The drawer program cannot see the app's resources — the drawer would not work on another Mac"
+    exit 1
+fi
+
 echo "=== Signing ad hoc ==="
 codesign --force --deep --sign - "$OUT"
 codesign --verify --deep --strict "$OUT"
@@ -116,6 +123,25 @@ hdiutil create -volname "Totum Commander" -srcfolder "$STAGE" -ov -format UDZO -
 rm -rf "$STAGE"
 (cd "$DIST" && shasum -a 256 "$(basename "$DMG")" > SHA256SUMS.txt)
 
+# The update button installs only a release whose SHA256SUMS.txt is signed by the author's key
+# (the public half is built into the app). Without the signature the release still downloads
+# by hand, but the button refuses it — so no release goes out unsigned.
+echo "=== Signing the checksums for the update button ==="
+UPDATE_KEY="${FCXL_UPDATE_KEY:-$HOME/.config/totum-commander/update-signing.key}"
+if [ ! -f "$UPDATE_KEY" ]; then
+    echo "No update signing key at $UPDATE_KEY"
+    echo "Create it once: swift scripts/sign_update.swift make-key \"$UPDATE_KEY\" — and back it up."
+    exit 1
+fi
+KEY_PUBLIC="$(swift scripts/sign_update.swift public "$UPDATE_KEY")"
+APP_PUBLIC="$(sed -n 's/.*releasePublicKeyBase64 = "\([^"]*\)".*/\1/p' app/TotumComXL/Services/AppUpdater.swift)"
+if [ "$KEY_PUBLIC" != "$APP_PUBLIC" ]; then
+    echo "The signing key does not match the public key built into the app (AppUpdater.swift)"
+    exit 1
+fi
+swift scripts/sign_update.swift sign "$UPDATE_KEY" "$DIST/SHA256SUMS.txt"
+
 echo "=== Done ==="
 du -sh "$DMG" | cut -f1 | xargs -I{} echo "    $DMG ({})"
 cat "$DIST/SHA256SUMS.txt"
+echo "    $DIST/SHA256SUMS.txt.sig"

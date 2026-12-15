@@ -5,9 +5,11 @@ struct SettingsTerminalView: View {
     @AppStorage(ExternalTerminal.defaultsKey) private var externalTerminal: String = ""
     @AppStorage(TerminalToggleMode.defaultsKey) private var toggleAction: String = TerminalToggleMode.hide.rawValue
     @AppStorage(TerminalScroll.reverseKey) private var reverseScroll = false
+    @AppStorage(TerminalClipboard.allowWriteKey) private var allowClipboardWrite = true
     @AppStorage(TerminalLook.backgroundKey) private var backgroundHex = ""
     @AppStorage(TerminalLook.foregroundKey) private var foregroundHex = ""
     @AppStorage(TerminalLook.cursorKey) private var cursorHex = ""
+    @AppStorage(TerminalLook.selectionKey) private var selectionHex = ""
     @AppStorage(TerminalLook.headerKey) private var headerHex = ""
     @AppStorage(TerminalLook.tabColorKey) private var tabColorHex = ""
     @AppStorage(TerminalLook.tabHeightKey) private var tabHeight = TerminalLook.defaultTabHeight
@@ -19,6 +21,11 @@ struct SettingsTerminalView: View {
                 Toggle(L("settings.terminal.reverseScroll"), isOn: $reverseScroll)
                     .settingAnchor("settings.terminal.reverseScroll")
                 Text(L("settings.terminal.reverseScroll.hint"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Toggle(L("settings.terminal.clipboardWrite"), isOn: $allowClipboardWrite)
+                    .settingAnchor("settings.terminal.clipboardWrite")
+                Text(L("settings.terminal.clipboardWrite.hint"))
                     .font(.caption)
                     .foregroundColor(.secondary)
                 LabeledContent(L("settings.terminalPlacement")) {
@@ -58,6 +65,13 @@ struct SettingsTerminalView: View {
                          hex: $foregroundHex, fallback: TerminalPalette.foreground)
                 colorRow(L("settings.terminal.cursor"), anchor: "settings.terminal.cursor",
                          hex: $cursorHex, fallback: TerminalPalette.cursor)
+                // По умолчанию выделение подбирается из фона и текста — и меняется вместе с ними.
+                colorRow(L("settings.terminal.selection"), anchor: "settings.terminal.selection",
+                         hex: $selectionHex, fallback: TerminalLook.autoSelection(
+                            background: PanelAppearanceSettings.optionalNSColor(from: backgroundHex)
+                                ?? TerminalPalette.background,
+                            foreground: PanelAppearanceSettings.optionalNSColor(from: foregroundHex)
+                                ?? TerminalPalette.foreground))
                 colorRow(L("settings.terminal.header"), anchor: "settings.terminal.header",
                          hex: $headerHex, fallback: TerminalPalette.paneHeader)
                 colorRow(L("settings.terminal.tabColor"), anchor: "settings.terminal.tabColor",

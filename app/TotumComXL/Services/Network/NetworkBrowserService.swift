@@ -389,18 +389,26 @@ final class NetworkBrowserService {
     /// годится только то, которое NetBIOS сам возвращает на этот же адрес: выдуманное —
     /// от Bonjour или обратного DNS без домена — не разрешится, и подключение ждало бы
     /// впустую. Ответ запоминается на сеанс: NetBIOS спрашивают один раз.
+    ///
+    /// Ключ — адрес вместе с именем: адрес по DHCP переходит к другому компьютеру, и по
+    /// одному адресу ответ вёл бы к прежнему — под его именем.
     private var connectHosts: [String: String] = [:]
+
+    nonisolated static func connectCacheKey(address: String, netbiosName: String?) -> String {
+        address + "\u{0}" + (netbiosName ?? "")
+    }
 
     func connectHost(for host: DiscoveredHost) async -> String {
         // Mac из Bonjour — по имени .local: адрес сменится (провод, Wi-Fi), имя — нет.
         if let stable = host.stableConnectHost { return stable }
         let address = host.host
-        if let known = connectHosts[address] { return known }
+        let key = Self.connectCacheKey(address: address, netbiosName: host.netbiosName)
+        if let known = connectHosts[key] { return known }
         guard Self.looksLikeIPv4(address), let name = host.netbiosName, !name.isEmpty, name != address
         else { return address }
         let resolved = await Task.detached(priority: .userInitiated) { Self.netBIOSAddress(of: name) }.value
         let chosen = resolved == address ? name : address
-        connectHosts[address] = chosen
+        connectHosts[key] = chosen
         if chosen != address { Self.log.notice("К \(address, privacy: .public) — по имени \(name, privacy: .public)") }
         return chosen
     }
@@ -723,7 +731,9 @@ final class NetworkBrowserService {
         if result.path == nil, result.status != 0, !Self.isAuthFailure(result.status),
            result.status != Int32(ECANCELED), hostname != host.host,
            let byAddress = Self.shareURL(scheme: scheme, host: host.host, share: shareName) {
-            if host.stableConnectHost == nil { connectHosts[host.host] = host.host }
+            if host.stableConnectHost == nil {
+                connectHosts[Self.connectCacheKey(address: host.host, netbiosName: host.netbiosName)] = host.host
+            }
             MountTrace.log("Подключение \(hostname): не вышло (\(result.status)), снова по адресу \(host.host)")
             result = await Self.mountWithOwnAuth(url: byAddress, shareName: shareName, identity: identity,
                                                  keychainURL: nil, displayName: host.name)
@@ -732,12 +742,23 @@ final class NetworkBrowserService {
             NSLog("[NetworkBrowser] Mounted at %@", mp)
             return mp
         }
-        // NetFS can report success without naming the mount point; the share is where it always is.
-        if result.status == 0 {
-            let fb = "/Volumes/\(shareName)"
-            if FileManager.default.fileExists(atPath: fb) { return fb }
+        // NetFS can report success without naming the mount point: look it up in the mount
+        // table by server and share. "/Volumes/<share>" was a guess — a local disk or another
+        // server's share of the same name sits there just as well.
+        if result.status == 0,
+           let mp = Self.mountPoint(of: shareName, hosts: [hostname, host.host]) {
+            return mp
         }
         NSLog("[NetworkBrowser] Mount failed: %d", result.status)
+        return nil
+    }
+
+    /// Где подключена папка `share` одного из `hosts` (имя, адрес) — по таблице подключений.
+    nonisolated static func mountPoint(of share: String, hosts: [String],
+                                       among entries: [MountTable.Entry] = MountTable.entries()) -> String? {
+        for host in hosts {
+            if let path = MountTable.existingMount(host: host, share: share, among: entries) { return path }
+        }
         return nil
     }
 
@@ -1031,12 +1052,26 @@ final class NetworkBrowserService {
         runSmbutil(target: asGuest ? "//guest@\(host)" : "//\(host)")
     }
 
-    /// A login typed in our window goes into the URL smbutil takes — the tool has no other door
-    /// for a password that is not in the Keychain yet.
+    /// Логин из нашего окна. Пароль — не в адресе (`//логин:пароль@сервер` в строке запуска
+    /// видит `ps` любого пользователя этого Mac), а в терминал утилиты, на её же вопрос.
     private nonisolated static func runSmbutil(host: String, account: String, password: String) -> SmbListing {
         let user = account.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? account
-        let pass = password.addingPercentEncoding(withAllowedCharacters: .urlPasswordAllowed) ?? password
-        return runSmbutil(target: "//\(user):\(pass)@\(host)")
+        guard let result = TTYPasswordRunner.run("/usr/bin/smbutil", arguments: ["view", "//\(user)@\(host)"],
+                                                 password: password)
+        else { return SmbListing(shares: [], failure: .other) }
+        return smbutilListing(status: result.status, terminalOutput: result.output)
+    }
+
+    /// Что ответила утилита в терминал. Её вопрос («Password for сервер:») — не ответ: по слову
+    /// «password» в нём любой сбой (сервер пропал, папок нет) сошёл бы за неверный пароль.
+    nonisolated static func smbutilListing(status: Int32, terminalOutput: String) -> SmbListing {
+        let answer = terminalOutput.components(separatedBy: "\n")
+            .filter { !$0.hasPrefix("Password for ") }
+            .joined(separator: "\n")
+        if let failure = smbutilFailure(status: status, stderr: answer) {
+            return SmbListing(shares: [], failure: failure)
+        }
+        return SmbListing(shares: parseSmbutilShares(answer), failure: nil)
     }
 
     private nonisolated static func runSmbutil(target: String) -> SmbListing {

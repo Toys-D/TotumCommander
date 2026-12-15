@@ -17,7 +17,7 @@ enum PostScriptRenderer {
 
     /// Where Ghostscript lives once bundled, and the dev fallbacks used before/outside a build.
     private static var executableURL: URL? {
-        let bundled = Bundle.main.bundleURL
+        let bundled = AppResources.hostAppURL
             .appendingPathComponent("Contents/Library/Ghostscript/bin/gs")
         if FileManager.default.isExecutableFile(atPath: bundled.path) { return bundled }
         for path in ["/opt/homebrew/bin/gs", "/usr/local/bin/gs", "/usr/bin/gs"]
@@ -31,7 +31,7 @@ enum PostScriptRenderer {
     /// without it the interpreter cannot even start. Bundled copy first, Homebrew second.
     private static var resourceRoots: [String] {
         var roots: [String] = []
-        let bundled = Bundle.main.bundleURL
+        let bundled = AppResources.hostAppURL
             .appendingPathComponent("Contents/Library/Ghostscript/share/ghostscript/Resource")
         if FileManager.default.fileExists(atPath: bundled.path) { roots.append(bundled.path) }
         if roots.isEmpty {
@@ -55,7 +55,7 @@ enum PostScriptRenderer {
     /// без них, — но файл, который ССЫЛАЕТСЯ на профиль, без них рисовать нечем, и вместо
     /// цвета получится подстановка наугад.
     private static var iccProfilesDir: String? {
-        let bundled = Bundle.main.bundleURL
+        let bundled = AppResources.hostAppURL
             .appendingPathComponent("Contents/Library/Ghostscript/share/ghostscript/iccprofiles")
         return FileManager.default.fileExists(atPath: bundled.path) ? bundled.path : nil
     }

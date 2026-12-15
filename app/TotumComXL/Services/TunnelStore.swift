@@ -31,13 +31,17 @@ final class TunnelStore: ObservableObject {
         /// переводится, у остальных берётся имя. Хранить переведённое нельзя: смена языка
         /// заморозила бы старые надписи.
         var customLabel: String?
+        /// Цвет значка, выбранный рукой: имя из `TunnelIconTint` или «none» — серый.
+        /// nil — подобранный автоматически. Старые записи без поля читаются как nil.
+        var color: String?
 
         var id: String { path }
 
-        init(path: String, icon: String, customLabel: String? = nil) {
+        init(path: String, icon: String, customLabel: String? = nil, color: String? = nil) {
             self.path = path
             self.icon = icon
             self.customLabel = customLabel
+            self.color = color
         }
 
         var label: String {
@@ -93,13 +97,16 @@ final class TunnelStore: ObservableObject {
         var icon: String
         /// Для команд меню — их название; свои операции переводятся при показе.
         var customLabel: String?
+        /// Цвет значка, выбранный рукой (см. `Folder.color`).
+        var color: String?
 
         var id: String { key }
 
-        init(key: String, icon: String, customLabel: String? = nil) {
+        init(key: String, icon: String, customLabel: String? = nil, color: String? = nil) {
             self.key = key
             self.icon = icon
             self.customLabel = customLabel
+            self.color = color
         }
 
         var isBuiltin: Bool { key.hasPrefix("builtin:") }
@@ -155,10 +162,20 @@ final class TunnelStore: ObservableObject {
     @Published private(set) var actions: [Action]
 
     private let defaults: UserDefaults
+    /// Где лежит набор: у главного окна — прежние ключи, у выдвижной панели — свои.
+    private let foldersStorageKey: String
+    private let actionsStorageKey: String
 
-    init(defaults: UserDefaults = .standard) {
+    /// Туннель выдвижной панели: свои папки и операции, туннель главного окна не трогает.
+    static let drawer = TunnelStore(foldersKey: "drawer.tunnel.folders.v1",
+                                    actionsKey: "drawer.tunnel.actions.v1")
+
+    init(defaults: UserDefaults = .standard,
+         foldersKey: String = TunnelStore.foldersKey, actionsKey: String = TunnelStore.actionsKey) {
         self.defaults = defaults
-        var loadedFolders = Self.load([Folder].self, from: defaults, key: Self.foldersKey)
+        self.foldersStorageKey = foldersKey
+        self.actionsStorageKey = actionsKey
+        var loadedFolders = Self.load([Folder].self, from: defaults, key: foldersKey)
             ?? Self.defaultFolders
         // Короткоживущий значок Рабочего стола из сборки 2112: выбрать его рукой было
         // нельзя (в библиотеке его нет), значит он только из тогдашнего набора — молча
@@ -169,7 +186,7 @@ final class TunnelStore: ObservableObject {
             loadedFolders[index].icon = "desktopcomputer"
         }
         folders = loadedFolders
-        actions = Self.load([Action].self, from: defaults, key: Self.actionsKey)
+        actions = Self.load([Action].self, from: defaults, key: actionsKey)
             ?? Self.defaultActions
     }
 
@@ -180,11 +197,11 @@ final class TunnelStore: ObservableObject {
     }
 
     private func saveFolders() {
-        defaults.set(try? JSONEncoder().encode(folders), forKey: Self.foldersKey)
+        defaults.set(try? JSONEncoder().encode(folders), forKey: foldersStorageKey)
     }
 
     private func saveActions() {
-        defaults.set(try? JSONEncoder().encode(actions), forKey: Self.actionsKey)
+        defaults.set(try? JSONEncoder().encode(actions), forKey: actionsStorageKey)
     }
 
     // MARK: - Папки: правка
@@ -258,6 +275,13 @@ final class TunnelStore: ObservableObject {
         saveFolders()
     }
 
+    /// Цвет значка папки. nil — подобранный автоматически.
+    func setFolderColor(path: String, color: String?) {
+        guard let index = folders.firstIndex(where: { $0.path == path }) else { return }
+        folders[index].color = color
+        saveFolders()
+    }
+
     func resetFolders() {
         folders = Self.defaultFolders
         saveFolders()
@@ -309,6 +333,13 @@ final class TunnelStore: ObservableObject {
     func setActionIcon(key: String, icon: String) {
         guard let index = actions.firstIndex(where: { $0.key == key }) else { return }
         actions[index].icon = icon
+        saveActions()
+    }
+
+    /// Цвет значка операции. nil — подобранный автоматически.
+    func setActionColor(key: String, color: String?) {
+        guard let index = actions.firstIndex(where: { $0.key == key }) else { return }
+        actions[index].color = color
         saveActions()
     }
 

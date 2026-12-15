@@ -60,7 +60,27 @@ struct DividerButtonView: View {
     var onReorder: ((ReorderPhase) -> Void)? = nil
     /// Призрак под курсором: цветом акцента, крупнее, с тенью — видно, что взято в руку.
     var lifted: Bool = false
+    /// Цвет значка. nil — серый, как подпись (цвета выключены или «Без цвета»).
+    var tint: Color? = nil
+    /// Размер значка и вид: цветной рисунок или цветная плитка.
+    var look: TunnelIconLook = .standard
     let action: () -> Void
+
+    init(icon: String, tooltip: String, subtitle: String? = nil, isActive: Bool = false,
+         horizontal: Bool = false, onReorder: ((ReorderPhase) -> Void)? = nil,
+         lifted: Bool = false, tint: Color? = nil, look: TunnelIconLook = .standard,
+         action: @escaping () -> Void) {
+        self.icon = icon
+        self.tooltip = tooltip
+        self.subtitle = subtitle
+        self.isActive = isActive
+        self.horizontal = horizontal
+        self.onReorder = onReorder
+        self.lifted = lifted
+        self.tint = tint
+        self.look = look
+        self.action = action
+    }
     @State private var isHovered = false
     @State private var isDragging = false
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
@@ -91,10 +111,37 @@ struct DividerButtonView: View {
 
     /// «Вы здесь» — значок жирнее и чуть крупнее, без рамок и плашек. Одним цветом не
     /// обойтись: у серо-синего акцента значок в нём неотличим от обычного серого.
+    ///
+    /// Цветной значок держит свой цвет и под мышью: акцентом загорается подпись. Плитка
+    /// «вы здесь» — с каймой цвета акцента.
+    @ViewBuilder
     private var iconView: some View {
-        Image(systemName: icon)
-            .font(.system(size: isActive ? 13 : 11, weight: isActive ? .bold : .medium))
-            .frame(width: 18, height: 14)
+        let weight: Font.Weight = isActive ? .bold : .medium
+        if look.style == .tile, let tint {
+            let corner = look.boxSide * 0.26
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(tint)
+                .overlay(
+                    Image(systemName: icon)
+                        .font(.system(size: look.glyphSize, weight: weight))
+                        .foregroundStyle(.white)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: corner + 2, style: .continuous)
+                        .strokeBorder(accent, lineWidth: isActive ? 1.5 : 0)
+                        .padding(-2.5)
+                )
+                .frame(width: look.boxSide, height: look.boxSide)
+        } else {
+            let glyph = Image(systemName: icon)
+                .font(.system(size: look.glyphSize + (isActive ? 2 : 0), weight: weight))
+                .frame(width: look.boxSide, height: (look.size * 1.3).rounded())
+            if let tint {
+                glyph.foregroundStyle(tint)
+            } else {
+                glyph
+            }
+        }
     }
 
     var body: some View {
@@ -199,11 +246,14 @@ struct CenterDividerView: View {
     var onSyncRightToLeft: (() -> Void)? = nil
     /// Показать меню «Ещё» — AppKit-меню со значками, всплывающее у курсора.
     var onPopUpMenu: ((NSMenu) -> Void)? = nil
+    /// Туннель одной панели (выдвижной): без обмена панелей и пропорций.
+    var singlePanel: Bool = false
 
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
     private var accent: Color { PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple) }
 
-    @ObservedObject private var tunnel = TunnelStore.shared
+    /// Папки и операции этого туннеля: у главного окна и у выдвижной панели они разные.
+    @ObservedObject var tunnel: TunnelStore = .shared
 
     /// Имя координатного пространства туннеля: в нём меряются рамки кнопок и движение мыши.
     static let spaceName = "tunnel"
@@ -212,7 +262,7 @@ struct CenterDividerView: View {
     /// Высота, которую туннелю дал контейнер, — от неё считается, сколько кнопок влезает.
     @State private var tunnelHeight: CGFloat = 0
     /// Бросок папки извне: AppKit ведёт точку, вид рисует черту там, куда она встанет.
-    @ObservedObject private var drop = TunnelDropState.shared
+    @ObservedObject var drop: TunnelDropState = TunnelDropState()
 
     @AppStorage("centerDividerWidth") private var centerDividerWidth: Double = 36
     @AppStorage("dividerShowLabels") private var dividerShowLabels: Bool = true
@@ -240,6 +290,26 @@ struct CenterDividerView: View {
     }
     @AppStorage("quickLinksGap") private var quickLinksGap: Double = 12
     @AppStorage(TunnelLabelFont.defaultsKey) private var labelFontSize: Double = TunnelLabelFont.defaultSize
+    @AppStorage(TunnelIconTint.coloredKey) private var iconsColored: Bool = true
+    @AppStorage(TunnelIconLook.styleKey) private var iconStyleRaw: String = TunnelIconLook.Style.glyph.rawValue
+    @AppStorage(TunnelIconLook.sizeKey) private var iconSize: Double = TunnelIconLook.defaultSize
+
+    /// Размер и вид значков: плитка шире туннеля не бывает.
+    private var iconLook: TunnelIconLook {
+        TunnelIconLook(size: CGFloat(TunnelIconLook.clampedSize(iconSize)),
+                       style: TunnelIconLook.Style(rawValue: iconStyleRaw) ?? .glyph,
+                       maxBox: CGFloat(centerDividerWidth) - 8)
+    }
+
+    private func folderTint(_ folder: TunnelStore.Folder) -> Color? {
+        TunnelIconTint.resolve(stored: folder.color, automatic: .automatic(folder: folder.path),
+                               colored: iconsColored).map { Color(nsColor: $0.color) }
+    }
+
+    private func actionTint(_ action: TunnelStore.Action) -> Color? {
+        TunnelIconTint.resolve(stored: action.color, automatic: .automatic(action: action.key),
+                               colored: iconsColored).map { Color(nsColor: $0.color) }
+    }
 
     private enum LabelMode {
         case full, short, none
@@ -362,20 +432,23 @@ struct CenterDividerView: View {
             VStack(spacing: spacing) {
                 Spacer().frame(maxHeight: 8)
 
-                DividerButtonView(icon: "arrow.left.arrow.right", tooltip: L("divider.swap")) {
-                    onSwap()
-                }
-                .accessibilityLabel(L("accessibility.swap_panels"))
+                if !singlePanel {
+                    DividerButtonView(icon: "arrow.left.arrow.right", tooltip: L("divider.swap"),
+                                      look: iconLook) {
+                        onSwap()
+                    }
+                    .accessibilityLabel(L("accessibility.swap_panels"))
 
-                let readoutSize = TunnelLabelFont.size(labelFontSize, labelsShown: labelMode != .none)
-                Text(String(format: "%.1f / %.1f", splitRatio * 100, (1 - splitRatio) * 100))
-                    .font(.system(size: readoutSize))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(TunnelLabelFont.readoutMinimumScale(readoutSize))
-                    // Высота — своя: стопка туннеля отдавала строке меньше нужного, и она при
-                    // любом размере сжималась до предела. Сжиматься ей можно только по ширине.
-                    .fixedSize(horizontal: false, vertical: true)
+                    let readoutSize = TunnelLabelFont.size(labelFontSize, labelsShown: labelMode != .none)
+                    Text(String(format: "%.1f / %.1f", splitRatio * 100, (1 - splitRatio) * 100))
+                        .font(.system(size: readoutSize))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(TunnelLabelFont.readoutMinimumScale(readoutSize))
+                        // Высота — своя: стопка туннеля отдавала строке меньше нужного, и она при
+                        // любом размере сжималась до предела. Сжиматься ей можно только по ширине.
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 // The queue's own door, always in the tunnel. Two circling arrows with a clock
                 // inside; when something is queued, the CLOCK gives its place to the count —
@@ -419,7 +492,9 @@ struct CenterDividerView: View {
                             isActive: TunnelStore.marksCurrent(folder: folder.path,
                                                              panel: activePanelPath),
                             horizontal: rowLayout,
-                            onReorder: { drag($0, section: .folders, id: folder.path) }
+                            onReorder: { drag($0, section: .folders, id: folder.path) },
+                            tint: folderTint(folder),
+                            look: iconLook
                         ) {
                             onQuickLink(folder.path)
                         }
@@ -437,7 +512,9 @@ struct CenterDividerView: View {
                     if networkVisible {
                         DividerButtonView(icon: "network", tooltip: L("network.connectToServer"),
                                           subtitle: labelText(L("quickLink.network"), short: L("quickLink.short.network"), mode: labelMode),
-                                          horizontal: rowLayout) {
+                                          horizontal: rowLayout,
+                                          tint: iconsColored ? Color(nsColor: TunnelIconTint.network.color) : nil,
+                                          look: iconLook) {
                             // Shared with the drive bar's globe button — see NetworkMenu.
                             let menu = NetworkMenu.build(onLocalNetwork: onLocalNetwork,
                                                          onConnectNetworkDrive: onConnectNetworkDriveAction,
@@ -463,7 +540,9 @@ struct CenterDividerView: View {
                                   subtitle: labelText(action.label, short: action.shortLabel,
                                                       mode: labelMode),
                                   horizontal: rowLayout,
-                                  onReorder: { drag($0, section: .actions, id: action.key) }) {
+                                  onReorder: { drag($0, section: .actions, id: action.key) },
+                                  tint: actionTint(action),
+                                  look: iconLook) {
                     run(action)
                 }
                 .accessibilityLabel(action.label)
@@ -543,7 +622,7 @@ struct CenterDividerView: View {
     private func moreButton(labelMode: LabelMode, action: @escaping () -> Void) -> some View {
         DividerButtonView(icon: "ellipsis.circle", tooltip: L("tunnel.more"),
                           subtitle: labelText(L("tunnel.more"), short: L("tunnel.more"), mode: labelMode),
-                          horizontal: rowLayout, action: action)
+                          horizontal: rowLayout, look: iconLook, action: action)
             .accessibilityLabel(L("tunnel.more"))
     }
 
@@ -608,20 +687,21 @@ struct CenterDividerView: View {
     /// Призрак взятой кнопки: та же кнопка, только поднятая, и мышь сквозь неё проходит.
     @ViewBuilder
     private func ghost(_ reorder: TunnelReorder, labelMode: LabelMode) -> some View {
-        let look: (icon: String, label: String, short: String)? = {
+        let look: (icon: String, label: String, short: String, tint: Color?)? = {
             switch reorder.section {
             case .folders:
                 return tunnel.folders.first { $0.path == reorder.id }
-                    .map { ($0.icon, $0.label, $0.shortLabel) }
+                    .map { ($0.icon, $0.label, $0.shortLabel, folderTint($0)) }
             case .actions:
                 return tunnel.actions.first { $0.key == reorder.id }
-                    .map { (actionIcon(for: $0), $0.label, $0.shortLabel) }
+                    .map { (actionIcon(for: $0), $0.label, $0.shortLabel, actionTint($0)) }
             }
         }()
         if let look {
             DividerButtonView(icon: look.icon, tooltip: "",
                               subtitle: labelText(look.label, short: look.short, mode: labelMode),
-                              horizontal: rowLayout, lifted: true) {}
+                              horizontal: rowLayout, lifted: true, tint: look.tint,
+                              look: iconLook) {}
                 .frame(width: CGFloat(centerDividerWidth), height: reorder.slotHeight)
                 .position(x: CGFloat(centerDividerWidth) / 2, y: reorder.ghostCenter)
                 .allowsHitTesting(false)

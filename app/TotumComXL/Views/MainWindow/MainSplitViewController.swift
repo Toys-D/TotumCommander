@@ -61,8 +61,15 @@ final class MainSplitViewController: NSViewController {
 
     // MARK: - Init
 
+    /// Папки и операции туннеля этого окна (у выдвижной панели — свои).
+    let tunnelStore: TunnelStore
+    /// Рамки кнопок туннеля и черта броска — свои у каждого окна.
+    let tunnelDrop = TunnelDropState()
+
     init(leftPanel: PanelViewModel, rightPanel: PanelViewModel,
-         leftTabs: PanelTabsViewModel, rightTabs: PanelTabsViewModel) {
+         leftTabs: PanelTabsViewModel, rightTabs: PanelTabsViewModel,
+         tunnelStore: TunnelStore = .shared) {
+        self.tunnelStore = tunnelStore
         self.leftPanelVM = leftPanel
         self.rightPanelVM = rightPanel
         self.leftTabsVM = leftTabs
@@ -117,16 +124,23 @@ final class MainSplitViewController: NSViewController {
         leftWidthConstraint = leftPanelVC.view.widthAnchor.constraint(equalToConstant: 500)
         leftWidthConstraint.priority = .defaultHigh
 
+        leftLeading = leftPanelVC.view.leadingAnchor.constraint(equalTo: container.leadingAnchor)
+        dividerAfterLeft = dividerHosting.leadingAnchor.constraint(equalTo: leftPanelVC.view.trailingAnchor)
+        // Туннель у одной панели: слева от неё или справа.
+        dividerAtLeading = dividerHosting.leadingAnchor.constraint(equalTo: container.leadingAnchor)
+        leftAfterDivider = leftPanelVC.view.leadingAnchor.constraint(equalTo: dividerHosting.trailingAnchor)
+        dividerToTrailing = dividerHosting.trailingAnchor.constraint(equalTo: container.trailingAnchor)
+
         NSLayoutConstraint.activate([
             // Left panel
             leftPanelVC.view.topAnchor.constraint(equalTo: container.topAnchor),
-            leftPanelVC.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            leftLeading,
             leftPanelVC.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             leftWidthConstraint,
 
             // Center divider — fixed width
             dividerHosting.topAnchor.constraint(equalTo: container.topAnchor),
-            dividerHosting.leadingAnchor.constraint(equalTo: leftPanelVC.view.trailingAnchor),
+            dividerAfterLeft,
             dividerHosting.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             dividerWidthConstraint,
 
@@ -139,7 +153,10 @@ final class MainSplitViewController: NSViewController {
 
         // Minimum widths
         leftPanelVC.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
-        rightPanelVC.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        rightMinimumWidth = rightPanelVC.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 200)
+        rightMinimumWidth.isActive = true
+        // Одна панель: левая до правого края, правая и разделитель сжимаются в ноль.
+        singlePanelTrailing = leftPanelVC.view.trailingAnchor.constraint(equalTo: container.trailingAnchor)
 
         self.view = container
     }
@@ -156,6 +173,10 @@ final class MainSplitViewController: NSViewController {
         // Set initial active panel
         leftPanelVC.isActivePanel = true
         rightPanelVC.isActivePanel = false
+
+        // Esc «в покое» — у выдвижной панели он её уводит (DrawerController).
+        leftPanelVC.onEscapeAtRest = { [weak self] in self?.onEscapeAtRest?() ?? false }
+        rightPanelVC.onEscapeAtRest = { [weak self] in self?.onEscapeAtRest?() ?? false }
 
         // Listen for panel focus changes
         leftPanelVC.onBecameActive = { [weak self] in
@@ -195,6 +216,7 @@ final class MainSplitViewController: NSViewController {
     override func observeValue(forKeyPath keyPath: String?, of object: Any?,
                                 change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
         if keyPath == "centerDividerWidth" {
+            guard tunnelPlace != .hidden else { return }
             let newWidth = resolvedDividerWidth()
             dividerWidthConstraint?.constant = newWidth
             applySplitRatio()
@@ -234,6 +256,13 @@ final class MainSplitViewController: NSViewController {
 
     // MARK: - ESC Monitor (close embedded panels)
 
+    /// Esc этого окна: нажат в нём самом или в его окошке рядом (выдвижная панель держит
+    /// просмотр и правку в отдельном окне — без этого Esc в правке там никто не ловил).
+    static func escIsOurs(from eventWindow: NSWindow?, window: NSWindow?, popup: NSWindow?) -> Bool {
+        guard let eventWindow else { return false }
+        return eventWindow === window || eventWindow === popup
+    }
+
     private func installEscMonitor() {
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             // ⌘] и ⌘[ из терминала — к следующему и предыдущему терминалу окна. По коду
@@ -245,10 +274,12 @@ final class MainSplitViewController: NSViewController {
                 return nil
             }
             guard let self, event.keyCode == 53 else { return event }
-            guard let window = self.view.window, event.window === window else { return event }
+            guard let window = self.view.window,
+                  Self.escIsOurs(from: event.window, window: window, popup: self.slotPopupWindow)
+            else { return event }
 
             // В редакторе открыт поиск — Esc закрывает его, а не редактор.
-            if EditorFindModel.closeVisible(in: window) { return nil }
+            if EditorFindModel.closeVisible(in: event.window) { return nil }
 
             // Close embedded editor first (has save dialog)
             if self.isEditorEmbedded {
@@ -288,7 +319,8 @@ final class MainSplitViewController: NSViewController {
             guard let self else { return event }
             switch event.type {
             case .leftMouseDown:
-                guard self.isMouseOverDivider(event) else { break }
+                // Одна панель — делить нечего: туннель не тянется и пропорций не сбрасывает.
+                guard !self.isSinglePanel, self.isMouseOverDivider(event) else { break }
                 let now = Date()
                 // Double-click detection (uses user-configured interval)
                 if now.timeIntervalSince(self.lastClickTime) < DoubleClickSettings.currentInterval {
@@ -371,7 +403,10 @@ final class MainSplitViewController: NSViewController {
             onPopUpMenu: { [weak self] menu in
                 guard let self, let event = NSApp.currentEvent else { return }
                 ContextPopupMenuController.shared.show(menu, for: event, in: self.dividerHosting)
-            }
+            },
+            singlePanel: isSinglePanel,
+            tunnel: tunnelStore,
+            drop: tunnelDrop
         )
     }
 
@@ -451,9 +486,74 @@ final class MainSplitViewController: NSViewController {
         return true
     }
 
+    // MARK: - Single Panel
+
+    /// Одна панель вместо двух — у выдвижной панели. Правая при этом жива, только спрятана.
+    private(set) var isSinglePanel = false
+
+    private var rightMinimumWidth: NSLayoutConstraint!
+    private var singlePanelTrailing: NSLayoutConstraint!
+    private var leftLeading: NSLayoutConstraint!
+    private var dividerAfterLeft: NSLayoutConstraint!
+    private var dividerAtLeading: NSLayoutConstraint!
+    private var leftAfterDivider: NSLayoutConstraint!
+    private var dividerToTrailing: NSLayoutConstraint!
+
+    /// Где туннель: между панелями, слева или справа от единственной — или его нет.
+    enum TunnelPlace: Equatable { case between, leading, trailing, hidden }
+    private(set) var tunnelPlace: TunnelPlace = .between
+
+    /// Вид туннеля — для проверок раскладки.
+    var tunnelHostView: NSView { dividerHosting }
+
+    /// Одна панель или две — без туннеля (так было до туннеля у выдвижной панели).
+    func setSinglePanel(_ single: Bool) {
+        setLayout(singlePanel: single, tunnel: single ? .hidden : .between)
+    }
+
+    /// Раскладка окна. У двух панелей туннель между ними или нет его; у одной — слева, справа
+    /// или нет.
+    func setLayout(singlePanel single: Bool, tunnel: TunnelPlace) {
+        loadViewIfNeeded()
+        var place = tunnel
+        if single && place == .between { place = .leading }
+        if !single && (place == .leading || place == .trailing) { place = .between }
+        guard single != isSinglePanel || place != tunnelPlace else { return }
+        isSinglePanel = single
+        tunnelPlace = place
+        if single { setActivePanel(.left) }
+        rightPanelVC.view.isHidden = single
+        dividerHosting.isHidden = place == .hidden
+        dividerWidthConstraint.constant = place == .hidden ? 0 : resolvedDividerWidth()
+
+        // Сначала снять всё, что меняется, и только потом поставить нужное — иначе на миг два
+        // набора правил спорят, и система пишет в журнал «не могу выполнить».
+        NSLayoutConstraint.deactivate([leftWidthConstraint, rightMinimumWidth, singlePanelTrailing,
+                                       leftLeading, dividerAfterLeft, dividerAtLeading,
+                                       leftAfterDivider, dividerToTrailing])
+        var active: [NSLayoutConstraint]
+        switch (single, place) {
+        case (false, _):
+            active = [leftLeading, dividerAfterLeft, leftWidthConstraint, rightMinimumWidth]
+        case (true, .leading):
+            active = [dividerAtLeading, leftAfterDivider, singlePanelTrailing]
+        case (true, .trailing):
+            active = [leftLeading, dividerAfterLeft, dividerToTrailing]
+        default:
+            active = [leftLeading, dividerAfterLeft, singlePanelTrailing]
+        }
+        NSLayoutConstraint.activate(active)
+        if !single { applySplitRatio() }
+        // Туннель одной панели — без обмена и пропорций: менять не с кем.
+        dividerHosting.rootView = makeDividerRootView()
+        view.needsLayout = true
+    }
+
     // MARK: - Active Panel
 
     func setActivePanel(_ side: PanelSide) {
+        // Спрятанную панель не выбрать — ни Tab, ни щелчком: клавиши ушли бы в невидимое.
+        if isSinglePanel && side == .right { return }
         guard activePanel != side else { return }
         activePanel = side
         leftPanelVC.isActivePanel = (side == .left)
@@ -512,6 +612,78 @@ final class MainSplitViewController: NSViewController {
     private(set) var isViewerEmbedded = false
     private var embeddedViewerHosting: NSView?
 
+    /// Где встать окошку просмотра. Задано — просмотр и правка открываются окошком рядом с
+    /// окном (выдвижная панель), а не на месте второй панели.
+    var viewerPopupFrame: (() -> NSRect?)?
+    /// Esc, который ничто в окне не взяло. Задаёт выдвижная панель: ей он — «уехать».
+    var onEscapeAtRest: (() -> Bool)?
+    /// Окошко рядом с окном, пока в нём что-то есть: просмотр или правка. Оно одно — «Править»
+    /// в просмотре меняет в нём содержимое, а не открывает второе.
+    private(set) var slotPopupWindow: DrawerPreviewPopup?
+    /// Окошко, пока в нём просмотр.
+    var viewerPopupWindow: DrawerPreviewPopup? { isViewerEmbedded ? slotPopupWindow : nil }
+    private var viewerPopupClickMonitor: Any?
+    /// Место освобождают, чтобы тут же занять снова: окошко при этом не закрывается.
+    private var handingOverSlot = false
+
+    /// Щелчок, который закрывает окошко просмотра: нажатие в самом окне (по списку,
+    /// туннелю, заголовку). Щелчки в самом окошке его не закрывают. Правку щелчок по списку
+    /// не закрывает: в ней может быть несохранённое.
+    func closesViewerPopup(for event: NSEvent) -> Bool {
+        guard viewerPopupWindow != nil, let window = view.window else { return false }
+        return event.window === window
+    }
+
+    /// Положить содержимое в окошко рядом с окном. false — окошка у этого окна нет (главное
+    /// окно): место содержимого — вторая панель.
+    private func placeInSlotPopup(_ hosting: NSView, takesKeyboard: Bool) -> Bool {
+        guard let frame = viewerPopupFrame?(), let window = view.window else { return false }
+        if let popup = slotPopupWindow {
+            let hadKeyboard = popup.isKeyWindow
+            popup.setContent(hosting, takesKeyboard: takesKeyboard)
+            // Просмотр вернулся на место правки: клавиатура — обратно списку.
+            if hadKeyboard, !takesKeyboard { window.makeKey() }
+        } else {
+            let popup = DrawerPreviewPopup(content: hosting, frame: frame, takesKeyboard: takesKeyboard)
+            window.addChildWindow(popup, ordered: .above)
+            slotPopupWindow = popup
+        }
+        if takesKeyboard { slotPopupWindow?.makeKey() }
+        return true
+    }
+
+    /// Убрать окошко, когда в нём ничего не осталось.
+    private func closeSlotPopupIfEmpty() {
+        guard let popup = slotPopupWindow, !handingOverSlot,
+              !isViewerEmbedded, !isEditorEmbedded else { return }
+        let hadKeyboard = popup.isKeyWindow
+        popup.parent?.removeChildWindow(popup)
+        popup.orderOut(nil)
+        slotPopupWindow = nil
+        if hadKeyboard { view.window?.makeKey() }
+    }
+
+    /// Освободить место под новое содержимое, не закрывая окошко.
+    private func handOverSlot(_ body: () -> Void) {
+        let before = handingOverSlot
+        handingOverSlot = true
+        body()
+        handingOverSlot = before
+    }
+
+    /// Окно спрятали или показали (выдвижная панель): окошко с правкой уходит и возвращается
+    /// вместе с ним. Сама правка остаётся открытой — несохранённое не теряется.
+    func setSlotPopupShown(_ shown: Bool) {
+        guard let popup = slotPopupWindow, let window = view.window else { return }
+        if shown {
+            if let frame = viewerPopupFrame?() { popup.setFrame(frame, display: false) }
+            if popup.parent == nil { window.addChildWindow(popup, ordered: .above) }
+        } else {
+            popup.parent?.removeChildWindow(popup)
+            popup.orderOut(nil)
+        }
+    }
+
     /// Чем открыть просмотр заново — чтобы вернуть его на место после правки.
     private struct ViewerRequest {
         let viewModel: PanelViewModel
@@ -559,7 +731,8 @@ final class MainSplitViewController: NSViewController {
         let viewModel = request.viewModel
         let useNativeQL = request.useNativeQL
         let operations = request.operations
-        closeEmbeddedViewer()
+        // Окошко (если оно есть) остаётся: в него сейчас же встанет новый просмотр.
+        handOverSlot { closeEmbeddedViewer() }
         currentViewer = request
 
         let onClose: () -> Void = { [weak self] in
@@ -582,6 +755,26 @@ final class MainSplitViewController: NSViewController {
 
         hostingView.translatesAutoresizingMaskIntoConstraints = false
 
+        // Окошком рядом с окном: панели и туннель остаются на месте.
+        if placeInSlotPopup(hostingView, takesKeyboard: false) {
+            viewerPopupClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if self?.closesViewerPopup(for: event) == true { self?.closeEmbeddedViewer() }
+                }
+                return event
+            }
+            embeddedViewerHosting = hostingView
+            isViewerEmbedded = true
+            return
+        }
+
+        putInPlaceOfInactivePanel(hostingView)
+        embeddedViewerHosting = hostingView
+        isViewerEmbedded = true
+    }
+
+    /// Главное окно: содержимое встаёт на место неактивной панели.
+    private func putInPlaceOfInactivePanel(_ hostingView: NSView) {
         let inactiveVC = activePanel == .left ? rightPanelVC! : leftPanelVC!
         inactiveVC.view.isHidden = true
 
@@ -593,19 +786,22 @@ final class MainSplitViewController: NSViewController {
             hostingView.leadingAnchor.constraint(equalTo: inactiveVC.view.leadingAnchor),
             hostingView.trailingAnchor.constraint(equalTo: inactiveVC.view.trailingAnchor),
         ])
-
-        embeddedViewerHosting = hostingView
-        isViewerEmbedded = true
     }
 
     func closeEmbeddedViewer() {
         currentViewer = nil
         guard isViewerEmbedded else { return }
+        if let monitor = viewerPopupClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            viewerPopupClickMonitor = nil
+        }
         embeddedViewerHosting?.removeFromSuperview()
         embeddedViewerHosting = nil
         leftPanelVC.view.isHidden = false
-        rightPanelVC.view.isHidden = false
+        // Одна панель — вторая остаётся спрятанной.
+        rightPanelVC.view.isHidden = isSinglePanel
         isViewerEmbedded = false
+        closeSlotPopupIfEmpty()
         // Return focus to the active panel
         activePanelVC.claimFirstResponder()
     }
@@ -619,11 +815,16 @@ final class MainSplitViewController: NSViewController {
     private var embeddedEditorIsDirty = false
     /// Печать встроенного редактора — её кладёт сам редактор (Monaco или RTF).
     private let embeddedEditorPrint = PrintHandle()
+    /// Закрытие встроенного редактора с вопросом — тоже от него самого, своё у каждой правки.
+    private var embeddedEditorCloser: EditorCloseHandle?
 
     /// Клавиатура сейчас у встроенного редактора.
     var embeddedEditorHasKeyboard: Bool {
-        guard isEditorEmbedded, let hosting = embeddedEditorHosting,
-              let responder = view.window?.firstResponder as? NSView else { return false }
+        guard isEditorEmbedded, let hosting = embeddedEditorHosting, let window = hosting.window,
+              let responder = window.firstResponder as? NSView else { return false }
+        // Правка в окошке рядом (выдвижная панель): клавиатура у неё, только пока окошко
+        // ключевое — щёлкнули по списку, и она уже у списка.
+        if window !== view.window, !window.isKeyWindow { return false }
         return responder.isDescendant(of: hosting)
     }
 
@@ -638,8 +839,7 @@ final class MainSplitViewController: NSViewController {
     func showEmbeddedEditor(filePath: String,
                             source: EditorDocumentSource = .fileSystem,
                             operations: FileOperationsService? = nil) {
-        stepViewerAsideForEditor()
-        closeEmbeddedEditor()
+        clearSlotForEditor()
 
         let onClose: () -> Void = { [weak self] in
             self?.closeEmbeddedEditor()
@@ -648,34 +848,20 @@ final class MainSplitViewController: NSViewController {
         embeddedEditorPath = filePath
         embeddedEditorSource = source
         embeddedEditorIsDirty = false
+        let closer = EditorCloseHandle()
+        embeddedEditorCloser = closer
         let editor = EmbeddedEditorPanel(filePath: filePath, source: source,
                                          operations: operations, onClose: onClose,
                                          onDirtyChange: { [weak self] in self?.embeddedEditorIsDirty = $0 },
-                                         printHandle: embeddedEditorPrint)
+                                         printHandle: embeddedEditorPrint, closeHandle: closer)
         let hostingView = NSHostingView(rootView: editor.focusEffectDisabled())
-        hostingView.translatesAutoresizingMaskIntoConstraints = false
-
-        let inactiveVC = activePanel == .left ? rightPanelVC! : leftPanelVC!
-        inactiveVC.view.isHidden = true
-
-        view.addSubview(hostingView)
-
-        NSLayoutConstraint.activate([
-            hostingView.topAnchor.constraint(equalTo: inactiveVC.view.topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: inactiveVC.view.bottomAnchor),
-            hostingView.leadingAnchor.constraint(equalTo: inactiveVC.view.leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: inactiveVC.view.trailingAnchor),
-        ])
-
-        embeddedEditorHosting = hostingView
-        isEditorEmbedded = true
+        placeEditor(hostingView)
     }
 
     /// Embed the native RTF editor (NSTextView) instead of Monaco, for .rtf/.rtfd files.
     /// Shares the same panel slot and close path as the Monaco editor.
     func showEmbeddedRTFEditor(filePath: String) {
-        stepViewerAsideForEditor()
-        closeEmbeddedEditor()
+        clearSlotForEditor()
 
         let onClose: () -> Void = { [weak self] in
             self?.closeEmbeddedEditor()
@@ -684,24 +870,33 @@ final class MainSplitViewController: NSViewController {
         embeddedEditorPath = filePath
         embeddedEditorSource = .fileSystem
         embeddedEditorIsDirty = false
+        let closer = EditorCloseHandle()
+        embeddedEditorCloser = closer
         let editor = RTFEditorPanel(filePath: filePath, onClose: onClose,
                                     onDirtyChange: { [weak self] in self?.embeddedEditorIsDirty = $0 },
-                                    printHandle: embeddedEditorPrint)
+                                    printHandle: embeddedEditorPrint, closeHandle: closer)
         let hostingView = NSHostingView(rootView: editor.focusEffectDisabled())
+        placeEditor(hostingView)
+    }
+
+    /// Освободить место под правку: просмотр отступает (и вернётся), прежняя правка
+    /// закрывается. Окошко рядом с окном при этом остаётся — в него встанет правка.
+    private func clearSlotForEditor() {
+        handOverSlot {
+            stepViewerAsideForEditor()
+            closeEmbeddedEditor()
+            // Прежняя правка, закрываясь, могла вернуть свой просмотр — он отступает снова.
+            stepViewerAsideForEditor()
+        }
+    }
+
+    /// Поставить правку: у выдвижной панели — в окошко рядом (и дать ему клавиатуру), в
+    /// главном окне — на место неактивной панели.
+    private func placeEditor(_ hostingView: NSView) {
         hostingView.translatesAutoresizingMaskIntoConstraints = false
-
-        let inactiveVC = activePanel == .left ? rightPanelVC! : leftPanelVC!
-        inactiveVC.view.isHidden = true
-
-        view.addSubview(hostingView)
-
-        NSLayoutConstraint.activate([
-            hostingView.topAnchor.constraint(equalTo: inactiveVC.view.topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: inactiveVC.view.bottomAnchor),
-            hostingView.leadingAnchor.constraint(equalTo: inactiveVC.view.leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: inactiveVC.view.trailingAnchor),
-        ])
-
+        if !placeInSlotPopup(hostingView, takesKeyboard: true) {
+            putInPlaceOfInactivePanel(hostingView)
+        }
         embeddedEditorHosting = hostingView
         isEditorEmbedded = true
     }
@@ -719,8 +914,9 @@ final class MainSplitViewController: NSViewController {
         embeddedEditorHosting?.removeFromSuperview()
         embeddedEditorHosting = nil
         embeddedEditorPrint.action = nil
+        embeddedEditorCloser = nil
         leftPanelVC.view.isHidden = false
-        rightPanelVC.view.isHidden = false
+        rightPanelVC.view.isHidden = isSinglePanel
         isEditorEmbedded = false
         embeddedEditorPath = nil
         embeddedEditorIsDirty = false
@@ -732,17 +928,40 @@ final class MainSplitViewController: NSViewController {
         viewerBehindEditor = nil
         if let pending {
             pending()
+            closeSlotPopupIfEmpty()
             return
         }
         if let waiting, PanelSlot.restoresViewer(steppedAside: true) {
             openViewerNow(waiting)
             return
         }
+        closeSlotPopupIfEmpty()
         // Return keyboard focus to the active panel (Monaco's WKWebView held it) — same as the
         // embedded viewer. The async tick lets the WebView release first responder first.
         DispatchQueue.main.async { [weak self] in
             self?.activePanelVC.claimFirstResponder()
         }
+    }
+
+    /// Во встроенной правке есть что терять: несохранённый текст или правка, не дошедшая до
+    /// архива. Об этом спрашивают перед выходом из программы (UnsavedOnQuit) — и про правку
+    /// в окошке выдвижной панели тоже, даже когда панель спрятана и окошка не видно.
+    var embeddedEditorHasUnsaved: Bool {
+        guard isEditorEmbedded else { return false }
+        return embeddedEditorCloser?.hasUnsaved?() ?? embeddedEditorIsDirty
+    }
+
+    /// Закрыть встроенную правку её собственным путём — с вопросом про несохранённое — и
+    /// дождаться ответа. false — она осталась открыта: человек ответил «Отмена» или сохранить
+    /// не вышло.
+    func closeEmbeddedEditorAsking() async -> Bool {
+        guard isEditorEmbedded else { return true }
+        guard let close = embeddedEditorCloser?.close else {
+            // Редактор ещё не показался — править в нём было нечего.
+            closeEmbeddedEditor()
+            return true
+        }
+        return await close()
     }
 
     /// Path of the embedded editor's file if it has unsaved changes and lives on the given volume
@@ -794,16 +1013,16 @@ final class TunnelDropHostingView: NSHostingView<CenterDividerView> {
     func tunnelMenu(for event: NSEvent) -> NSMenu {
         let local = convert(event.locationInWindow, from: nil)
         let fromTop = isFlipped ? local.y : bounds.height - local.y
-        let geometry = TunnelDropState.shared
-        let store = TunnelStore.shared
+        let geometry = rootView.drop
+        let store = rootView.tunnel
         if let index = geometry.folderSlots.firstIndex(where: { $0.minY <= fromTop && fromTop <= $0.maxY }),
            store.folders.indices.contains(index) {
             return TunnelContextMenu.folder(store.folders[index],
-                                            activePanelPath: rootView.activePanelPath)
+                                            activePanelPath: rootView.activePanelPath, store: store)
         }
         if let index = geometry.actionSlots.firstIndex(where: { $0.minY <= fromTop && fromTop <= $0.maxY }),
            store.actions.indices.contains(index) {
-            return TunnelContextMenu.action(store.actions[index])
+            return TunnelContextMenu.action(store.actions[index], store: store)
         }
         return TunnelContextMenu.split(for: rootView)
     }
@@ -838,22 +1057,22 @@ final class TunnelDropHostingView: NSHostingView<CenterDividerView> {
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
-        TunnelDropState.shared.insertionIndex = nil
+        rootView.drop.insertionIndex = nil
     }
 
     override func draggingEnded(_ sender: NSDraggingInfo) {
-        TunnelDropState.shared.insertionIndex = nil
+        rootView.drop.insertionIndex = nil
         carried = []
     }
 
     /// Куда бросили, там папка и стоит; несколько — одна под другой, начиная с места броска.
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        defer { TunnelDropState.shared.insertionIndex = nil }
+        defer { rootView.drop.insertionIndex = nil }
         let folders = carried.isEmpty ? droppedFolders(sender) : carried
         guard !folders.isEmpty else { return false }
         var index = insertionIndex(for: sender)
         var added = false
-        for url in folders where TunnelStore.shared.addFolder(path: url.path, at: index) {
+        for url in folders where rootView.tunnel.addFolder(path: url.path, at: index) {
             added = true
             index += 1
         }
@@ -864,13 +1083,13 @@ final class TunnelDropHostingView: NSHostingView<CenterDividerView> {
     private func insertionIndex(for info: NSDraggingInfo) -> Int {
         let local = convert(info.draggingLocation, from: nil)
         let fromTop = isFlipped ? local.y : bounds.height - local.y
-        return TunnelDrop.insertionIndex(y: fromTop, slots: TunnelDropState.shared.folderSlots)
+        return TunnelDrop.insertionIndex(y: fromTop, slots: rootView.drop.folderSlots)
     }
 
     private func showInsertion(for info: NSDraggingInfo) {
         let index = insertionIndex(for: info)
-        if TunnelDropState.shared.insertionIndex != index {
-            TunnelDropState.shared.insertionIndex = index
+        if rootView.drop.insertionIndex != index {
+            rootView.drop.insertionIndex = index
         }
     }
 

@@ -187,6 +187,10 @@ struct RemoteConnection: Identifiable, Codable, Hashable {
            let service = RcloneCloudService.popular.first(where: { $0.type == cloudService }) {
             return service.title
         }
+        // «Другое облако» — Mega, Koofr: название помнит список хранилищ rclone.
+        if proto == .rclone, let title = RcloneBackendCatalog.rememberedTitle(forType: cloudService) {
+            return title
+        }
         return proto.displayName
     }
 
@@ -212,5 +216,14 @@ struct RemoteConnection: Identifiable, Codable, Hashable {
         let addr = "\(kindTitle): \(displayAddress)"
         if label.isEmpty { return addr }
         return "\(label) (\(addr))"
+    }
+}
+
+extension RemoteConnection {
+    /// Подключение к облаку, доступ к которому уже получен. Зовётся своим именем («Google
+    /// Drive 2»), а не именем службы: два аккаунта одного облака в «Подключениях» иначе не
+    /// различить.
+    static func cloud(name: String, service: RcloneCloudService) -> RemoteConnection {
+        RemoteConnection(label: name, proto: .rclone, rcloneRemote: name, cloudService: service.type)
     }
 }

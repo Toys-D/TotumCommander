@@ -6,6 +6,8 @@ struct PanelTabsBarView: View {
     let onNewTab: () -> Void
     let onSelectTab: (Int) -> Void
     let onCloseTab: (Int) -> Void
+    var onCloseOthers: (Int) -> Void = { _ in }
+    var onCloseAllUnpinned: () -> Void = {}
     /// The favourites, dropped from the star beside the plus.
     var onShowFavorites: () -> Void = {}
     var currentViewModeRaw: String = ""
@@ -73,8 +75,8 @@ struct PanelTabsBarView: View {
                                 onSelect: { onSelectTab(index) },
                                 onClose: canClose(tab: tab) ? { onCloseTab(index) } : nil,
                                 onTogglePin: { tabsVM.togglePin(at: index) },
-                                onCloseOthers: { tabsVM.closeOthers(keeping: index); reloadAfterBulkClose() },
-                                onCloseAllUnpinned: { tabsVM.closeAllUnpinned(); reloadAfterBulkClose() },
+                                onCloseOthers: { onCloseOthers(index) },
+                                onCloseAllUnpinned: { onCloseAllUnpinned() },
                                 onDragStart: {
                                     dragSourceIndex = index
                                     dragTargetIndex = nil
@@ -160,10 +162,6 @@ struct PanelTabsBarView: View {
 
     private func canClose(tab: PanelTab) -> Bool {
         !tab.pinned && tabsVM.tabs.count > 1
-    }
-
-    private func reloadAfterBulkClose() {
-        onSelectTab(tabsVM.activeIndex)
     }
 }
 

@@ -74,11 +74,7 @@ final class GridLinesTests: XCTestCase {
         XCTAssertEqual(vertical, [NSRect(x: 199.5, y: 0, width: 1, height: 60),
                                   NSRect(x: 399.5, y: 0, width: 1, height: 60)])
 
-        // С промежутком: горизонтальные линии шагают на ширину + промежуток и в него не заходят,
-        // вертикальная стоит посередине промежутка.
-        let gapped = GridLines.brief(itemCount: 7, rowsPerColumn: 3, itemWidth: 200, itemHeight: 20,
-                                     columnGap: 10, style: .init(horizontal: true))
-        XCTAssertEqual(gapped[3], NSRect(x: 210, y: 19.5, width: 200, height: 1))
+        // С промежутком вертикальная стоит посередине промежутка.
         XCTAssertEqual(GridLines.brief(itemCount: 7, rowsPerColumn: 3, itemWidth: 200, itemHeight: 20,
                                        columnGap: 10, style: .init(vertical: true)).first,
                        NSRect(x: 204.5, y: 0, width: 1, height: 60))
@@ -87,6 +83,28 @@ final class GridLinesTests: XCTestCase {
                                       style: .init(vertical: true)).isEmpty, "одна колонка — вертикальных нет")
         XCTAssertTrue(GridLines.brief(itemCount: 0, rowsPerColumn: 3, itemWidth: 200, itemHeight: 20,
                                       style: .init(vertical: true, horizontal: true)).isEmpty, "пусто — ничего")
+    }
+
+    /// Промежуток между столбцами линию не рвёт: строка тянется через него к соседней
+    /// колонке, по половине промежутка с каждой стороны — встык. Где у соседа справа строки
+    /// нет (последняя колонка неполная), линия кончается у своей колонки. Сам промежуток —
+    /// любой, какой выставлен в настройках.
+    func test_краткийРежим_линииСквозьПромежуток() {
+        for gap: CGFloat in [10, 24] {
+            let lines = GridLines.brief(itemCount: 7, rowsPerColumn: 3, itemWidth: 200, itemHeight: 20,
+                                        columnGap: gap, style: .init(horizontal: true))
+            let pitch = 200 + gap
+            XCTAssertEqual(lines[0], NSRect(x: 0, y: 19.5, width: 200 + gap / 2, height: 1),
+                           "первая колонка: слева не тянется, справа — до середины промежутка")
+            XCTAssertEqual(lines[3], NSRect(x: pitch - gap / 2, y: 19.5, width: 200 + gap, height: 1),
+                           "средняя колонка с соседом справа — в обе стороны")
+            XCTAssertEqual(lines[0].maxX, lines[3].minX, "встык, без разрыва (промежуток \(gap))")
+            XCTAssertEqual(lines[3].maxX, lines[6].minX, "встык и со следующей колонкой")
+            XCTAssertEqual(lines[4], NSRect(x: pitch - gap / 2, y: 39.5, width: 200 + gap / 2, height: 1),
+                           "справа строки нет — дальше своей колонки не идёт")
+            XCTAssertEqual(lines[6], NSRect(x: 2 * pitch - gap / 2, y: 19.5, width: 200 + gap / 2, height: 1),
+                           "последняя колонка: за правый край не тянется")
+        }
     }
 
     // MARK: - Какого цвета
@@ -176,5 +194,69 @@ final class GridLinesTests: XCTestCase {
         XCTAssertLessThan(red(on.rep, x: 100, y: belowLast, scale: on.scale), 0.05, "ниже последней строки — нет")
         XCTAssertLessThan(red(on.rep, x: on.boundary - 0.5, y: on.row0.midY, scale: on.scale), 0.05,
                           "вертикальной без её выключателя нет")
+    }
+
+    // MARK: - Краткий режим по пикселям
+
+    private final class BriefItems: NSObject, NSCollectionViewDataSource {
+        let count: Int
+        init(_ count: Int) { self.count = count }
+        func numberOfSections(in collectionView: NSCollectionView) -> Int { 1 }
+        func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { count }
+        func collectionView(_ collectionView: NSCollectionView,
+                            itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+            let item = NSCollectionViewItem()
+            item.view = NSView()
+            return item
+        }
+    }
+
+    /// Настоящий список краткого режима: линия под строкой проходит и сквозь промежуток между
+    /// столбцами, при любом промежутке; у неполной последней колонки — нет. Картинка — в
+    /// FCXL_LOOK_DIR.
+    func test_краткийРежим_линияСквозьПромежутокНаЭкране() throws {
+        for gap: CGFloat in [16, 40] {
+            let itemWidth: CGFloat = 200, itemHeight: CGFloat = 24, rows = 4
+            let frame = NSRect(x: 0, y: 0, width: 3 * itemWidth + 2 * gap, height: CGFloat(rows) * itemHeight)
+            let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            let layout = BriefFlowLayout()
+            layout.itemSize = NSSize(width: itemWidth, height: itemHeight)
+            layout.columnGap = gap
+            let list = BriefCollectionView(frame: frame)
+            list.collectionViewLayout = layout
+            list.backgroundColors = [.clear]           // как в панели: список прозрачный
+            let items = BriefItems(10)                    // колонки 4, 4, 2
+            list.dataSource = items
+            window.contentView = list
+            list.reloadData(); list.layoutSubtreeIfNeeded()
+            list.alternateRowHeight = itemHeight
+            list.alternateRowCount = rows
+            list.gridItemWidth = itemWidth
+            list.gridColumnGap = gap
+            list.gridLineColor = .red
+            list.gridStyle = .init(horizontal: true)
+
+            let rep = try XCTUnwrap(list.bitmapImageRepForCachingDisplay(in: list.bounds))
+            list.cacheDisplay(in: list.bounds, to: rep)
+            withExtendedLifetime(items) {}
+            let scale = CGFloat(rep.pixelsWide) / frame.width
+            if let dir = ProcessInfo.processInfo.environment["FCXL_LOOK_DIR"],
+               let png = rep.representation(using: .png, properties: [:]) {
+                try png.write(to: URL(fileURLWithPath: dir + "/brief-grid-gap-\(Int(gap)).png"))
+            }
+            // Перевёрнутые координаты списка: строка 0 сверху, её нижняя кромка — y = itemHeight.
+            let under = itemHeight - 0.5
+            for x in [itemWidth + 1, itemWidth + gap / 2, itemWidth + gap - 1] {
+                XCTAssertGreaterThan(red(rep, x: x, y: under, scale: scale), 0.9,
+                                     "промежуток \(gap), x \(x): линия не рвётся между первой и второй колонкой")
+            }
+            XCTAssertGreaterThan(red(rep, x: 2 * itemWidth + gap + gap / 2, y: under, scale: scale), 0.9,
+                                 "и между второй и третьей")
+            let row3 = 3 * itemHeight + itemHeight - 0.5
+            XCTAssertLessThan(red(rep, x: 2 * itemWidth + gap + gap / 2 + 2, y: row3, scale: scale), 0.05,
+                              "в третьей колонке четвёртой строки нет — в правую половину промежутка линия не идёт")
+            XCTAssertLessThan(red(rep, x: itemWidth + gap / 2, y: itemHeight / 2, scale: scale), 0.05,
+                              "посреди строки в промежутке — пусто")
+        }
     }
 }

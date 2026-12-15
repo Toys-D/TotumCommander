@@ -87,6 +87,8 @@ struct UnifiedFileViewer: View {
     /// Чем показывать файл, о котором молчит имя (HEAD, config, index из .git), — по его
     /// первым байтам (contentMode). Для одного файла: того, что сейчас на экране.
     @State private var sniffed: SniffedMode?
+    /// Файл из облака, программу которого уже разбудили (или проверили) перед чтением.
+    @State private var cloudReadyPath: String?
     /// Кнопка «в конец» / «в начало» над текстом, Markdown и страницей HTML.
     @StateObject private var scrollJump = ScrollJumpController()
     /// Поиск по тексту показанного (ViewerFind): полоса под шапкой, движок — по режиму.
@@ -2568,6 +2570,28 @@ struct UnifiedFileViewer: View {
             return
         }
 
+        // Файл из облака, программа которого спит или не стоит: сначала разбудить её (или
+        // сразу сказать, что её нет), потом читать. Иначе чтение висело минуту и кончалось
+        // «Operation timed out», а прежде — вылетом.
+        if cloudReadyPath != item.path, let provider = CloudAppStatus.provider(for: item.path),
+           CloudAppStatus.state(of: provider) != .running {
+            isLoading = true
+            let path = item.path
+            loadTask = Task {
+                let missing = await CloudAppStatus.prepare(paths: [path])
+                if Task.isCancelled { return }
+                if let missing {
+                    isLoading = false
+                    loadError = L("cloud.app.fileReason", (path as NSString).lastPathComponent,
+                                  L("cloud.app.reason.notInstalled", missing.title, missing.title))
+                    return
+                }
+                cloudReadyPath = path
+                startLoadingPreview()
+            }
+            return
+        }
+
         // Имя молчит — сначала заглянуть в начало файла, потом показывать.
         if forcedMode == nil, needsSniff, sniffedMode == nil {
             isLoading = true
@@ -2662,7 +2686,7 @@ struct UnifiedFileViewer: View {
                     }
                 } catch {
                     if Task.isCancelled { return }
-                    loadError = error.localizedDescription
+                    loadError = CloudAppStatus.describe(error, path: filePath)
                 }
                 isLoading = false
             }
@@ -2676,7 +2700,7 @@ struct UnifiedFileViewer: View {
                     hexFind.data = data
                 } catch {
                     if Task.isCancelled { return }
-                    loadError = error.localizedDescription
+                    loadError = CloudAppStatus.describe(error, path: filePath)
                 }
                 isLoading = false
             }
@@ -2771,7 +2795,7 @@ struct UnifiedFileViewer: View {
                     reader = try FCXLDjVuReader(path: filePath)
                 } catch {
                     await MainActor.run {
-                        loadError = error.localizedDescription
+                        loadError = CloudAppStatus.describe(error, path: filePath)
                         isLoading = false
                     }
                     return
@@ -2797,7 +2821,7 @@ struct UnifiedFileViewer: View {
                         player.play()
                     } catch {
                         if Task.isCancelled { return }
-                        loadError = error.localizedDescription
+                        loadError = CloudAppStatus.describe(error, path: filePath)
                     }
                     isLoading = false
                 }

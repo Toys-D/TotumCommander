@@ -141,6 +141,29 @@ final class DialogService {
         return result.buttonIndex == 1
     }
 
+    /// Согласие на постоянное изменение в системе (запись в объекты входа и подобное) —
+    /// только щелчком по кнопке. Главной кнопки нет, поэтому Enter и Esc отвечают «нет»:
+    /// такой вопрос всплывает сам, и клавиша, нажатая для другого окна, ничего не включит.
+    /// Так же ведут себя системные запросы доступа. Returns true when allowed.
+    func showConsent(title: String, message: String,
+                     allowTitle: String, declineTitle: String) -> Bool {
+        let result = FCXLMessageDialog.run(Self.consentConfig(
+            title: title, message: message, allowTitle: allowTitle, declineTitle: declineTitle))
+        return result.buttonIndex == 1
+    }
+
+    nonisolated static func consentConfig(title: String, message: String,
+                                          allowTitle: String, declineTitle: String) -> FCXLMessageConfig {
+        FCXLMessageConfig(
+            title: title,
+            message: message,
+            buttons: [
+                FCXLMessageButton(title: declineTitle, kind: .normal),
+                FCXLMessageButton(title: allowTitle, kind: .normal)
+            ]
+        )
+    }
+
     /// Confirmation with a custom (destructive-styled) primary button.
     func showDestructiveConfirmation(title: String, message: String,
                                      confirmTitle: String,
@@ -186,6 +209,14 @@ final class DialogService {
         // Согласие — всегда вторая кнопка; Escape и «Отмена» — отказ.
         FCXLMessageDialog.run(Self.serverTrustDialog(for: challenge, server: server))
             .buttonIndex == 1
+    }
+
+    /// Вопрос редактора про несохранённый текст — один на все редакторы (окно, встроенный,
+    /// RTF) и на оба случая: редактор закрывают или программа выходит. Файл назван всегда:
+    /// у спрятанной выдвижной панели правки не видно.
+    func askToSaveChanges(fileName: String) -> SaveChangesDecision {
+        showSaveChangesConfirmation(title: L("editor.saveChanges.title"),
+                                    message: "«\(fileName)»: " + L("editor.saveChanges.message"))
     }
 
     func showSaveChangesConfirmation(title: String, message: String) -> SaveChangesDecision {
@@ -440,13 +471,18 @@ final class DialogService {
         let sendToQueue: Bool
     }
 
+    /// `hiddenPanelNote` — вторая панель не видна (одна панель): окно показывается, даже если
+    /// подтверждение выключено, и приписка объясняет, почему и откуда папка.
     func showCopyMoveDialog(
         items: [FileItem],
         defaultDestination: String,
-        isCopy: Bool
+        isCopy: Bool,
+        hiddenPanelNote: TransferDestination.Note? = nil
     ) -> CopyMoveDialogResult? {
         // If user chose "don't show", return default destination immediately
-        if UserDefaults.standard.bool(forKey: Self.skipCopyMoveDialogKey) {
+        let ask = TransferDestination.Ask(destination: defaultDestination, note: hiddenPanelNote)
+        if !TransferDestination.showsDialog(
+            confirmationOff: UserDefaults.standard.bool(forKey: Self.skipCopyMoveDialogKey), ask: ask) {
             return CopyMoveDialogResult(destinationPath: defaultDestination, renamedFileName: nil,
                                         sendToQueue: false)
         }
@@ -460,7 +496,8 @@ final class DialogService {
                 session: session,
                 items: items,
                 defaultDestination: defaultDestination,
-                isCopy: isCopy
+                isCopy: isCopy,
+                note: hiddenPanelNote?.text
             )
         }
         guard let selection else { return nil }

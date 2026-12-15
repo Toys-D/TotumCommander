@@ -14,11 +14,11 @@ private final class ArrowCursorView: NSView {
 @MainActor
 final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
     private let identifier: UUID
-    private var source: EditorDocumentSource
-    private var currentPath: String
+    /// Путь, с которым окно открыли, — заголовок, пока вкладок нет.
+    private let initialPath: String
     private let onClose: (UUID) -> Void
     private let operations: FileOperationsService
-    private var monaco: MonacoEditorController!
+    private(set) var monaco: MonacoEditorController!
     /// Вид текста — общая полоса редактора (EditorToolbar), одна на все вкладки окна.
     private let viewOptions = EditorViewOptions()
     private var statusLabel: NSTextField?
@@ -26,28 +26,15 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
     private var bypassCloseValidation = false
     private var keyMonitor: Any?
 
-    // Tab support
-    private struct Tab {
-        let path: String
-        var source: EditorDocumentSource
-        var content: String = ""
-        var lastSaved: String = ""
-        var language: String = "plaintext"
-        /// How the file's bytes were written — encoding and byte-order mark — so a save writes
-        /// it back the same way instead of silently converting everything to UTF-8.
-        var encoding: TextFileEncoding = .utf8
-        /// Set when a save couldn't write the file's own bytes back: it didn't load, or its
-        /// text is damaged under a byte-order mark. The file is shown as it reads, with "�"
-        /// where it's broken, and saving is blocked so the shown text never overwrites it.
-        var isReadOnly: Bool = false
-        /// For a file opened from an archive: true once its temp copy has been saved and thus
-        /// differs from the archive. Drives the "update archive?" prompt on close (TC-style).
-        var archiveNeedsUpdate: Bool = false
-        var isDirty: Bool { content != lastSaved }
-        var fileName: String { (path as NSString).lastPathComponent }
+    // Tab support — чей текст где лежит, ведёт EditorTabBook.
+    private var surface: MonacoTextSurface!
+    private(set) var book: EditorTabBook!
+    private var tabs: [EditorTabBook.Tab] {
+        get { book.tabs }
+        set { book.tabs = newValue }
     }
-    private var tabs: [Tab] = []
-    private var activeTabIndex = 0
+    private var activeTabIndex: Int { book.activeIndex }
+    private var currentPath: String { book.active?.path ?? initialPath }
     private var tabBar: NSView?
     /// Подложка под текстом и строкой состояния — цветом темы текста (EditorChrome).
     private var contentContainer: NSView?
@@ -70,8 +57,7 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
     init(identifier: UUID, path: String, source: EditorDocumentSource,
          operations: FileOperationsService, onClose: @escaping (UUID) -> Void) {
         self.identifier = identifier
-        self.currentPath = path
-        self.source = source
+        self.initialPath = path
         self.operations = operations
         self.onClose = onClose
 
@@ -93,6 +79,13 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
         // Monaco controller
         monaco = MonacoEditorController()
         viewOptions.editor = monaco
+        surface = MonacoTextSurface(monaco: monaco)
+        book = EditorTabBook(surface: surface, read: { path in
+            await Task.detached(priority: .userInitiated) {
+                Result { try Data(contentsOf: URL(fileURLWithPath: path), options: [.mappedIfSafe]) }
+                    .map { MonacoEditorController.decodeText($0) }
+            }.value
+        })
         // Язык, выбранный на полосе, помнит вкладка: вернувшись к ней, человек видит его же.
         viewOptions.onLanguageChange = { [weak self] language in
             guard let self, self.activeTabIndex < self.tabs.count else { return }
@@ -194,28 +187,44 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
         monaco.onDirtyChanged = { [weak self] dirty in
             guard let self else { return }
             self.isDirty = dirty
-            // Sync current tab content from Monaco
-            self.monaco.getContent { [weak self] text in
-                guard let self, self.activeTabIndex < self.tabs.count else { return }
-                self.tabs[self.activeTabIndex].content = text
+            // Текст — в ту вкладку, чей он был в миг вопроса (EditorTabBook).
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.book.captureEditorText()
+                self.updateTitle()
+                self.renderTabBar()
             }
-            self.updateTitle()
-            self.renderTabBar()
         }
 
         monaco.onReady = { [weak self] in
             guard let self else { return }
-            self.loadFileContent()
+            // Файл первой вкладки уже читается (или положен и ждал готовности страницы).
             // Put keyboard focus into the editor so typing works right after F4, and the
             // window's Cmd+S key monitor receives events (it only fires while this window is key).
             self.window?.makeFirstResponder(self.monaco.webView)
             self.monaco.focusEditor()
         }
 
+        surface.onBeginLoading = { [weak self] in self?.showLoading(true) }
+        surface.onShow = { [weak self] language in
+            guard let self else { return }
+            self.viewOptions.language = language
+            self.viewOptions.apply(to: self.monaco)
+            self.resetStatus()
+        }
+        book.onChange = { [weak self] in
+            self?.updateTitle()
+            self?.renderTabBar()
+        }
+        book.onLoadFailed = { [weak self] error in
+            guard let self else { return }
+            // Причина — в лист; это не текст вкладки, и сохранить его нельзя (isReadOnly).
+            self.monaco.setContent("// Error loading file: \(error.localizedDescription)", language: "plaintext")
+            self.resetStatus()
+        }
+
         // Create initial tab
-        let lang = MonacoEditorController.detectLanguage(for: path)
-        tabs.append(Tab(path: path, source: source, language: lang))
-        activeTabIndex = 0
+        book.open(path: path, source: source, language: MonacoEditorController.detectLanguage(for: path))
         updateTitle()
         applyChrome()
     }
@@ -266,39 +275,6 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
         refreshStatus()
     }
 
-    /// Файл вкладки — в редактор. Чтение и разбор кодировки — в фоне: файл в десятки МБ на
-    /// главном потоке держал окно, а лист тем временем стоял пустым.
-    private func loadFileContent() {
-        guard activeTabIndex < tabs.count else { return }
-        let index = activeTabIndex
-        let path = tabs[index].path
-        let language = tabs[index].language
-        showLoading(true)
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let result = Result { try Data(contentsOf: URL(fileURLWithPath: path), options: [.mappedIfSafe]) }
-                .map { MonacoEditorController.decodeText($0) }
-            await MainActor.run {
-                // Пока читалось, могли перейти на другую вкладку.
-                guard let self, index < self.tabs.count, self.activeTabIndex == index,
-                      self.tabs[index].path == path else { return }
-                switch result {
-                case .success(let decoded):
-                    self.tabs[index].content = decoded.text
-                    self.tabs[index].lastSaved = decoded.text
-                    self.tabs[index].encoding = decoded.encoding
-                    self.tabs[index].isReadOnly = !decoded.decodable
-                    self.monaco.setContent(decoded.text, language: language)
-                    self.viewOptions.language = language
-                    self.viewOptions.apply(to: self.monaco)
-                case .failure(let error):
-                    self.tabs[index].isReadOnly = true
-                    self.monaco.setContent("// Error loading file: \(error.localizedDescription)", language: "plaintext")
-                }
-                self.resetStatus()
-            }
-        }
-    }
-
     /// «Загрузка…» поверх листа, пока редактор не показал файл.
     private func showLoading(_ on: Bool) {
         loadingOverlay?.isHidden = !on
@@ -308,68 +284,32 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
     // MARK: - Tabs
 
     func addTab(path: String, source: EditorDocumentSource) {
-        if let idx = tabs.firstIndex(where: { $0.path == path }) {
-            switchToTab(idx)
-            return
-        }
-        saveCurrentTabContent()
-        let lang = MonacoEditorController.detectLanguage(for: path)
-        tabs.append(Tab(path: path, source: source, language: lang))
-        activeTabIndex = tabs.count - 1
-        currentPath = path
-        self.source = source
-        loadFileContent()
+        book.open(path: path, source: source, language: MonacoEditorController.detectLanguage(for: path))
         window?.makeFirstResponder(monaco.webView)
         monaco.focusEditor()
-        updateTitle()
-        renderTabBar()
     }
 
-    private func saveCurrentTabContent() {
-        guard activeTabIndex < tabs.count else { return }
-        monaco.getContent { [weak self] text in
-            guard let self, self.activeTabIndex < self.tabs.count else { return }
-            self.tabs[self.activeTabIndex].content = text
-        }
-    }
-
+    /// Номер вкладки — на миг щелчка; дальше она узнаётся по пути.
     private func switchToTab(_ index: Int) {
-        guard index >= 0 && index < tabs.count && index != activeTabIndex else { return }
-        saveCurrentTabContent()
-        // Small delay to ensure content is saved
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self else { return }
-            self.activeTabIndex = index
-            let tab = self.tabs[index]
-            self.currentPath = tab.path
-            self.source = tab.source
-            if tab.content.isEmpty {
-                self.loadFileContent()
-            } else {
-                self.monaco.setContent(tab.content, language: tab.language)
-                self.viewOptions.language = tab.language
-                self.resetStatus()
-            }
-            self.window?.makeFirstResponder(self.monaco.webView)
-            self.monaco.focusEditor()
-            self.updateTitle()
-            self.renderTabBar()
-        }
+        guard tabs.indices.contains(index) else { return }
+        book.select(path: tabs[index].path)
+        window?.makeFirstResponder(monaco.webView)
+        monaco.focusEditor()
     }
 
     private func closeTab(_ index: Int) {
-        guard index >= 0 && index < tabs.count else { return }
-        Task { @MainActor in
-            await closeTabAsync(index)
-        }
+        guard tabs.indices.contains(index) else { return }
+        let path = tabs[index].path
+        book.perform { [weak self] _ in await self?.closeTab(path: path) }
     }
 
-    private func closeTabAsync(_ index: Int) async {
-        guard index >= 0 && index < tabs.count else { return }
-        // Sync content
-        if index == activeTabIndex {
-            tabs[index].content = await monaco.getContentAsync()
-        }
+    /// Закрыть вкладку. Идёт в очереди действий над вкладками: пока спрашиваем «Сохранить?»,
+    /// другие вкладки не переключаются под ногами.
+    private func closeTab(path: String) async {
+        // Текст открытой вкладки — в неё, какой бы ни закрывали: иначе правки открытой
+        // пропали бы, когда на её место встанет соседняя.
+        await book.captureEditorText()
+        guard let index = book.index(of: path) else { return }
         if tabs[index].isDirty {
             let fileName = tabs[index].fileName
             let decision = await fcxlPresentModalAsync {
@@ -380,31 +320,21 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
             switch decision {
             case .save:
                 // Keep the tab open if the save failed — don't discard the edits.
-                if !(await saveTab(at: index)) { return }
+                if !(await saveTab(path: path)) { return }
             case .cancel: return
             case .discard: break
             }
         }
 
         // TC-style: offer to write the edited file back into its archive before closing.
-        if !(await updateArchiveOnClose(at: index)) { return }
-
-        guard index < tabs.count else { return }
+        guard let index = book.index(of: path), await updateArchiveOnClose(at: index) else { return }
+        guard let index = book.index(of: path) else { return }
         cleanupArchiveTemp(for: tabs[index])
-        tabs.remove(at: index)
+        book.remove(path: path)
         if tabs.isEmpty {
             bypassCloseValidation = true
             window?.performClose(nil)
-            return
         }
-        if activeTabIndex >= tabs.count { activeTabIndex = tabs.count - 1 }
-        let tab = tabs[activeTabIndex]
-        currentPath = tab.path
-        source = tab.source
-        monaco.setContent(tab.content, language: tab.language)
-        resetStatus()
-        updateTitle()
-        renderTabBar()
     }
 
     // MARK: - Tab Bar Rendering
@@ -495,12 +425,11 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
 
     // MARK: - Save
 
-    /// Save one tab by index. Works for background tabs too — it never switches the active
-    /// tab, so there's no getContent/switchToTab race, and writes the tab's own path and
-    /// encoding. Returns false and leaves the file untouched on any failure.
+    /// Сохранить вкладку — её собственный текст по её пути и в её кодировке, открыта она
+    /// или нет. `false` — файл не тронут.
     @discardableResult
-    private func saveTab(at index: Int) async -> Bool {
-        guard index >= 0, index < tabs.count else { return false }
+    func saveTab(path: String) async -> Bool {
+        guard let index = book.index(of: path) else { return false }
 
         // A file that can't be written back byte for byte is shown as it reads — never save over it.
         if tabs[index].isReadOnly {
@@ -510,22 +439,28 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
             return false
         }
 
-        // The active tab's text is fresh from Monaco; background tabs already hold their
-        // edited content in `tabs[index].content`.
-        let text = index == activeTabIndex ? await monaco.getContentAsync() : tabs[index].content
+        let text: String
+        switch await book.textForSaving(path: path) {
+        case .text(let current): text = current
+        case .notLoaded:
+            // Файл ещё читается — в нём ничего не правили, писать нечего.
+            return false
+        case .editorSilent:
+            DialogService.shared.showError(title: L("editor.error.saveTitle"),
+                                           message: L("editor.error.noText"))
+            return false
+        }
+        guard let index = book.index(of: path) else { return false }
         do {
             // For an archive file, `path` is the extracted temp copy — Cmd+S writes there
             // (TC-style), and the archive itself is updated on close via updateArchiveOnClose.
-            try TextFileCodec.write(text, to: tabs[index].path, as: tabs[index].encoding)
-            tabs[index].lastSaved = text
-            tabs[index].content = text
+            try TextFileCodec.write(text, to: path, as: tabs[index].encoding)
             if case .archive = tabs[index].source { tabs[index].archiveNeedsUpdate = true }
-            if index == activeTabIndex {
+            if book.editorHolds == path {
                 monaco.markSaved()
                 isDirty = false
             }
-            updateTitle()
-            renderTabBar()
+            book.markSaved(path: path, text: text)
             return true
         } catch {
             DialogService.shared.showError(title: L("editor.error.saveTitle"), message: error.localizedDescription)
@@ -573,7 +508,7 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
     }
 
     /// Remove the extracted temp directory of an archive-sourced tab once it's fully closed.
-    private func cleanupArchiveTemp(for tab: Tab) {
+    private func cleanupArchiveTemp(for tab: EditorTabBook.Tab) {
         if case let .archive(_, _, temporaryRoot) = tab.source {
             FileOperationsService.cleanupTemporaryDirectory(temporaryRoot)
         }
@@ -581,7 +516,8 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
 
     @discardableResult
     private func saveFile() async -> Bool {
-        await saveTab(at: activeTabIndex)
+        guard let path = book.active?.path else { return false }
+        return await saveTab(path: path)
     }
 
     // MARK: - Title
@@ -633,39 +569,47 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
     // MARK: - Actions
 
     private func requestClose() {
-        Task { @MainActor in
-            guard await canClose() else { return }
-            bypassCloseValidation = true
-            window?.performClose(nil)
-        }
+        Task { @MainActor in await closeAsking() }
+    }
+
+    /// В окне есть что терять. Свой флаг — на тот миг, когда редактор уже сказал о правке, а
+    /// её текст ещё не дошёл до вкладки.
+    var hasUnsaved: Bool { isDirty || book.hasUnsaved }
+
+    /// Закрыть окно, спросив про несохранённое, — путь красной кнопки и Esc; им же окно
+    /// закрывают перед выходом из программы (UnsavedOnQuit). false — окно осталось.
+    @discardableResult
+    func closeAsking() async -> Bool {
+        guard await canClose() else { return false }
+        bypassCloseValidation = true
+        window?.performClose(nil)
+        return true
     }
 
     private func canClose() async -> Bool {
-        // Sync current tab content
-        if activeTabIndex < tabs.count {
-            tabs[activeTabIndex].content = await monaco.getContentAsync()
-        }
+        // Текст открытой вкладки — в неё (EditorTabBook знает, чей он).
+        await book.captureEditorText()
 
         // Check each tab: first the unsaved buffer, then the archive write-back.
-        for i in tabs.indices {
+        for path in tabs.map(\.path) {
+            guard let i = book.index(of: path) else { continue }
             if tabs[i].isDirty {
                 let fileName = tabs[i].fileName
                 let decision = await fcxlPresentModalAsync {
-                    DialogService.shared.showSaveChangesConfirmation(
-                        title: L("editor.saveChanges.title"),
-                        message: "«\(fileName)»: " + L("editor.saveChanges.message"))
+                    DialogService.shared.askToSaveChanges(fileName: fileName)
                 }
                 switch decision {
                 case .save:
                     // Save the tab by index directly — no switchToTab (which defers by 0.05s
                     // and would race saveFile into writing the wrong tab's content).
-                    if !(await saveTab(at: i)) { return false }
+                    if !(await saveTab(path: path)) { return false }
                 case .cancel: return false
                 case .discard: break
                 }
             }
             // Archive write-back is independent of buffer dirtiness: the temp file may already
             // differ from the archive from an earlier Cmd+S.
+            guard let i = book.index(of: path) else { continue }
             if !(await updateArchiveOnClose(at: i)) { return false }
         }
         return true
@@ -704,12 +648,7 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if bypassCloseValidation { return true }
         // Can't call async from sync delegate — defer to Task
-        Task { @MainActor in
-            if await canClose() {
-                bypassCloseValidation = true
-                sender.performClose(nil)
-            }
-        }
+        Task { @MainActor in await closeAsking() }
         return false
     }
 
@@ -719,4 +658,23 @@ final class MonacoEditorWindow: NSWindowController, NSWindowDelegate {
         for tab in tabs { cleanupArchiveTemp(for: tab) }
         onClose(identifier)
     }
+}
+
+/// Monaco как EditorTextSurface: текст — из страницы, «Загрузка…» и язык — окну.
+@MainActor
+private final class MonacoTextSurface: EditorTextSurface {
+    private unowned let monaco: MonacoEditorController
+    var onBeginLoading: (() -> Void)?
+    var onShow: ((String) -> Void)?
+
+    init(monaco: MonacoEditorController) { self.monaco = monaco }
+
+    func currentText() async -> String? { await monaco.currentText() }
+
+    func show(_ text: String, language: String) {
+        monaco.setContent(text, language: language)
+        onShow?(language)
+    }
+
+    func beginLoading() { onBeginLoading?() }
 }

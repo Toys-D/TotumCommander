@@ -24,18 +24,11 @@ enum NetworkMountInfo {
 
     /// Хосты, чьи общие папки смонтированы сейчас. Такой компьютер жив по определению —
     /// вычёркивать его из обзора сети из-за промаха развёртки нельзя.
-    static func mountedHosts() -> Set<String> {
-        let keys: [URLResourceKey] = [.volumeIsLocalKey, .volumeURLForRemountingKey]
-        let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys,
-                                                            options: [.skipHiddenVolumes]) ?? []
-        var hosts = Set<String>()
-        for volume in volumes {
-            guard let v = try? volume.resourceValues(forKeys: Set(keys)),
-                  v.volumeIsLocal == false,
-                  let host = v.volumeURLForRemounting?.host, !host.isEmpty else { continue }
-            hosts.insert(host.lowercased())
-        }
-        return hosts
+    ///
+    /// Из таблицы подключений ядра, а не у самих томов: вопрос тому (`volumeURLForRemounting`)
+    /// ждёт его сервер, и пропавший сервер держал главный поток после каждого обзора сети.
+    nonisolated static func mountedHosts(among entries: [MountTable.Entry] = MountTable.entries()) -> Set<String> {
+        Set(entries.compactMap { MountTable.networkSource($0.source)?.host.lowercased() })
     }
 
     /// For a filesystem path inside a mounted SMB volume, returns

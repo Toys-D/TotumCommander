@@ -74,6 +74,15 @@ final class NetworkIdentityTests: XCTestCase {
         XCTAssertFalse(NetworkServerIdentity.sameMachine(netbios: "", hostName: ".local"))
     }
 
+    /// NetBIOS хранит только первые 15 знаков. Два Mac с одним началом длинного имени — имя
+    /// не указывает ни на один: строку обхода не приписать ни тому, ни другому.
+    func test_длинныеИменаСОдинаковымНачалом_неОдинКомпьютер() {
+        let both = ["MacBook-Pro-Anna-2.local", "MacBook-Pro-Anna-3.local"]
+        XCTAssertFalse(NetworkServerIdentity.sameMachine(netbios: "MACBOOK-PRO-ANN", hostName: both[0], among: both))
+        XCTAssertTrue(NetworkServerIdentity.sameMachine(netbios: "MACBOOK-PRO-ANN", hostName: both[0],
+                                                         among: [both[0], "Mac-Test.local"]))
+    }
+
     /// Обход нашёл тот же компьютер на новом адресе — строка переезжает, а не остаётся на
     /// старом адресе, загораживая новый.
     func test_компьютерИзОбходаСменилАдрес_строкаПереезжает() {
@@ -238,13 +247,28 @@ final class NetworkLoginMemoryTests: XCTestCase {
 
     /// Сохранённый вход ищется под каждым именем по очереди — первым находится тот, что под ключом.
     func test_сохранённыйВход_подЛюбымИменем() {
+        let id = identity(ip: "10.0.0.9")
         var asked: [String] = []
-        let found = NetworkLoginMemory.savedLogin(identity(ip: "10.0.0.9")) { server in
+        let found = NetworkLoginMemory.savedLogin(id) { server in
             asked.append(server)
-            return server == "10.0.0.9" ? .init(account: "test-user", password: "pw-1") : nil
+            return server == "test-mac-\(unique).local" ? .init(account: "test-user", password: "pw-1") : nil
         }
         XCTAssertEqual(found?.account, "test-user")
-        XCTAssertEqual(asked.first, identity(ip: "10.0.0.9").key)
+        XCTAssertEqual(asked.first, id.key)
+    }
+
+    /// Пароль, сохранённый под адресом, у компьютера с именем не ищется: адрес по DHCP
+    /// переходит к другому компьютеру, и пароль ушёл бы ему. Компьютеру без имени — ищется.
+    func test_парольПодАдресом_неУходитКомпьютеруСИменем() {
+        let byAddress: (String) -> NetworkCredentialStore.Credentials? = { server in
+            server == "10.0.0.9" ? .init(account: "test-user", password: "pw-1") : nil
+        }
+        XCTAssertNil(NetworkLoginMemory.savedLogin(identity(ip: "10.0.0.9"), lookup: byAddress))
+        XCTAssertEqual(NetworkLoginMemory.savedLogin(.forServer("10.0.0.9"), lookup: byAddress)?.account, "test-user")
+
+        NetworkSessionLogin.remember("10.0.0.9", account: "test-user", password: "pw-1")
+        defer { NetworkSessionLogin.forget("10.0.0.9") }
+        XCTAssertNil(NetworkLoginMemory.sessionLogin(identity(ip: "10.0.0.9")))
     }
 
     /// Окно входа подставляет имя, под которым сюда уже входили (в том числе через Finder), а

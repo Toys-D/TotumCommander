@@ -58,4 +58,34 @@ final class TerminalCopyTests: XCTestCase {
         wait(for: [copied], timeout: 2)
         XCTAssertEqual(got, "из tmux")
     }
+
+    /// Огромный OSC 52 (поток с сервера) не пишется в буфер обмена: предел — мегабайт текста.
+    func test_OSC52_большеПредела_неПишется() {
+        let big = String(repeating: "я", count: TerminalClipboard.maxCopiedBytes / 2 + 1)
+        let base64 = Data(big.utf8).base64EncodedString()
+        XCTAssertNil(TerminalClipboard.text(fromOSC52: osc(";" + base64)))
+        let fits = String(repeating: "я", count: 1000)
+        XCTAssertEqual(TerminalClipboard.text(fromOSC52: osc(";" + Data(fits.utf8).base64EncodedString())), fits)
+    }
+
+    /// Настройка выключена — программа в терминале буфер обмена не трогает.
+    @MainActor
+    func test_OSC52_приВыключеннойНастройке_неПишется() {
+        let view = TerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        var got: String?
+        TerminalClipboard.install(on: view, allowed: { false }) { got = $0 }
+        view.feed(text: "\u{1b}]52;;\(Data("чужое".utf8).base64EncodedString())\u{07}")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        XCTAssertNil(got)
+    }
+
+    /// ssh-агент доходит до оболочки: без SSH_AUTH_SOCK `ssh-add -l` в нашем терминале не видел
+    /// ключей, которые видит Терминал.
+    func test_окружениеОболочки_несётSshАгента() {
+        let env = SwiftTermContainerView.shellEnvironment(from: [
+            "SSH_AUTH_SOCK": "/private/tmp/агент.sock", "PATH": "/usr/bin", "SECRET_TOKEN": "x"])
+        XCTAssertTrue(env.contains("SSH_AUTH_SOCK=/private/tmp/агент.sock"))
+        XCTAssertTrue(env.contains("PATH=/usr/bin"))
+        XCTAssertFalse(env.contains { $0.hasPrefix("SECRET_TOKEN=") }, "лишнее окружение программы не уходит")
+    }
 }

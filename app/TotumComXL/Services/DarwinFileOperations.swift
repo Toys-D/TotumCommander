@@ -60,14 +60,19 @@ enum DarwinFileOperations {
                      shouldCancel: (() -> Bool)? = nil) throws -> Bool {
         // SMB: swap in the Unicode-normalization form the server actually accepts.
         let source = existingPathForm(source).path
-        // Try rename() first — instant if same volume.
-        if Darwin.rename(source, destination) == 0 {
-            return true
+        // Try rename() first — instant if same volume. Exclusive: a plain move never replaces
+        // what is already there (a file that appeared after the conflict check included) —
+        // replacing is `replace`, after the person said so.
+        var err = renameExclusive(from: source, to: destination)
+        if err == EEXIST, sameObject(source, destination) {
+            // Only the letter case differs, on a case-insensitive volume: the "existing"
+            // destination is the source itself.
+            err = Darwin.rename(source, destination) == 0 ? 0 : errno
         }
+        if err == 0 { return true }
 
         // EXDEV = cross-device link — need copy + delete.
-        guard errno == EXDEV else {
-            let err = errno
+        guard err == EXDEV else {
             throw posixError(err, operation: "rename", path: source)
         }
 
@@ -77,6 +82,12 @@ enum DarwinFileOperations {
         try copy(from: source, to: destination, progress: progress, shouldCancel: shouldCancel)
         try removeMovedSource(source)
         return false
+    }
+
+    /// Both paths name one file system object.
+    private static func sameObject(_ first: String, _ second: String) -> Bool {
+        var a = stat(), b = stat()
+        return lstat(first, &a) == 0 && lstat(second, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino
     }
 
     /// Removes the source of a move once its copy is in place on the other volume.
@@ -765,7 +776,9 @@ enum DarwinFileOperations {
         first: (path: String, code: Int32), count: Int, paths: [String]
     ) -> NSError {
         let name = (first.path as NSString).lastPathComponent
-        let reason = String(cString: strerror(first.code))
+        // Файл из облака, который не скачался, — сказать словами, что случилось и что делать.
+        let reason = CloudAppStatus.reason(code: first.code, path: first.path)
+            ?? String(cString: strerror(first.code))
         log.error("copyfile: \(count, privacy: .public) object(s) not copied, first: \(reason, privacy: .public) path=\(first.path, privacy: .private)")
         return NSError(
             domain: NSPOSIXErrorDomain,
@@ -783,11 +796,15 @@ enum DarwinFileOperations {
     private static func posixError(_ err: Int32, operation: String, path: String) -> NSError {
         let message = String(cString: strerror(err))
         log.error("\(operation, privacy: .public) failed: \(message, privacy: .public) path=\(path, privacy: .public)")
+        // Файл из облака, который не скачался, — словами, а не «copyfile failed: Operation timed out».
+        let description = CloudAppStatus.reason(code: err, path: path).map {
+            L("cloud.app.fileReason", (path as NSString).lastPathComponent, $0)
+        } ?? "\(operation) failed: \(message)"
         return NSError(
             domain: NSPOSIXErrorDomain,
             code: Int(err),
             userInfo: [
-                NSLocalizedDescriptionKey: "\(operation) failed: \(message)",
+                NSLocalizedDescriptionKey: description,
                 NSFilePathErrorKey: path
             ]
         )

@@ -30,6 +30,20 @@ final class ContextPopupMenuController {
     /// «Ещё» обязано менять список, не меняя окна.
     var openMenuRows: [NSMenuItem] { rootRows?.items ?? [] }
     var openMenuWindow: NSWindow? { panels.first }
+    /// Открытое меню выше экрана и прокручивается.
+    var openMenuScrolls: Bool { rootRows?.scrolls ?? false }
+    /// Строка, с которой длинное меню открывается на виду, — выбранный пункт списка.
+    var openMenuScrollTarget: Int? { rootRows?.scrollTarget }
+
+    /// Пометка выбранного пункта у выпадающих списков (FCXLDialogMenuPicker): длинное меню
+    /// — сотни шрифтов — открывается с ним на виду, а не с начала списка.
+    static let currentItemID = NSUserInterfaceItemIdentifier("fcxl.menu.current")
+    /// Отступ меню от краёв экрана, когда оно во всю высоту.
+    static let screenMargin: CGFloat = 8
+
+    /// Задержка появления строки: сверху вниз по 16 мс, но всё меню — не дольше трети
+    /// секунды. Без предела шестисотая строка ждала почти десять секунд, и меню мигало.
+    static func revealDelay(forIndex index: Int) -> Double { Double(min(index, 20)) * 0.016 }
 
     /// Show `menu` where the mouse event happened in `view` — a right-click menu.
     func show(_ menu: NSMenu, for event: NSEvent, in view: NSView) {
@@ -70,6 +84,7 @@ final class ContextPopupMenuController {
     private func present(_ menu: NSMenu, topLeft: (NSSize) -> NSPoint) {
         dismiss()
         let (panel, rows) = makePanel(for: menu, level: 0)
+        fitHeight(panel, rows, near: topLeft(panel.frame.size))
         position(panel, preferredTopLeft: topLeft(panel.frame.size))
         putOnScreen(panel, rows)
         panels.append(panel)
@@ -114,6 +129,7 @@ final class ContextPopupMenuController {
         isPreview = true
         let (panel, rows) = makePanel(for: menu, level: 0)
         panel.ignoresMouseEvents = true
+        fitHeight(panel, rows, near: screenPoint)
         position(panel, preferredTopLeft: screenPoint)
         putOnScreen(panel, rows)
         panels.append(panel)
@@ -144,6 +160,9 @@ final class ContextPopupMenuController {
         ).focusEffectDisabled())
         host.view.layoutSubtreeIfNeeded()
         let size = host.view.fittingSize
+        // Прокручиваемому меню размер окна — наш (fitHeight), а не то, что SwiftUI сочтёт
+        // идеальным: идеальная высота — весь список, и окно выросло бы обратно.
+        rows.stopAutoSizing = { [weak host] in host?.sizingOptions = [] }
 
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                             styleMask: [.borderless, .nonactivatingPanel],
@@ -203,6 +222,7 @@ final class ContextPopupMenuController {
         let pf = parentPanel.frame
         // Top-left of the child: to the right of the parent, aligned to the row.
         let topLeft = NSPoint(x: pf.maxX - 4, y: pf.maxY - rowTopInPanel)
+        fitHeight(child, rows, near: topLeft)
         position(child, preferredTopLeft: topLeft, leftAlternative: pf.minX - child.frame.width + 4)
         putOnScreen(child, rows)
         panels.append(child)
@@ -225,6 +245,20 @@ final class ContextPopupMenuController {
             panels.removeLast().orderOut(nil)
             if openedFor.count > panels.count { openedFor.removeLast() }
         }
+    }
+
+    /// Меню выше экрана — сотни шрифтов, — окно во всю высоту экрана, а строки в нём
+    /// прокручиваются. Без этого окно уходило за экран на тысячи точек: система рисовала
+    /// его чёрным и отказывалась снимать экран.
+    private func fitHeight(_ panel: NSPanel, _ rows: ContextPopupRows, near point: NSPoint) {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main
+        else { return }
+        let limit = screen.visibleFrame.height - 2 * Self.screenMargin
+        guard panel.frame.height > limit else { return }
+        rows.stopAutoSizing()
+        rows.scrolls = true
+        panel.setContentSize(NSSize(width: panel.frame.width, height: limit))
+        panel.contentView?.layoutSubtreeIfNeeded()
     }
 
     /// Place a panel so its top-left is at `topLeft`, nudged to stay on screen.
@@ -263,6 +297,7 @@ final class ContextPopupMenuController {
         rows.items = rows.items.filter { $0 !== more } + more.hiddenRows
         if let expandedSize {
             panel.setContentSize(expandedSize)
+            fitHeight(panel, rows, near: topLeft)
             // Не поместилось вниз — окно приподнимется, но не уйдёт за край экрана.
             position(panel, preferredTopLeft: topLeft)
         }
@@ -315,6 +350,14 @@ private final class ContextPopupRows: ObservableObject {
     @Published var items: [NSMenuItem]
     /// Пора проявлять строки: окно уже на экране и разложено (см. `putOnScreen`).
     @Published var revealed = false
+    /// Строк больше, чем помещает экран: окно в его высоту, строки прокручиваются.
+    @Published var scrolls = false
+    /// Отключить подгонку окна под содержимое — для прокручиваемого меню (fitHeight).
+    var stopAutoSizing: () -> Void = {}
+    /// Выбранный пункт выпадающего списка — длинное меню открывается с ним на виду.
+    var scrollTarget: Int? {
+        items.firstIndex { $0.identifier == ContextPopupMenuController.currentItemID }
+    }
     init(_ items: [NSMenuItem]) { self.items = items }
 }
 
@@ -338,7 +381,53 @@ private struct ContextPopupMenuView: View {
         // flutter in behind it. Fast on purpose — the rows are there in a fraction of a second
         // and the border closes its loop in half of one: the hand never waits for it.
         let revealed = rows.revealed
-        VStack(alignment: .leading, spacing: 1) {
+        Group {
+            if rows.scrolls {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) { list(revealed: revealed, lazy: true) }
+                        .onAppear {
+                            guard let target = rows.scrollTarget else { return }
+                            // Следующим ходом: в момент появления строк ещё нет на местах.
+                            DispatchQueue.main.async { proxy.scrollTo(target, anchor: .center) }
+                        }
+                }
+            } else {
+                list(revealed: revealed, lazy: false)
+            }
+        }
+        .frame(minWidth: minWidth, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(nsColor: .windowBackgroundColor))
+        )
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+        // The accent border DRAWS itself around the menu, starting at the corner facing the
+        // file the menu was opened for — the same accent the cursor bar wears, so the eye
+        // reads one thread: the row, and the menu growing out of it.
+        // Обводка уходит в путь раньше, чем окно доходит до экрана (35–50 мс), поэтому трогается
+        // плавно: с «быстро в начале» к первому видимому кадру была готова четверть края, к
+        // 0,1 с — половина, и на глазах дорисовывался только остаток.
+        .overlay(
+            MenuOutline(cornerRadius: 8)
+                .trim(from: 0, to: revealed ? 1 : 0)
+                .stroke(accent.opacity(0.55), lineWidth: 1.5)
+                .animation(.easeInOut(duration: 0.5), value: revealed)
+        )
+    }
+
+    /// Строки меню. В прокручиваемом — ленивым столбцом: сотни строк не строятся разом.
+    @ViewBuilder
+    private func list(revealed: Bool, lazy: Bool) -> some View {
+        if lazy {
+            LazyVStack(alignment: .leading, spacing: 1) { rowViews(revealed: revealed) }
+                .padding(6)
+        } else {
+            VStack(alignment: .leading, spacing: 1) { rowViews(revealed: revealed) }
+                .padding(6)
+        }
+    }
+
+    private func rowViews(revealed: Bool) -> some View {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 Group {
                     if item.isSeparatorItem {
@@ -369,30 +458,12 @@ private struct ContextPopupMenuView: View {
                 // Each row a breath after the one above: reading order, at reading speed.
                 // The animation covers the fade and the short drop and NOTHING else: a layout
                 // landing in the same moment moves the row at once instead of gliding it in.
-                .animation(.easeOut(duration: 0.14).delay(Double(index) * 0.016)) { row in
+                .animation(.easeOut(duration: 0.14)
+                    .delay(ContextPopupMenuController.revealDelay(forIndex: index))) { row in
                     row.opacity(revealed ? 1 : 0).offset(y: revealed ? 0 : -4)
                 }
+                .id(index)
             }
-        }
-        .padding(6)
-        .frame(minWidth: minWidth, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color(nsColor: .windowBackgroundColor))
-        )
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
-        // The accent border DRAWS itself around the menu, starting at the corner facing the
-        // file the menu was opened for — the same accent the cursor bar wears, so the eye
-        // reads one thread: the row, and the menu growing out of it.
-        // Обводка уходит в путь раньше, чем окно доходит до экрана (35–50 мс), поэтому трогается
-        // плавно: с «быстро в начале» к первому видимому кадру была готова четверть края, к
-        // 0,1 с — половина, и на глазах дорисовывался только остаток.
-        .overlay(
-            MenuOutline(cornerRadius: 8)
-                .trim(from: 0, to: revealed ? 1 : 0)
-                .stroke(accent.opacity(0.55), lineWidth: 1.5)
-                .animation(.easeInOut(duration: 0.5), value: revealed)
-        )
     }
 
     /// Approximate row-top within the panel for submenu alignment.

@@ -465,6 +465,8 @@ final class FileOperationsService {
                    shouldCancel: (() -> Bool)? = nil) async throws {
         try validateNotCopyingIntoSelf(items: items, destinationPath: destinationPath)
         let ntfsInfo = try preflightCheck(items: items, destinationPath: destinationPath, requireWriteAccess: false)
+        // Из облака: спящую программу облака разбудить, а если её нет — сразу сказать.
+        try await CloudAppStatus.prepareForTransfer(items.map(\.path))
         let conflictLock = NSLock()
         var applyToAllResolution: ConflictResolution?
         try await transferItems(
@@ -519,6 +521,8 @@ final class FileOperationsService {
                    shouldCancel: (() -> Bool)? = nil) async throws {
         try validateNotCopyingIntoSelf(items: items, destinationPath: destinationPath)
         let ntfsInfo = try preflightCheck(items: items, destinationPath: destinationPath, requireWriteAccess: true)
+        // Из облака: спящую программу облака разбудить, а если её нет — сразу сказать.
+        try await CloudAppStatus.prepareForTransfer(items.map(\.path))
         let conflictLock = NSLock()
         var applyToAllResolution: ConflictResolution?
         try await transferItems(
@@ -726,7 +730,12 @@ final class FileOperationsService {
                         from: extractedPath, to: destination, move: true,
                         shouldCancel: { progressController.isCancelled })
                 } else {
-                    try self.bridgeService.copyItem(from: extractedPath, to: destination)
+                    // The extracted copy is temporary: it is moved, the way every other copy
+                    // and move goes — with cancel in the middle of a big file, and a half-made
+                    // copy on another volume cleaned away on failure.
+                    try DarwinFileOperations.move(
+                        from: extractedPath, to: destination,
+                        shouldCancel: { progressController.isCancelled || shouldCancel?() == true })
                 }
             } onPulse: { pulse in
                 if shouldCancel?() == true || progressController.isCancelled {

@@ -12,6 +12,8 @@ struct RTFEditorPanel: View {
     var onDirtyChange: ((Bool) -> Void)? = nil
     /// Сюда редактор кладёт свою печать — для ⌥⌘P из окна программы.
     var printHandle: PrintHandle? = nil
+    /// Сюда редактор кладёт своё закрытие с вопросом — для выхода из программы.
+    var closeHandle: EditorCloseHandle? = nil
 
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
     private var accent: Color { PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple) }
@@ -65,7 +67,11 @@ struct RTFEditorPanel: View {
 
             RTFTextView(filePath: filePath, state: state, isDirty: $isDirty)
         }
-        .onAppear { printHandle?.action = { printText() } }
+        .onAppear {
+            printHandle?.action = { printText() }
+            closeHandle?.hasUnsaved = { isDirty }
+            closeHandle?.close = { await closeAsking() }
+        }
         .onChange(of: isDirty) { newDirty in onDirtyChange?(newDirty) }
         .onReceive(NotificationCenter.default.publisher(for: .fcxlRequestEditorClose)) { _ in
             handleClose()
@@ -90,16 +96,27 @@ struct RTFEditorPanel: View {
 
     private func handleClose() {
         guard isDirty else { onClose(); return }
+        Task { @MainActor in await closeAsking() }
+    }
+
+    /// Закрыть редактор, спросив про несохранённое. false — он остался открыт: человек
+    /// ответил «Отмена» или сохранить не вышло. Этим же путём редактор закрывают перед
+    /// выходом из программы (UnsavedOnQuit) — там ответ и нужен.
+    @discardableResult
+    private func closeAsking() async -> Bool {
+        guard isDirty else { onClose(); return true }
+        let fileName = (filePath as NSString).lastPathComponent
         // Runloop callout so the FCXLDialog's buttons work from a parked main queue.
-        fcxlPresentModal {
-            switch DialogService.shared.showSaveChangesConfirmation(
-                title: L("editor.saveChanges.title"),
-                message: L("editor.saveChanges.message")) {
-            case .save: if state.save(to: filePath) { onClose() }
-            case .discard: onClose()
-            case .cancel: break
-            }
+        let decision = await fcxlPresentModalAsync {
+            DialogService.shared.askToSaveChanges(fileName: fileName)
         }
+        switch decision {
+        case .save: guard state.save(to: filePath) else { return false }
+        case .discard: break
+        case .cancel: return false
+        }
+        onClose()
+        return true
     }
 }
 

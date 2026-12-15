@@ -181,10 +181,13 @@ private struct ConnectionManagerListView: View {
             switch choice {
             case .cloud(let name, let service):
                 // Доступ уже получен, спрашивать больше нечего — подключение готово.
-                let conn = RemoteConnection(label: service.title, proto: .rclone,
-                                            rcloneRemote: name, cloudService: service.type)
+                let conn = RemoteConnection.cloud(name: name, service: service)
                 ConnectionManagerService.shared.addConnection(conn)
                 model.reload(select: conn.id)
+            case .providerApp(let provider):
+                // Дальше — дело программы облака: списку подключений тут делать нечего.
+                session.cancel()
+                fcxlPresentModal { CloudAccountAdding.openProviderApp(provider) }
             case .server(let proto):
                 addByHand(preset: proto)
             case .rcloneManual:

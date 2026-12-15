@@ -17,6 +17,12 @@ struct FooterBar: View {
     var onTerminalActive: () -> Void = {}
     var onTerminalLeft: () -> Void = {}
     var onTerminalRight: () -> Void = {}
+    /// Переключатель «Fn». У выдвижной панели его нет: режим клавиш F один на Mac, им
+    /// заведует главное окно.
+    var showsFnToggle: Bool = true
+
+    /// Есть ли «Fn» у окна этой роли.
+    static func fnToggleShown(for role: MainWindowRole) -> Bool { role != .drawer }
     @AppStorage("terminalPlacement") private var terminalPlacement: String = "ask"
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
     private var accent: Color { PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple) }
@@ -25,6 +31,7 @@ struct FooterBar: View {
     var body: some View {
         HStack(spacing: 0) {
             // Fn mode toggle
+            if showsFnToggle {
             Button {
                 fKeyManager.toggle()
             } label: {
@@ -52,6 +59,7 @@ struct FooterBar: View {
             .help(fKeyManager.isEnabled ? L("fn.tooltip.on") : L("fn.tooltip.off"))
 
             divider
+            }
 
             footerButton("button.f2.rename", fallback: "F2 Rename", accessibilityKey: "accessibility.rename_file", action: onRename)
             divider

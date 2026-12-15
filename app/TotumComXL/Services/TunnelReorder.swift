@@ -76,7 +76,7 @@ enum TunnelDrop {
 @MainActor
 final class TunnelDropState: ObservableObject {
 
-    static let shared = TunnelDropState()
+    /// Своё у каждого туннеля: рамки кнопок одного окна другому ни к чему.
 
     /// Рамки кнопок папок в координатах туннеля, сверху вниз. Пишет вид, читают приём
     /// броска и правая кнопка — чтобы знать, чьё меню показывать.

@@ -12,7 +12,7 @@ extension Binding where Value == Double {
 
 /// One entry in the settings sidebar. Order of `allCases` = order in the sidebar.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, keys, terminal, list, colors, fileColors, cursor, folders, font, tabs,
+    case general, keys, drawer, terminal, list, colors, fileColors, cursor, folders, font, tabs,
          divider, contextMenu, networkNTFS, updates, about
 
     var id: String { rawValue }
@@ -20,6 +20,14 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// Где помнится открытая страница настроек — окно достаётся из кармана, и по этому
     /// имени оно узнаёт, на чём человек остановился.
     static let lastKey = "fcxl.settingsLastSection"
+
+    /// Разделы этой программы. У выдвижной панели окно настроек то же, но со своими
+    /// значениями; обновляет программу сам Totum, и раздела обновлений у неё нет.
+    nonisolated static func visible(in mode: AppMode) -> [SettingsSection] {
+        mode == .drawer ? allCases.filter { $0 != .updates } : allCases
+    }
+
+    static var visible: [SettingsSection] { visible(in: AppMode.current) }
 
     /// Нужен ли живой предпросмотр контекстного меню на этой странице.
     static func wantsContextMenuPreview(lastSection: String?) -> Bool {
@@ -30,6 +38,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general:     return "settings.section.general"
         case .keys:        return "settings.section.keys"
+        case .drawer:      return "settings.section.drawer"
         case .terminal:    return "settings.section.terminalNav"
         case .list:        return "settings.section.list"
         case .colors:      return "settings.section.colors"
@@ -58,6 +67,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general:     return "gearshape"
         case .keys:        return "keyboard"
+        case .drawer:      return "sidebar.squares.right"
         case .terminal:    return "terminal"
         case .list:        return "list.bullet"
         case .colors:      return "paintpalette"

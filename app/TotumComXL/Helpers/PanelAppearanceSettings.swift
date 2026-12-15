@@ -154,6 +154,8 @@ enum PanelAppearanceSettings {
     static let listFontBoldKey = "listFontBold"
     /// Extra spacing between letters (tracking / kern), in points. Can be negative to tighten.
     static let listLetterSpacingKey = "listLetterSpacing"
+    /// Высота строки подробного и краткого видов (ползунок «Высота строки», 18…60).
+    static let listRowHeightKey = "briefRowHeight"
     static let cursorFontZoomEnabledKey = "cursorFontZoomEnabled"
     static let cursorFontZoomAmountKey = "cursorFontZoomAmount"
     static let defaultListFontSize: Double = 12
@@ -167,6 +169,18 @@ enum PanelAppearanceSettings {
     static var resolvedListLetterSpacing: CGFloat {
         let raw = UserDefaults.standard.object(forKey: listLetterSpacingKey) as? Double ?? 0
         return CGFloat(max(-3, min(10, raw)))
+    }
+    /// Имя с межбуквенным интервалом из настроек — во всех видах списка: подробный и значки
+    /// собирают имя готовой строкой (ссылка, облако, хранилище), и интервал ставится здесь, а не в
+    /// каждом виде. Там, где он уже задан, не трогает.
+    static func withLetterSpacing(_ text: NSAttributedString,
+                                  spacing: CGFloat = resolvedListLetterSpacing) -> NSAttributedString {
+        guard spacing != 0, text.length > 0 else { return text }
+        let result = NSMutableAttributedString(attributedString: text)
+        result.enumerateAttribute(.kern, in: NSRange(location: 0, length: result.length)) { value, range, _ in
+            if value == nil { result.addAttribute(.kern, value: spacing, range: range) }
+        }
+        return result
     }
     /// Font enlargement factor for the cursor row's text (1 = off).
     static var resolvedCursorFontZoom: CGFloat {

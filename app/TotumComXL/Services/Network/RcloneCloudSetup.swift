@@ -17,6 +17,9 @@ struct RcloneCloudService: Identifiable, Hashable {
     let tint: String
     /// Дополнительные ключи в настройку хранилища — то, без чего оно работает не так.
     var extras: [String: String] = [:]
+    /// Приставка флагов командной строки, если она не совпадает с именем: у «google cloud
+    /// storage» это «gcs». Пусто — приставкой служит само имя.
+    var flagPrefix: String = ""
 
     var color: Color { PanelAppearanceSettings.swiftUIColor(from: tint, fallback: .secondary) }
 
@@ -245,6 +248,24 @@ enum RcloneCloudSetup {
         return url
     }
 
+    /// С чем запускается поход за пропуском.
+    static func authorizeArguments(service: RcloneCloudService,
+                                   clientID: String = "", clientSecret: String = "") -> [String] {
+        var arguments = ["authorize", service.type, "--auth-no-open-browser"]
+        // Свой ключ службы, если человек его завёл: rclone принимает его парой
+        // следом за именем хранилища.
+        if !clientID.isEmpty, !clientSecret.isEmpty {
+            arguments.insert(contentsOf: [clientID, clientSecret], at: 2)
+        }
+        // Область доступа задаётся так же, как в самой настройке: без неё Google даёт
+        // права только на файлы, созданные самой программой, — для панели это пусто.
+        for (key, value) in service.extras.sorted(by: { $0.key < $1.key }) {
+            let prefix = service.flagPrefix.isEmpty ? service.type : service.flagPrefix
+            arguments.append("--\(prefix)-\(key.replacingOccurrences(of: "_", with: "-"))=\(value)")
+        }
+        return arguments
+    }
+
     /// Сходить к службе за пропуском.
     ///
     /// Браузер открываем сами, а не оставляем это rclone: так человек видит, что произошло
@@ -283,18 +304,8 @@ enum RcloneCloudSetup {
 
         init(binary: String, service: RcloneCloudService, clientID: String, clientSecret: String) {
             task.executableURL = URL(fileURLWithPath: binary)
-            var arguments = ["authorize", service.type, "--auth-no-open-browser"]
-            // Свой ключ службы, если человек его завёл: rclone принимает его парой
-            // следом за именем хранилища.
-            if !clientID.isEmpty, !clientSecret.isEmpty {
-                arguments.insert(contentsOf: [clientID, clientSecret], at: 2)
-            }
-            // Область доступа задаётся так же, как в самой настройке: без неё Google даёт
-            // права только на файлы, созданные самой программой, — для панели это пусто.
-            for (key, value) in service.extras {
-                arguments.append("--\(service.type)-\(key.replacingOccurrences(of: "_", with: "-"))=\(value)")
-            }
-            task.arguments = arguments
+            task.arguments = RcloneCloudSetup.authorizeArguments(
+                service: service, clientID: clientID, clientSecret: clientSecret)
             task.standardOutput = pipe
             task.standardError = pipe
         }
@@ -385,5 +396,142 @@ enum RcloneCloudSetup {
             }
             return last
         }
+    }
+}
+
+// MARK: - Любое хранилище: разговор, в котором спрашивают и человека
+
+/// Вопрос, который rclone задаёт при заведении хранилища.
+struct RcloneQuestion: Equatable {
+    let name: String
+    var help: String = ""
+    var type: String = "string"
+    var defaultValue: String = ""
+    var isRequired: Bool = false
+    var isPassword: Bool = false
+    /// Ответ — только из вариантов.
+    var isExclusive: Bool = false
+    var choices: [RcloneOption.Choice] = []
+}
+
+/// На чём остановился разговор с rclone.
+enum RcloneSetupTurn: Equatable {
+    /// Хранилище заведено.
+    case done
+    /// Службе нужен вход в браузере.
+    case browser
+    /// Вопрос, на который может ответить только человек. `complaint` — чем rclone
+    /// недоволен в прошлом ответе (пусто, если спрашивает впервые).
+    case ask(RcloneQuestion, state: String, complaint: String)
+}
+
+extension RcloneCloudSetup {
+
+    /// Что делать с вопросом rclone.
+    enum Disposition: Equatable {
+        /// Ответить самим — человеку этот вопрос ни о чём.
+        case answer(String)
+        /// Это просьба о входе в браузере.
+        case browser
+        /// Спросить человека.
+        case ask
+    }
+
+    static func disposition(of question: RcloneQuestion) -> Disposition {
+        switch question.name {
+        // «Открыть браузер на этой машине?» Отвечать «да» нельзя: rclone открыл бы браузер
+        // сам и молча ждал — ни ссылки показать, ни отменить. За пропуском ходим своим
+        // путём (`authorize`), где есть и то и другое.
+        case "config_is_local":
+            return .browser
+        case "config_shared_client_id", "client_id", "client_secret",
+             "config_refresh_token", "config_change_team_drive":
+            return .answer(answer(to: question.name, default: question.defaultValue))
+        default:
+            break
+        }
+        // «Да/нет» у rclone — подтверждения («диск найден, годится?»): как он предлагает.
+        if question.type == "bool" {
+            return .answer(question.defaultValue.isEmpty ? "false" : question.defaultValue)
+        }
+        if question.isExclusive, question.choices.count == 1 {
+            return .answer(question.choices[0].value)
+        }
+        return .ask
+    }
+
+    /// Вопрос из ответа rclone; nil — вопросов больше нет, хранилище заведено.
+    static func question(in answer: [String: Any]) -> (question: RcloneQuestion, state: String)? {
+        guard let state = answer["State"] as? String, !state.isEmpty,
+              let option = answer["Option"] as? [String: Any],
+              let name = option["Name"] as? String else { return nil }
+        let examples = option["Examples"] as? [[String: Any]] ?? []
+        let suggested = (option["ValueStr"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (option["DefaultStr"] as? String ?? "")
+        return (RcloneQuestion(
+            name: name,
+            help: option["Help"] as? String ?? "",
+            type: option["Type"] as? String ?? "string",
+            defaultValue: suggested,
+            isRequired: option["Required"] as? Bool ?? false,
+            isPassword: option["IsPassword"] as? Bool ?? false,
+            isExclusive: option["Exclusive"] as? Bool ?? false,
+            choices: examples.compactMap { row in
+                guard let value = row["Value"] as? String else { return nil }
+                return RcloneOption.Choice(value: value, help: row["Help"] as? String ?? "",
+                                           provider: row["Provider"] as? String ?? "")
+            }), state)
+    }
+
+    /// Вести заведение хранилища до первого места, где нужен человек.
+    ///
+    /// - reply: ответ человека на вопрос прошлого захода.
+    static func setUp(name: String, type: String, parameters: [String: String],
+                      reply: (state: String, result: String)? = nil,
+                      daemon: RcloneDaemon = .shared) async throws -> RcloneSetupTurn {
+        let place = try await daemon.acquire()
+        defer { Task { await daemon.release(place.ticket) } }
+
+        var reply = reply
+        for _ in 0..<24 {
+            // «obscure»: пароли в `parameters` — как их набрал человек, и rclone обязан
+            // спрятать их перед записью. Без пометки он гадает сам, «похоже на спрятанное
+            // или нет», и пароль, случайно похожий, лёг бы в настройку как есть.
+            var options: [String: Any] = ["nonInteractive": true, "obscure": true]
+            if let reply {
+                options["continue"] = true
+                options["state"] = reply.state
+                options["result"] = reply.result
+            }
+            let answer = try await daemon.call("config/create", [
+                "name": name, "type": type, "parameters": parameters, "opt": options
+            ])
+            let complaint = answer["Error"] as? String ?? ""
+            guard let (question, state) = Self.question(in: answer) else {
+                if !complaint.isEmpty { throw RemoteFileSystemError.operationFailed(complaint) }
+                return .done
+            }
+            switch disposition(of: question) {
+            case .answer(let result):
+                // Наш собственный ответ rclone не принял — повторять его без конца незачем.
+                if !complaint.isEmpty { throw RemoteFileSystemError.operationFailed(complaint) }
+                reply = (state, result)
+            case .browser:
+                return .browser
+            case .ask:
+                return .ask(question, state: state, complaint: complaint)
+            }
+        }
+        throw RemoteFileSystemError.operationFailed(L("rclone.error.tooManyQuestions"))
+    }
+
+    /// Проверить, что заведённое хранилище открывается: вход принят и список читается.
+    static func verify(name: String, daemon: RcloneDaemon = .shared) async throws {
+        let fileSystem = RcloneRemoteFileSystem(
+            connection: RemoteConnection(proto: .rclone, rcloneRemote: name), daemon: daemon)
+        // Вход у большинства служб случается здесь; у ленивых — на первом списке.
+        try await fileSystem.connect()
+        defer { fileSystem.disconnect() }
+        _ = try await fileSystem.listDirectory(at: "/")
     }
 }

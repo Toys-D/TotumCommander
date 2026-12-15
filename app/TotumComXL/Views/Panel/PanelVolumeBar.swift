@@ -42,6 +42,8 @@ struct PanelVolumeBar: View {
     /// Чип сессии другой панели: открыть то же подключение здесь / закрыть его там.
     var onOpenForeignRemote: ((RemoteConnection) -> Void)?
     var onDisconnectForeignRemote: ((RemoteSession) -> Void)?
+    /// «Добавить ещё аккаунт…» с кнопки облака.
+    var onAddCloudAccount: ((CloudProvider) -> Void)?
     @State private var mountedVolumesRevision: Int = 0
     /// Кнопки и активная метка на одну отрисовку. Раньше `volumeButtons` пересчитывался для
     /// КАЖДОЙ кнопки (через isCurrentVolume → activeVolumeLabel), с обходом смонтированных
@@ -199,11 +201,38 @@ struct PanelVolumeBar: View {
                     onLocalNetwork: onLocalNetwork,
                     onConnectNetworkDrive: onConnectNetworkDrive,
                     onFTPDisk: onNetwork,
-                    clouds: CloudPlaces.placements(icloudAvailable: icloudAvailable)
-                        .filter { !$0.placement.isInBar },
-                    onCloud: { provider, placement in
-                        CloudPlaces.activate(provider, placement: placement)
-                        mountedVolumesRevision &+= 1
+                    clouds: CloudPlaces.menu(icloudAvailable: icloudAvailable,
+                                             connections: ConnectionManagerService.shared.connections),
+                    onCloud: { provider, action in
+                        switch action {
+                        case .open(let account):
+                            switch account.source {
+                            case .folder(let path, _):
+                                // Убранный с полосы возвращается на неё — и открывается тем же
+                                // путём, что и щелчок по его кнопке: с настройкой «облако — в
+                                // своей вкладке».
+                                let placement = CloudPlacement.menuHidden(path: path)
+                                CloudPlaces.activate(provider, placement: placement)
+                                mountedVolumesRevision &+= 1
+                                guard let path = Self.cloudPathToOpen(after: placement) else { return }
+                                if let onOpenLocalVolume {
+                                    // Том поставщика в /Volumes (pCloud) — обычный диск, не облако.
+                                    onOpenLocalVolume(path, path.hasPrefix("/Volumes/") ? nil : .cloud)
+                                } else {
+                                    viewModel.navigateToLocal(path)
+                                }
+                            case .connection(let id):
+                                // Вход в браузере — подключение из списка: открыть в этой панели.
+                                if let connection = ConnectionManagerService.shared.connections
+                                    .first(where: { $0.id == id }) {
+                                    onOpenForeignRemote?(connection)
+                                }
+                            }
+                        case .connect:
+                            onAddCloudAccount?(provider)
+                        case .systemSettings:
+                            CloudPlaces.activate(provider, placement: .menuSystemSettings)
+                        }
                     })
                 ContextPopupMenuController.shared.show(menu, anchoredTo: networkAnchor.view, edge: .minY)
             } label: {
@@ -327,12 +356,12 @@ struct PanelVolumeBar: View {
             if vol.isEjectable {
                 Button {
                     if let cloud = vol.cloud {
-                        CloudPlaces.hide(cloud)
+                        // Убирается этот аккаунт, а не всё облако.
+                        CloudPlaces.hide(cloud, at: vol.path)
                         // Обе полосы: диски перечитываются по событию, а не по переходу.
                         NotificationCenter.default.post(name: .volumeBarNeedsRefresh, object: nil)
                         // Убранное облако уносит свои вкладки — как извлечённый диск.
-                        NSApp.windows.compactMap { $0.windowController as? MainWindowController }
-                            .first?.leaveHiddenCloud(vol.path)
+                        MainWindowController.all.forEach { $0.leaveHiddenCloud(vol.path) }
                     } else {
                         ejectVolume(path: vol.path, label: vol.label)
                     }
@@ -550,7 +579,7 @@ struct PanelVolumeBar: View {
         // OneDrive, Dropbox) — обычные папки в ~/Library/CloudStorage, без rclone и квот.
         // Убранные человеком ждут в меню сети.
         let hiddenClouds = CloudPlaces.hidden
-        if icloudAvailable, !hiddenClouds.contains(.icloud) {
+        if icloudAvailable, !CloudPlaces.isHidden(.icloud, at: CloudStatusService.cloudDriveRoot, in: hiddenClouds) {
             buttons.append(VolumeButtonModel(
                 label: L("volume.icloud"), path: CloudStatusService.cloudDriveRoot,
                 icon: "icloud", isEjectable: true, cloud: .icloud, place: .cloud
@@ -558,7 +587,7 @@ struct PanelVolumeBar: View {
         }
         let cloudFolders = CloudStorageVolumes.volumes()
         for cloud in cloudFolders {
-            if let known = cloud.provider, hiddenClouds.contains(known) { continue }
+            if let known = cloud.provider, CloudPlaces.isHidden(known, at: cloud.path, in: hiddenClouds) { continue }
             buttons.append(VolumeButtonModel(
                 label: cloud.label, path: cloud.path, icon: cloud.provider?.icon ?? "cloud",
                 isEjectable: cloud.provider != nil, cloud: cloud.provider, place: .cloud
@@ -567,7 +596,7 @@ struct PanelVolumeBar: View {
         // Поставщики, которые кладут диск не в CloudStorage (Яндекс — папкой в домашней).
         // Том в /Volumes (pCloud Drive) полоса уже показывает как обычный диск — не дублируем.
         for provider in CloudProvider.allCases where !provider.extraPaths.isEmpty
-            && !hiddenClouds.contains(provider)
+            && !CloudPlaces.isHidden(provider, at: nil, in: hiddenClouds)
             && !cloudFolders.contains(where: { $0.provider == provider }) {
             if let path = provider.connectedPath(cloudStorage: []), !path.hasPrefix("/Volumes/") {
                 buttons.append(VolumeButtonModel(label: provider.title, path: path,
@@ -697,7 +726,17 @@ struct PanelVolumeBar: View {
     /// Меню диска по правому щелчку: сведения и извлечение — у того, что можно извлечь
     /// (облако прячется своей кнопкой на чипе). Остальным меню нет.
     private func volumeMenu(for vol: VolumeButtonModel) -> NSMenu? {
-        guard vol.isEjectable, vol.cloud == nil else { return nil }
+        // Облако: правым щелчком — ещё один аккаунт того же облака.
+        if let cloud = vol.cloud {
+            guard CloudAccountAdding.providers.contains(cloud), let onAddCloudAccount else { return nil }
+            let menu = NSMenu()
+            menu.addStyledItem(title: L("cloud.account.addMore", cloud.title),
+                               symbolName: "person.crop.circle.badge.plus", id: "cloud.account.add") {
+                onAddCloudAccount(cloud)
+            }
+            return menu
+        }
+        guard vol.isEjectable else { return nil }
         let menu = NSMenu()
         menu.addStyledItem(title: L("volume.info.menu"), symbolName: "info.circle", id: "volume.info") {
             showVolumeInfo(for: vol)
@@ -886,6 +925,19 @@ private struct VolumeInfoDialogView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
+        }
+    }
+}
+
+extension PanelVolumeBar {
+    /// Куда перейти панели после щелчка по облаку в меню глобуса. Подключённое облако, убранное
+    /// с полосы, по щелчку не только возвращается на полосу, но и открывается — раньше кнопка
+    /// появлялась, а панель оставалась где была. Неподключённому (войти, поставить программу,
+    /// включить iCloud) открывать пока нечего.
+    static func cloudPathToOpen(after placement: CloudPlacement) -> String? {
+        switch placement {
+        case .bar(let path), .menuHidden(let path): return path
+        case .menuSignIn, .menuInstall, .menuSystemSettings: return nil
         }
     }
 }

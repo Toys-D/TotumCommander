@@ -5,6 +5,8 @@ import SwiftUI
 enum NewConnectionChoice {
     /// Облако, доступ к которому уже получен: имя хранилища и служба.
     case cloud(name: String, service: RcloneCloudService)
+    /// Облако через программу поставщика: её нужно открыть (или поставить) и войти.
+    case providerApp(CloudProvider)
     /// Обычный сервер — дальше открывается привычная форма с адресом и паролем.
     case server(RemoteProtocol)
     /// Хранилище, заведённое в самом rclone: для тех, у кого их десятки.
@@ -14,14 +16,18 @@ enum NewConnectionChoice {
 /// Окно «Новое подключение»: плитки служб, как их знает человек.
 ///
 /// Здесь нет и не должно быть слова «rclone». Человек приходит за Google Drive, нажимает
-/// «Google Drive» — и разрешает доступ в браузере. Чем именно программа с ним разговаривает,
+/// «Google Drive» — и выбирает, как его подключить: через программу Google (файлы можно
+/// держать на Mac) или входом в браузере. Чем именно программа разговаривает с облаком,
 /// его не касается: это наша кухня.
 @MainActor
 enum NewConnectionController {
 
-    static func show() -> NewConnectionChoice? {
+    /// - route: облако, с которого начать, — когда звали с его кнопки («Добавить ещё
+    ///   аккаунт…»): окно открывается сразу на шаге «как подключить», плитку выбирать незачем.
+    static func show(route: CloudProvider? = nil) -> NewConnectionChoice? {
         FCXLDialog.runModal(size: NSSize(width: 520, height: 560)) { session in
-            NewConnectionDialogView(session: session)
+            NewConnectionDialogView(session: session,
+                                    routeFor: route.flatMap(CloudAccountAdding.service(for:)))
         }
     }
 }
@@ -29,6 +35,12 @@ enum NewConnectionController {
 struct NewConnectionDialogView: View {
 
     let session: FCXLDialogSession<NewConnectionChoice>
+    /// Облако, для которого показан шаг «как подключить»; nil — плитки.
+    @State var routeFor: RcloneCloudService? = nil
+
+    /// Шаг «Другое облако»: любое хранилище из тех, что умеет rclone.
+    @StateObject private var other = OtherCloudModel(engine: .live)
+    @State private var showsOther = false
 
     @State private var waitingFor: RcloneCloudService?
     @State private var link: URL?
@@ -59,13 +71,39 @@ struct NewConnectionDialogView: View {
         VStack(spacing: 0) {
             FCXLDialogHeader(title: L("network.newConnection"))
 
-            ScrollView { chooser }
+            ScrollView {
+                if showsOther {
+                    OtherCloudView(model: other, accent: accent)
+                } else if let routeFor, let provider = CloudAccountAdding.provider(for: routeFor) {
+                    routes(routeFor, provider)
+                } else {
+                    chooser
+                }
+            }
 
-            // Одна кнопка, и та «Отмена»: выбор здесь делают сами плитки, а кнопка
-            // «Продолжить» была бы лишним щелчком ни за чем.
-            FCXLDialogMultiButtonBar(buttons: [
-                FCXLDialogBarButton(title: L("button.cancel"), action: cancel)
-            ])
+            // Выбор здесь делают сами плитки, а кнопка «Продолжить» была бы лишним щелчком
+            // ни за чем. На шаге облака — ещё «Назад», к плиткам. У «другого облака» есть
+            // форма — и главная кнопка, которой её отправляют.
+            FCXLDialogMultiButtonBar(buttons:
+                (routeFor == nil && !showsOther
+                    ? [] : [FCXLDialogBarButton(title: L("menu.go.back"), action: back)])
+                + [FCXLDialogBarButton(title: L("button.cancel"), action: cancel)]
+                + otherSubmit)
+        }
+    }
+
+    /// Главная кнопка шага «Другое облако»: в форме — «Подключить», на вопросе — «Далее».
+    private var otherSubmit: [FCXLDialogBarButton] {
+        guard showsOther else { return [] }
+        switch other.stage {
+        case .loading, .list:
+            return []
+        case .question:
+            return [FCXLDialogBarButton(title: L("rclone.other.next"), role: .primary,
+                                        enabled: other.canSubmit, action: other.submit)]
+        case .form, .browser, .checking:
+            return [FCXLDialogBarButton(title: L("network.connect"), role: .primary,
+                                        enabled: other.canSubmit, action: other.submit)]
         }
     }
 
@@ -77,8 +115,14 @@ struct NewConnectionDialogView: View {
                     grid(RcloneCloudService.popular.map { item in
                         Tile(id: item.type, title: item.title, icon: item.icon,
                              logo: item.logoImage, color: item.color,
-                             action: { begin(item) })
+                             action: { choose(item) })
                     })
+
+                    // Во всю ширину и отдельно: это не седьмое облако, а дверь ко всем остальным.
+                    TileButton(tile: Tile(id: "other", title: L("network.kind.otherCloud"),
+                                          icon: "ellipsis.circle.fill", color: .secondary,
+                                          action: openOther),
+                               accent: accent, disabled: busy)
 
                     if busy || trouble != nil { statusCard }
 
@@ -95,6 +139,24 @@ struct NewConnectionDialogView: View {
             .buttonStyle(FCXLToolbarButtonStyle())
             .disabled(busy)
             .padding(.top, 2)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+        .padding(.bottom, 16)
+    }
+
+    /// Шаг облака: два пути — через программу поставщика или вход в браузере.
+    private func routes(_ service: RcloneCloudService, _ provider: CloudProvider) -> some View {
+        let connected = CloudAccountAdding.isConnected(provider)
+        return VStack(alignment: .leading, spacing: 12) {
+            section(L("cloud.account.how", provider.title))
+            CloudRoutesView(provider: provider,
+                            appRoute: CloudAccountAdding.appRoute(provider, connected: connected,
+                                                                  installed: provider.isInstalled),
+                            connected: connected, disabled: busy,
+                            onApp: { session.finish(.providerApp(provider)) },
+                            onBrowser: { begin(service) })
+            if busy || trouble != nil { statusCard }
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
@@ -222,8 +284,47 @@ struct NewConnectionDialogView: View {
 
     // MARK: - Действия
 
-    /// Нажали на облако — сразу уводим в браузер. Промежуточная кнопка «продолжить»
-    /// здесь была бы лишним щелчком ни за чем.
+    /// Нажали на плитку облака — показать, как его подключить. Служба без своей программы
+    /// сразу уходит в браузер: выбирать не из чего.
+    private func choose(_ service: RcloneCloudService) {
+        trouble = nil
+        if CloudAccountAdding.provider(for: service) != nil {
+            routeFor = service
+        } else {
+            begin(service)
+        }
+    }
+
+    /// «Другое облако»: список всего, что умеет rclone.
+    private func openOther() {
+        trouble = nil
+        other.onDone = { [session] name, backend in
+            // Дальше подключение живёт как любое облако со входом в браузере: имя
+            // хранилища и служба.
+            session.finish(.cloud(name: name, service: RcloneCloudService(
+                type: backend.name, title: RcloneBackendCatalog.connectionName(for: backend),
+                icon: "cloud.fill", logo: "", tint: "")))
+        }
+        showsOther = true
+        other.load()
+    }
+
+    /// «Назад» с шага облака — к плиткам; начатый вход в браузере снимается.
+    private func back() {
+        if showsOther {
+            // Внутри шага свои ступени: с вопроса — в форму, из формы — к списку.
+            if !other.back() { showsOther = false }
+            return
+        }
+        work?.cancel()
+        work = nil
+        waitingFor = nil
+        link = nil
+        trouble = nil
+        routeFor = nil
+    }
+
+    /// Вход в браузере: уводим туда сразу, без промежуточного «продолжить».
     private func begin(_ service: RcloneCloudService) {
         trouble = nil
         link = nil
@@ -263,6 +364,7 @@ struct NewConnectionDialogView: View {
         // Ждущий пропуска rclone держит свой порт и сам никуда не денется — снимаем.
         work?.cancel()
         work = nil
+        other.cancel()
         session.cancel()
     }
 }

@@ -36,7 +36,8 @@ struct CommandPaletteView: View {
 
     @FocusState private var fieldFocused: Bool
     /// Палитра следит за туннелем: нажал плюс — галочка в строке загорается сразу.
-    @ObservedObject private var tunnel = TunnelStore.shared
+    /// Туннель окна, из которого открыли палитру: у выдвижной панели он свой.
+    @ObservedObject var tunnel: TunnelStore = .shared
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentHex: String = ""
 
     private var accent: Color { PanelAppearanceSettings.swiftUIColor(from: accentHex, fallback: .purple) }
@@ -185,6 +186,7 @@ final class CommandPaletteController {
     private var panel: NSPanel?
     private var model: CommandPaletteModel?
     private var monitor: Any?
+    private var tunnelStore: TunnelStore = .shared
 
     func toggle() {
         if panel != nil { close() } else { show() }
@@ -196,7 +198,10 @@ final class CommandPaletteController {
         guard !commands.isEmpty else { return }
 
         let model = CommandPaletteModel(commands: commands)
-        let view = CommandPaletteView(model: model) { [weak self] command in
+        // Плюс «в туннель» кладёт команду в туннель того окна, откуда палитру открыли.
+        let store = (NSApp.keyWindow?.windowController as? MainWindowController)?.splitVC.tunnelStore ?? .shared
+        tunnelStore = store
+        let view = CommandPaletteView(model: model, onRun: { [weak self] command in
             // A dimmed row must not run: the row's own validation said the command is unavailable
             // right now, and a real menu never fires a disabled item either. Without this, Return
             // on a dimmed "Paste" inside an archive would start a paste the app cannot perform.
@@ -205,7 +210,7 @@ final class CommandPaletteController {
             // under a panel that is still up leaves that dialog behind the palette.
             self?.close()
             DispatchQueue.main.async { CommandRegistry.run(command) }
-        }
+        }, tunnel: store)
         self.model = model
         let hosting = NSHostingView(rootView: view.focusEffectDisabled())
         let panel = PaletteWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
@@ -243,7 +248,7 @@ final class CommandPaletteController {
             // Cmd+Return — «в туннель» для выбранной команды, не выходя из палитры.
             if event.keyCode == 36, event.modifierFlags.contains(.command) {
                 if let chosen = self.model?.selectedCommand {
-                    _ = TunnelStore.shared.addMenuAction(group: chosen.group,
+                    _ = self.tunnelStore.addMenuAction(group: chosen.group,
                                                          title: chosen.title,
                                                          icon: chosen.symbolName)
                 }

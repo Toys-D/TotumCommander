@@ -128,15 +128,9 @@ extension MainWindowController {
     @objc func menuNewTab(_ sender: Any?) { panel.handleNewTab() }
     @objc func menuCloseTab(_ sender: Any?) { panel.handleCloseTab(tabs.activeIndex) }
 
-    @objc func menuCloseOtherTabs(_ sender: Any?) {
-        tabs.closeOthers(keeping: tabs.activeIndex)
-        panel.handleSelectTab(tabs.activeIndex)
-    }
+    @objc func menuCloseOtherTabs(_ sender: Any?) { panel.handleCloseOtherTabs(keeping: tabs.activeIndex) }
 
-    @objc func menuCloseUnpinnedTabs(_ sender: Any?) {
-        tabs.closeAllUnpinned()
-        panel.handleSelectTab(tabs.activeIndex)
-    }
+    @objc func menuCloseUnpinnedTabs(_ sender: Any?) { panel.handleCloseUnpinnedTabs() }
 
     @objc func menuTogglePinTab(_ sender: Any?) { tabs.togglePin(at: tabs.activeIndex) }
 

@@ -20,14 +20,16 @@ enum VolumeEject {
             .flatMap { try? $0.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal }
             == false
 
-        let controller = NSApp.windows.compactMap({ $0.windowController as? MainWindowController }).first
+        // Все окна: если диск открыт и в выдвижной панели, она тоже должна с него уйти,
+        // иначе система ответит «диск занят».
+        let controllers = MainWindowController.all
 
         // Actually start the eject: stop watchers, navigate both panels away, then unmount after
         // a short delay so file handles close first. Network volumes need a longer delay.
         let clicked = Date()
         MountTrace.log("Извлечение «\(label)» (\(isNetwork ? "сетевой" : "локальный")): нажато")
         let startEject = {
-            controller?.prepareForVolumeEject(volumeRoot)
+            controllers.forEach { $0.prepareForVolumeEject(volumeRoot) }
             MountTrace.log("Извлечение «\(label)»: панели уведены с тома", since: clicked)
             if isNetwork {
                 // Сразу: сетевой том отключается через диспетчер дисков, и если какой-то
@@ -45,8 +47,11 @@ enum VolumeEject {
         // Pre-flight: is OUR OWN app holding this volume? An active copy/move touching it, or an
         // unsaved editor backed by a file on it. Force-unmounting mid-write corrupts data, and
         // ejecting orphans an unsaved editor (its Save would then fail). Warn before proceeding.
-        let busyOps = controller?.activeOperationTitles(onVolume: volumeRoot) ?? []
-        let unsavedDocs = controller?.unsavedEditorPaths(onVolume: volumeRoot) ?? []
+        let busyOps = controllers.flatMap { $0.activeOperationTitles(onVolume: volumeRoot) }
+        // Окна редактора общие для всей программы — каждое окно назовёт их заново.
+        var seen = Set<String>()
+        let unsavedDocs = controllers.flatMap { $0.unsavedEditorPaths(onVolume: volumeRoot) }
+            .filter { seen.insert($0).inserted }
         guard !busyOps.isEmpty || !unsavedDocs.isEmpty else {
             startEject()
             return
@@ -77,23 +82,52 @@ enum VolumeEject {
     /// Eject a local disk. If it's busy, identify the blocking apps and offer
     /// a force eject instead of failing with a raw system error.
     private static func ejectLocalVolume(volumeRoot: String, label: String) {
+        // Off the main thread: `hdiutil info`, the eject itself (diskarbitrationd asks this
+        // very app to approve it, on the main run loop) and `lsof` each take seconds, and the
+        // window stood still for all of them.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = ejectLocalVolumeOffMain(volumeRoot: volumeRoot)
+            DispatchQueue.main.async {
+                finishLocalEject(outcome, volumeRoot: volumeRoot, label: label)
+            }
+        }
+    }
+
+    enum LocalEjectOutcome: Equatable {
+        /// The volume is a disk image's: detach the image.
+        case image(String)
+        case ejected
+        /// Refused — most likely in use; who holds it, as far as can be told.
+        case busy([String])
+    }
+
+    nonisolated static func ejectLocalVolumeOffMain(volumeRoot: String) -> LocalEjectOutcome {
         // A disk image's volume: detach the IMAGE, as Finder does. NSWorkspace's eject leaves
         // the image attached with no volume, and macOS then refuses to open it a second time.
         if let image = FileOperationsService.imagePath(forMountPoint: volumeRoot,
                                                         info: FileOperationsService.hdiutilInfoPlist()) {
-            detachImage(image, volumeRoot: volumeRoot, label: label, force: false)
-            return
+            return .image(image)
         }
         do {
             try NSWorkspace.shared.unmountAndEjectDevice(at: URL(fileURLWithPath: volumeRoot))
-            NotificationCenter.default.post(name: .volumeBarNeedsRefresh, object: nil)
+            return .ejected
         } catch {
             // Most likely "disk in use". Find what's holding it open.
-            let procs = Self.blockingProcessNames(volumeRoot: volumeRoot)
+            return .busy(blockingProcessNames(volumeRoot: volumeRoot))
+        }
+    }
+
+    private static func finishLocalEject(_ outcome: LocalEjectOutcome, volumeRoot: String, label: String) {
+        switch outcome {
+        case .image(let image):
+            detachImage(image, volumeRoot: volumeRoot, label: label, force: false)
+        case .ejected:
+            NotificationCenter.default.post(name: .volumeBarNeedsRefresh, object: nil)
+        case .busy(let procs):
             let detail = procs.isEmpty
                 ? L("volume.eject.inUse.unknown")
                 : procs.joined(separator: ", ")
-            // This runs inside an asyncAfter (main-queue) block, which parks the queue and
+            // This runs inside a main-queue block, which parks the queue and
             // would kill the FCXLDialog's buttons — enter the confirmation via a runloop
             // callout. The result is used right here, so no need to return it.
             fcxlPresentModal {
@@ -171,6 +205,8 @@ enum VolumeEject {
         DispatchQueue.global(qos: .userInitiated).async {
             var failure: Error?
             do { try FileOperationsService.detachImage(at: image, force: force) } catch { failure = error }
+            // Who holds it — asked here, not on the main thread: lsof takes seconds.
+            let procs = failure != nil && !force ? blockingProcessNames(volumeRoot: volumeRoot) : []
             DispatchQueue.main.async {
                 guard let failure else {
                     NotificationCenter.default.post(name: .volumeBarNeedsRefresh, object: nil)
@@ -181,7 +217,6 @@ enum VolumeEject {
                                                             error: failure)
                     return
                 }
-                let procs = Self.blockingProcessNames(volumeRoot: volumeRoot)
                 let detail = procs.isEmpty ? L("volume.eject.inUse.unknown")
                                            : procs.joined(separator: ", ")
                 fcxlPresentModal {

@@ -278,7 +278,7 @@ struct SettingsContextMenuView: View {
     }
 
     private var mainController: MainWindowController? {
-        NSApp.windows.compactMap { $0.windowController as? MainWindowController }.first
+        MainWindowController.all.first { $0.role == .main } ?? MainWindowController.all.first
     }
 
     /// Rebuilt after a short quiet moment, not on every tick of a slider drag: the menu's

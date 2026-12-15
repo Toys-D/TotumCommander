@@ -1,6 +1,7 @@
 import AppKit
 import Network
 import SwiftUI
+import CryptoKit
 import XCTest
 @testable import TotumComXLApp
 
@@ -25,6 +26,7 @@ final class AppUpdaterTests: XCTestCase {
     {"tag_name": "v1.3.1", "html_url": "https://github.com/Toys-D/TotumCommander/releases/tag/v1.3.1",
      "assets": [
        {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/Toys-D/TotumCommander/releases/download/v1.3.1/SHA256SUMS.txt"},
+       {"name": "SHA256SUMS.txt.sig", "browser_download_url": "https://github.com/Toys-D/TotumCommander/releases/download/v1.3.1/SHA256SUMS.txt.sig"},
        {"name": "Totum-Commander-1.3.1.dmg", "browser_download_url": "https://github.com/Toys-D/TotumCommander/releases/download/v1.3.1/Totum-Commander-1.3.1.dmg"}
      ]}
     """.utf8)
@@ -36,6 +38,44 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(assets.dmgName, "Totum-Commander-1.3.1.dmg")
         XCTAssertEqual(assets.dmg.lastPathComponent, "Totum-Commander-1.3.1.dmg")
         XCTAssertEqual(assets.sums.lastPathComponent, "SHA256SUMS.txt")
+        XCTAssertEqual(assets.signature.lastPathComponent, "SHA256SUMS.txt.sig")
+    }
+
+    /// Без подписи файла сумм установки нет: подменивший выпуск подменил бы и суммы.
+    func test_безПодписиСуммНетУстановки() {
+        let unsigned = Data("""
+        {"tag_name": "v1.3.1", "assets": [
+          {"name": "Totum-Commander-1.3.1.dmg", "browser_download_url": "https://example.com/a.dmg"},
+          {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/SHA256SUMS.txt"}]}
+        """.utf8)
+        XCTAssertNil(UpdatePlan.assets(from: unsigned))
+    }
+
+    // MARK: - Подпись выпуска
+
+    /// Суммы подписаны ключом автора; программа сверяет подпись встроенным открытым ключом.
+    /// Чужой ключ, правка в суммах, мусор вместо подписи — отказ.
+    func test_подписьСумм() {
+        let author = Curve25519.Signing.PrivateKey()
+        let sums = Data("ad32…  Totum-Commander-1.3.1.dmg\n".utf8)
+        let signature = Data(((try? author.signature(for: sums)) ?? Data()).base64EncodedString().utf8)
+        let key = author.publicKey.rawRepresentation
+
+        XCTAssertTrue(UpdatePlan.signatureIsValid(signature, for: sums, publicKey: key))
+        XCTAssertTrue(UpdatePlan.signatureIsValid(signature + Data("\n".utf8), for: sums, publicKey: key),
+                      "перевод строки в конце файла подписи не мешает")
+        XCTAssertFalse(UpdatePlan.signatureIsValid(signature, for: Data("00  Totum-Commander-1.3.1.dmg\n".utf8),
+                                                   publicKey: key), "суммы подменены")
+        XCTAssertFalse(UpdatePlan.signatureIsValid(signature, for: sums,
+                                                   publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation),
+                       "подписано не тем ключом")
+        XCTAssertFalse(UpdatePlan.signatureIsValid(Data("мусор".utf8), for: sums, publicKey: key))
+        XCTAssertFalse(UpdatePlan.signatureIsValid(signature, for: sums, publicKey: Data()), "ключа нет — отказ")
+    }
+
+    /// Открытый ключ выпуска вшит в программу: без него ни одно обновление не встанет.
+    func test_ключВыпускаВшит() {
+        XCTAssertEqual(UpdatePlan.releasePublicKey.count, 32)
     }
 
     /// Без файла сумм установки не будет: образ без проверки не ставится.
@@ -312,6 +352,7 @@ final class AppUpdaterTests: XCTestCase {
         let json = Data("""
         {"tag_name": "v9.9.9", "html_url": "\(base)/release", "assets": [
           {"name": "SHA256SUMS.txt", "browser_download_url": "\(base)/SHA256SUMS.txt"},
+          {"name": "SHA256SUMS.txt.sig", "browser_download_url": "\(base)/SHA256SUMS.txt.sig"},
           {"name": "Totum-Commander-9.9.9.dmg", "browser_download_url": "\(base)/Totum-Commander-9.9.9.dmg"}
         ]}
         """.utf8)

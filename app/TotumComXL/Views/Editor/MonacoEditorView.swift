@@ -161,19 +161,21 @@ final class MonacoEditorController: NSObject, WKScriptMessageHandler, WKNavigati
     var onLoadingChanged: ((Bool) -> Void)?
     private var contentGeneration = 0
 
-    func getContent(completion: @escaping (String) -> Void) {
-        webView.evaluateJavaScript("getContent()") { result, _ in
-            completion(result as? String ?? "")
+    /// Текст, что сейчас в редакторе. `nil` — редактор его не отдал: страница ещё не готова,
+    /// текст ещё не положен в неё или скрипт упал. Раньше на любую такую беду приходила
+    /// пустая строка — и сохранение записывало пустой файл.
+    func currentText() async -> String? {
+        guard isReady, pendingContent == nil else { return nil }
+        return await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript("getContent()") { result, error in
+                continuation.resume(returning: error == nil ? result as? String : nil)
+            }
         }
     }
 
-    /// Async version — no RunLoop spinning
+    /// Для печати: нет текста — печатать нечего.
     func getContentAsync() async -> String {
-        await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript("getContent()") { result, _ in
-                continuation.resume(returning: result as? String ?? "")
-            }
-        }
+        await currentText() ?? ""
     }
 
     func markSaved() {

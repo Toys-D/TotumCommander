@@ -15,6 +15,9 @@ struct SettingsListView: View {
         PanelAppearanceSettings.defaultIconEdgeInset
     @AppStorage(PanelAppearanceSettings.columnGapKey) private var columnGap: Double =
         PanelAppearanceSettings.defaultColumnGap
+    /// Сетка эскизов: столбцов и строк на видимую часть, 0 — «Авто» (ThumbnailGrid).
+    @AppStorage(ThumbnailGrid.columnsKey) private var thumbnailColumns: Int = 0
+    @AppStorage(ThumbnailGrid.rowsKey) private var thumbnailRows: Int = 0
 
     @AppStorage(PanelAppearanceSettings.gitStatusEnabledKey) private var showGitStatus = true
 
@@ -89,7 +92,17 @@ struct SettingsListView: View {
                     in: PanelAppearanceSettings.minimumThumbnailSize...PanelAppearanceSettings.maximumThumbnailSize,
                     step: 10,
                     display: "\(Int(thumbnailSize)) \(L("unit.pixels"))")
+                    // Столбцы заданы числом — ширину клетки делят они, ползунку нечего менять.
+                    .disabled(ThumbnailGrid.count(from: thumbnailColumns) > 0)
                 Text(L("design.thumbnailSize.hint"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                countRow(L("design.thumbnailColumns"), value: $thumbnailColumns)
+                countRow(L("design.thumbnailRows"), value: $thumbnailRows)
+                // Тот же промежуток, что в «Строках»: он общий с краткими столбцами.
+                row(L("design.thumbnailGap"), value: $columnGap, in: 0...40, step: 1,
+                    display: "\(Int(columnGap)) \(L("unit.pixels"))")
+                Text(L("design.thumbnailGrid.hint"))
                     .font(.caption)
                     .foregroundColor(.secondary)
             } header: {
@@ -121,6 +134,17 @@ struct SettingsListView: View {
     /// A CONTINUOUS slider (no `step:` — that maps to NSSlider tick marks, and a
     /// fine step like 0.01 draws ~125 ticks every frame → stutter). The value is
     /// snapped to `step` on change instead.
+    /// Ползунок «Авто» (крайнее левое) … 12 — столбцов либо строк сетки эскизов. Список
+    /// меняется прямо под рукой, пока тянут.
+    private func countRow(_ title: String, value: Binding<Int>) -> some View {
+        let count = ThumbnailGrid.count(from: value.wrappedValue)
+        return row(title,
+                   value: Binding(get: { Double(count) },
+                                  set: { value.wrappedValue = ThumbnailGrid.count(from: Int($0.rounded())) }),
+                   in: 0...Double(ThumbnailGrid.countRange.upperBound), step: 1,
+                   display: count == 0 ? L("design.thumbnailGrid.auto") : "\(count)")
+    }
+
     private func row(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>,
                      step: Double, display: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {

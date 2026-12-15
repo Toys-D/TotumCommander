@@ -22,7 +22,7 @@ enum AudioTranscoder {
     nonisolated(unsafe) static var helperPath: () -> String? = { bundledPath }
 
     nonisolated static var bundledPath: String? {
-        let inside = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ffmpeg").path
+        let inside = AppResources.helperURL("ffmpeg").path
         return FileManager.default.isExecutableFile(atPath: inside) ? inside : nil
     }
 

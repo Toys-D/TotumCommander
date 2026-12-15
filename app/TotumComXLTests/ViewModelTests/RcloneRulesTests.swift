@@ -264,4 +264,77 @@ final class RcloneRulesTests: XCTestCase {
                                                        fileExtension: "DOCX"),
                        "Google Drive,import_formats=docx:")
     }
+
+    // MARK: - Любое хранилище: какие вопросы rclone доходят до человека
+
+    private func question(_ name: String, type: String = "string", default value: String = "",
+                          exclusive: Bool = false, choices: [String] = []) -> RcloneQuestion {
+        RcloneQuestion(name: name, type: type, defaultValue: value, isExclusive: exclusive,
+                       choices: choices.map { RcloneOption.Choice(value: $0, help: "") })
+    }
+
+    /// «Открыть браузер?» — не вопрос человеку, а знак: этой службе нужен вход в браузере.
+    func test_вопросПроБраузер_значитВходВБраузере() {
+        XCTAssertEqual(RcloneCloudSetup.disposition(of: question("config_is_local", type: "bool", default: "true")),
+                       .browser)
+    }
+
+    /// Служебные вопросы и подтверждения «да/нет» человеку не показываются.
+    func test_служебныеВопросы_отвечаемСами() {
+        XCTAssertEqual(RcloneCloudSetup.disposition(of: question("config_refresh_token", type: "bool", default: "true")),
+                       .answer("false"), "пропуск уже есть — обновлять нечего")
+        XCTAssertEqual(RcloneCloudSetup.disposition(of: question("config_shared_client_id", type: "bool", default: "false")),
+                       .answer("true"))
+        XCTAssertEqual(RcloneCloudSetup.disposition(of: question("config_drive_ok", type: "bool", default: "true")),
+                       .answer("true"), "подтверждение — как предлагает rclone")
+        XCTAssertEqual(RcloneCloudSetup.disposition(of: question("config_something", type: "bool")),
+                       .answer("false"), "без умолчания — «нет», а не пустая строка")
+        XCTAssertEqual(RcloneCloudSetup.disposition(
+            of: question("config_driveid", exclusive: true, choices: ["единственный"])),
+                       .answer("единственный"), "выбирать не из чего")
+    }
+
+    /// Остальное — выбор или текст, который знает только человек.
+    func test_настоящиеВопросы_доходятДоЧеловека() {
+        XCTAssertEqual(RcloneCloudSetup.disposition(
+            of: question("config_type", default: "standard", exclusive: true,
+                         choices: ["standard", "traditional", "legacy"])), .ask)
+        XCTAssertEqual(RcloneCloudSetup.disposition(of: question("config_login_token")), .ask)
+        XCTAssertEqual(RcloneCloudSetup.disposition(of: question("config_2fa")), .ask)
+    }
+
+    func test_вопросЧитаетсяИзОтвета() throws {
+        let answer: [String: Any] = [
+            "State": "auth_type_done", "Error": "",
+            "Option": ["Name": "config_type", "Help": "Type of authentication.", "Type": "string",
+                       "DefaultStr": "standard", "ValueStr": "standard", "Required": false,
+                       "IsPassword": false, "Exclusive": true,
+                       "Examples": [["Value": "standard", "Help": "Standard authentication."],
+                                    ["Value": "legacy", "Help": "Legacy authentication."]]]
+        ]
+        let read = try XCTUnwrap(RcloneCloudSetup.question(in: answer))
+        XCTAssertEqual(read.state, "auth_type_done")
+        XCTAssertEqual(read.question, RcloneQuestion(
+            name: "config_type", help: "Type of authentication.", type: "string",
+            defaultValue: "standard", isExclusive: true,
+            choices: [.init(value: "standard", help: "Standard authentication."),
+                      .init(value: "legacy", help: "Legacy authentication.")]))
+        XCTAssertNil(RcloneCloudSetup.question(in: ["State": "", "Option": NSNull()]), "вопросов нет — готово")
+        XCTAssertNil(RcloneCloudSetup.question(in: [:]))
+    }
+
+    /// Флаги службы зовутся её приставкой, а не именем: у «google cloud storage» это «gcs».
+    func test_флагиВходаСПриставкойСлужбы() {
+        let gcs = RcloneCloudService(type: "google cloud storage", title: "Google Cloud Storage",
+                                     icon: "cloud.fill", logo: "", tint: "",
+                                     extras: ["bucket_policy_only": "true", "location": "eu"],
+                                     flagPrefix: "gcs")
+        XCTAssertEqual(RcloneCloudSetup.authorizeArguments(service: gcs),
+                       ["authorize", "google cloud storage", "--auth-no-open-browser",
+                        "--gcs-bucket-policy-only=true", "--gcs-location=eu"])
+        let drive = RcloneCloudService(type: "drive", title: "Google Drive", icon: "", logo: "", tint: "",
+                                       extras: ["scope": "drive"])
+        XCTAssertEqual(RcloneCloudSetup.authorizeArguments(service: drive, clientID: "мой", clientSecret: "ключ"),
+                       ["authorize", "drive", "мой", "ключ", "--auth-no-open-browser", "--drive-scope=drive"])
+    }
 }

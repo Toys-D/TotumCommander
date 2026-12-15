@@ -149,7 +149,8 @@
         suppressDirtyNotifications = false;
     }
 
-    function getContent() { return editor ? editor.getValue() : ''; }
+    // Редактора ещё нет — null, а не пустая строка: пустое записалось бы поверх файла.
+    function getContent() { return editor ? editor.getValue() : null; }
 
     function markSaved() {
         lastSavedContent = editor ? editor.getValue() : '';

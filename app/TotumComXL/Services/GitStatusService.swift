@@ -285,12 +285,58 @@ enum GitStatusService {
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// `git status` в папке, которую человек просто открыл.
+    ///
+    /// Папка может быть чужой: распакованный архив, флешка, сетевой диск. Git читает настройки
+    /// самого репозитория и исполняет из них две вещи — `core.fsmonitor` и фильтры
+    /// `.gitattributes` (`filter.<имя>.clean/process`), в том числе из включённых файлов. Так
+    /// открытие «Загрузок» запустило бы чужую команду без единого нажатия. Поэтому всё, что
+    /// задано в самом репозитории, гасится через `-c`; свои фильтры человека (из его общих
+    /// настроек) не трогаются. В подмодули git не заходит: у них свои настройки.
+    static func status(_ arguments: [String], at directory: String) -> String? {
+        guard let options = neutralizingOptions(at: directory) else { return nil }
+        return run(options + ["status", "--ignore-submodules=all"] + arguments, at: directory)
+    }
+
+    /// `-c`, гасящие команды из настроек репозитория. `nil` — настройки не прочлись, и тогда
+    /// git лучше не звать вовсе. Чтение настроек само ничего не исполняет.
+    static func neutralizingOptions(at directory: String) -> [String]? {
+        guard let raw = run(["config", "--list", "--show-scope", "--includes", "--name-only", "-z"],
+                            at: directory) else { return nil }
+        return neutralizingOptions(configNames: raw)
+    }
+
+    /// Ответ `git config --list --show-scope --name-only -z`: пары «откуда\0имя\0».
+    static func neutralizingOptions(configNames raw: String) -> [String] {
+        var options = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+        let fields = raw.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
+        var filters: [String] = []
+        var index = 0
+        while index + 1 < fields.count {
+            let scope = fields[index], name = fields[index + 1]
+            index += 2
+            // Только то, что лежит в самом репозитории; общие настройки — человека.
+            guard scope == "local" || scope == "worktree" else { continue }
+            let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count >= 3, parts[0].lowercased() == "filter",
+                  ["clean", "smudge", "process", "required"].contains(parts.last!.lowercased())
+            else { continue }
+            let driver = parts.dropFirst().dropLast().joined(separator: ".")
+            if !filters.contains(driver) { filters.append(driver) }
+        }
+        for driver in filters {
+            options += ["-c", "filter.\(driver).clean=", "-c", "filter.\(driver).smudge=",
+                        "-c", "filter.\(driver).process=", "-c", "filter.\(driver).required=false"]
+        }
+        return options
+    }
+
     /// Marks for the rows of one folder, straight from git.
     static func marks(inDirectory directory: String, repoRoot: String) -> [String: GitMark] {
         // Scoped to the folder being shown: a status of the whole repository would read the
         // entire working tree to answer about twenty rows.
-        let raw = run(["status", "--porcelain=v1", "-z", "--ignored",
-                       "--untracked-files=normal", "--", "."], at: directory)
+        let raw = status(["--porcelain=v1", "-z", "--ignored",
+                          "--untracked-files=normal", "--", "."], at: directory)
         guard let raw else { return [:] }
         // Paths come back relative to the REPOSITORY even when git ran inside a subfolder.
         return fold(parse(porcelain: raw), repoRoot: repoRoot, directory: directory)
@@ -299,8 +345,7 @@ enum GitStatusService {
     /// Does this repository hold anything uncommitted? Asked without listing untracked files,
     /// which is the expensive part and not what the answer turns on.
     static func isDirty(repoRoot: String) -> Bool {
-        let raw = run(["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
-                      at: repoRoot)
+        let raw = status(["--porcelain=v1", "-z", "--untracked-files=normal"], at: repoRoot)
         guard let raw else { return false }
         return !raw.isEmpty
     }

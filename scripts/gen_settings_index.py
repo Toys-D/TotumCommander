@@ -11,6 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SECTIONS = ROOT / "app/TotumComXL/Views/Settings/Sections"
 OUT = ROOT / "app/TotumComXL/Views/Settings/SettingsSearchIndex.swift"
 FILES = [("general", "SettingsGeneralView"), ("keys", "SettingsKeysView"),
+         ("drawer", "SettingsDrawerView"),
          ("terminal", "SettingsTerminalView"), ("list", "SettingsListView"),
          ("colors", "SettingsColorsView"), ("fileColors", "SettingsFileColorsView"),
          ("cursor", "SettingsCursorView"), ("folders", "SettingsFoldersView"),
