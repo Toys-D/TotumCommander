@@ -269,6 +269,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         DrawerLoginItem.resume()
+        // По ней Totum узнаёт, что панель осталась от прежней версии (startIfEnabled).
+        DrawerProgram.recordRunningBuild()
         DrawerController.shared.start()
         DrawerProgram.observe(.quit) { NSApp.terminate(nil) }
         DrawerProgram.observe(.toggle) { DrawerController.shared.toggle() }

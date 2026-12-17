@@ -103,11 +103,45 @@ enum DrawerProgram {
         shared.set(true, forKey: DrawerSettings.enabledKey)
     }
 
-    /// При запуске Totum: панель включена, а её программа не запущена — запустить.
+    /// При запуске Totum: панель включена, а её программа не запущена — запустить. Запущена,
+    /// но другой сборкой — перезапустить: Totum обновили и открыли заново, а панель, отдельная
+    /// программа, так и работала бы прежней версией из памяти.
     @MainActor
     static func startIfEnabled() {
-        guard DrawerSettings.isEnabled, isInstalled, !isRunning else { return }
-        launch()
+        guard DrawerSettings.isEnabled, isInstalled else { return }
+        if !isRunning {
+            launch()
+        } else if isStale(recordedBuild: recordedBuild(), ownBuild: APP_BUILD) {
+            send(.quit)
+            launchWhenGone()
+        }
+    }
+
+    /// Выход панели может отменить человек (в её редакторе несохранённый текст) — тогда она
+    /// остаётся как есть, а заново запускается при следующем запуске Totum.
+    @MainActor
+    private static func launchWhenGone(attempt: Int = 0) {
+        if !isRunning { launch(); return }
+        guard attempt < 240 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { launchWhenGone(attempt: attempt + 1) }
+    }
+
+    // MARK: - Сборка запущенной панели
+
+    /// Программа панели при запуске пишет сюда свою сборку — в общие с Totum настройки.
+    static let runningBuildKey = "fcxl.drawer.runningBuild"
+
+    static func recordRunningBuild(_ build: Int = APP_BUILD, in defaults: UserDefaults = SharedDefaults.host) {
+        defaults.set(build, forKey: runningBuildKey)
+    }
+
+    static func recordedBuild(in defaults: UserDefaults = SharedDefaults.host) -> Int? {
+        defaults.object(forKey: runningBuildKey) as? Int
+    }
+
+    /// Панель не из той же сборки, что Totum. Нет записи — панель старше 1.27, тоже не та.
+    nonisolated static func isStale(recordedBuild: Int?, ownBuild: Int) -> Bool {
+        recordedBuild != ownBuild
     }
 
     /// Окно настроек выдвижной панели — её собственное.
@@ -132,6 +166,7 @@ enum SharedDefaults {
     /// Ключи, которые у выдвижной панели не свои, а общие с Totum.
     static let keys: Set<String> = [
         "fcxl.remoteConnections", FavoriteFolders.key, DrawerSettings.enabledKey,
+        DrawerProgram.runningBuildKey,
     ]
 
     nonisolated(unsafe) static let host: UserDefaults = {

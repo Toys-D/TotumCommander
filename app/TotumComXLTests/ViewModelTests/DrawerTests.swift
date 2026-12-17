@@ -835,3 +835,32 @@ final class DrawerSizesTests: XCTestCase {
         XCTAssertTrue(SettingsDefaults.keys(for: .drawer, drawer: true).contains(DrawerSettings.rememberSizeKey))
     }
 }
+
+/// После обновления Totum перезапускается новой версией, а выдвижная панель — отдельная
+/// программа — продолжала бы работать старой. Totum при запуске сверяет её сборку со своей.
+@MainActor
+final class DrawerStaleBuildTests: XCTestCase {
+    func test_тойЖеСборкиНеТрогаем() {
+        XCTAssertFalse(DrawerProgram.isStale(recordedBuild: 2722, ownBuild: 2722))
+    }
+
+    func test_другойСборкиПерезапускаем() {
+        XCTAssertTrue(DrawerProgram.isStale(recordedBuild: 2710, ownBuild: 2722))
+        // И старше, и новее: панель должна быть из той же сборки, что Totum.
+        XCTAssertTrue(DrawerProgram.isStale(recordedBuild: 2730, ownBuild: 2722))
+    }
+
+    /// Панель 1.26 своей сборки не записывает — значит, она точно не новая.
+    func test_безЗаписиСчитаемСтарой() {
+        XCTAssertTrue(DrawerProgram.isStale(recordedBuild: nil, ownBuild: 2722))
+    }
+
+    func test_сборкаПишетсяВОбщиеНастройки() {
+        let defaults = UserDefaults(suiteName: "DrawerStaleBuildTests")!
+        defaults.removePersistentDomain(forName: "DrawerStaleBuildTests")
+        XCTAssertNil(DrawerProgram.recordedBuild(in: defaults))
+        DrawerProgram.recordRunningBuild(2722, in: defaults)
+        XCTAssertEqual(DrawerProgram.recordedBuild(in: defaults), 2722)
+        defaults.removePersistentDomain(forName: "DrawerStaleBuildTests")
+    }
+}
