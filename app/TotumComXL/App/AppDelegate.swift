@@ -7,6 +7,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         // Before anything reads a colour: the shipped look answers where nothing is set.
         DefaultStyle.register()
+        // Сборка автора: то, что снято кнопкой «Определить по умолчанию» и ещё не вшито в
+        // программу, уже отвечает как набор — сброс раздела возвращает к нему.
+        if AppIdentity.showsBuildInTitle { SettingsDefaultsCapture.register() }
         super.init()
     }
 
@@ -100,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let homePath = NSHomeDirectory()
         let leftPath = defaults.string(forKey: "leftPanelPath") ?? homePath
         let rightPath = defaults.string(forKey: "rightPanelPath") ?? homePath
-        let showHidden = defaults.object(forKey: "showHiddenFiles") as? Bool ?? false
+        let showHidden = HiddenFilesSetting.stored(in: defaults)
 
         let controller = MainWindowController(
             leftInitialPath: leftPath,
@@ -316,6 +319,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showSettings(section: SettingsSection) {
         UserDefaults.standard.set(section.rawValue, forKey: SettingsSection.lastKey)
         NSApp.activate()
+        // Сразу, а не когда окно появится: если настройки зовут из выдвижной панели, она под
+        // ними спрячется и иначе успела бы отдать фокус прежней программе.
+        BorrowedFocus.shared.take(.settings)
         fcxlPresentModal { [weak self] in self?.showSettingsWindow(nil) }
     }
 
@@ -359,6 +365,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var settingsWindow: NSWindow? { settingsWindowController?.window }
 
     @objc func showSettingsWindow(_ sender: Any?) {
+        // Окно настроек должно быть ключевым для системы: иначе клавиши идут мимо него, а
+        // переключатели и ползунки система рисует серыми, как в неактивном окне. У Totum так и
+        // есть, а выдвижная панель — фоновая программа, и её надо вывести вперёд; когда окно
+        // закроют, фокус вернётся туда, где человек был.
+        MainActor.assumeIsolated { BorrowedFocus.shared.take(.settings) }
+        defer { MainActor.assumeIsolated { BorrowedFocus.shared.release(.settings) } }
         if let existing = settingsWindowController, let w = existing.window {
             // Always open centred (it may have been dragged) and grow from centre.
             w.setContentSize(SettingsWindowSizeGuard.openingSize(for: w))
@@ -958,10 +970,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// им и работает анимация открытия — проходит мимо ограничения. Делегат правит КАЖДЫЙ
 /// предложенный размер, откуда бы он ни пришёл.
 final class SettingsWindowSizeGuard: NSObject, NSWindowDelegate {
-    /// Меньше — нельзя: на узком окне список правил раскраски складывается в кашу.
-    static let minimum = NSSize(width: 660, height: 580)
-    /// Ширина, с какой открывается. Заметно шире минимума: в нагруженных разделах
-    /// минимального окна не хватало, и его приходилось растягивать при каждом открытии.
+    /// Меньше — нельзя: на узком окне список правил раскраски складывается в кашу, а шапке
+    /// раздела — названию и кнопкам набора по умолчанию — не хватает места: её подписи не
+    /// переносятся, иначе кнопки выходят разной высоты. Самой длинной шапке («Центральный
+    /// туннель» с обеими кнопками) вместе со списком разделов нужно 785; за этим следит
+    /// SettingsSectionHeaderTests.
+    static let minimum = NSSize(width: 800, height: 580)
+    /// Ширина, с какой открывается: чуть свободнее минимума.
     static let openingWidth: CGFloat = 820
     /// Высота — от экрана: сколько даёт видимая часть за вычетом полей сверху и снизу,
     /// чтобы в разделы влезало как можно больше. Чем выше монитор, тем выше окно.
@@ -1007,15 +1022,31 @@ final class SettingsWindowSizeGuard: NSObject, NSWindowDelegate {
         return openingSize(remembered: remembered, screen: screen)
     }
 
+    /// Зажата ли кнопка мыши; подменяется в проверках.
+    var mouseIsDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
+    /// Край окна тянет человек, а не анимация.
+    private var resizedByHand = false
+
+    /// О живом изменении размера система сообщает не только когда за край тянет человек:
+    /// анимации открытия и закрытия меняют размер через `window.animator().setFrame`, и
+    /// приходят сюда же. Отличает их кнопка мыши: рука на краю окна её держит.
+    func windowWillStartLiveResize(_ notification: Notification) {
+        resizedByHand = mouseIsDown()
+    }
+
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
         NSSize(width: max(frameSize.width, Self.minimum.width),
                height: max(frameSize.height, Self.minimum.height))
     }
 
     /// Человек потянул за край — этот размер и станет размером следующего открытия.
-    /// Только живое растягивание: программные setFrame анимации сюда не приходят.
+    /// Размер после анимации не запоминается: закрытие сжимает окно до 90%, и этот сжатый
+    /// размер записывался как выбранный — окно с каждым открытием становилось на десятую
+    /// меньше, пока не упиралось в минимум.
     func windowDidEndLiveResize(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow,
+        defer { resizedByHand = false }
+        guard resizedByHand,
+              let window = notification.object as? NSWindow,
               let size = window.contentView?.frame.size else { return }
         Self.remembered = size
     }

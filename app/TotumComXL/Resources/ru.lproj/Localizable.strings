@@ -106,6 +106,7 @@
 "drawer.edge.top" = "Сверху";
 "drawer.edge.bottom" = "Снизу";
 "drawer.twoPanels.help" = "Одна панель или две";
+"drawer.flip.help" = "На другую сторону экрана — до закрытия панели";
 "drawer.menu.show" = "Показать выдвижную панель";
 "drawer.menu.hide" = "Спрятать выдвижную панель";
 "drawer.menu.mainWindow" = "Открыть Totum";
@@ -130,6 +131,8 @@
 "settings.drawer.fKeyButtons" = "Кнопки F внизу";
 "settings.drawer.fKeyButtons.hint" = "Полоса кнопок F2–F9 и «Терминал» под списком. Без неё списку больше места: копирование, перенос, удаление и новая папка есть в туннеле, а клавиши F работают в любом случае.";
 "settings.drawer.hideOnOutsideClick" = "Прятать, если щёлкнуть мимо панели";
+"settings.drawer.rememberSize" = "Запоминать размер после растягивания";
+"settings.drawer.rememberSize.hint" = "Растянули панель за край — она остаётся такой, пока не спрячется. Включено — и в следующий раз выедет такой же, у каждого края свой размер. Выключено — каждый раз выезжает обычного размера.";
 "settings.drawer.hideOnOutsideClick.hint" = "Щелчок в другой программе или в главном окне Totum — и панель уезжает. Перетаскивать файлы в панель это не мешает: тащить — не щёлкать. Выключено — панель висит, пока не нажмёте сочетание.";
 "settings.drawer.showTunnel" = "Туннель";
 "settings.drawer.showTunnel.hint" = "Полоса с папками и операциями — как между панелями главного окна, но со своим набором: правой кнопкой по туннелю панели добавляются и убираются её папки и операции, главного окна это не касается. У одной панели туннель стоит с той стороны, что выбрана ниже.";
@@ -373,7 +376,6 @@
 "design.tunnelIcons.style.tile" = "Цветная плитка";
 "design.tunnelIcons.hint" = "Цвет отдельного значка — правой кнопкой по нему ▸ «Цвет».";
 "tunnel.menu.color" = "Цвет";
-"tunnel.color.auto" = "Автоматически";
 "tunnel.color.none" = "Без цвета";
 "tunnel.color.blue" = "Синий";
 "tunnel.color.indigo" = "Индиго";
@@ -3199,3 +3201,20 @@ Totum Commander может забирать свои F-клавиши, пока 
 "viewer.find.noneHere" = "Здесь нет — «Далее» ищет дальше";
 "viewer.find.nothingToSearch" = "Здесь искать не в чем";
 "viewer.find.noTextLayer" = "В документе нет текста — сначала распознайте его";
+
+/* Настройки: сброс раздела и набор по умолчанию */
+"settings.defaults.reset" = "Сбросить раздел";
+"settings.defaults.reset.help" = "Вернуть все настройки этого раздела к значениям по умолчанию";
+"settings.defaults.reset.title" = "Сбросить раздел «%@»?";
+"settings.defaults.reset.message" = "Все настройки этого раздела вернутся к значениям по умолчанию. Остальные разделы не изменятся.";
+"settings.defaults.reset.confirm" = "Сбросить";
+"settings.defaults.reset.note.keys" = "Свои сочетания клавиш тоже будут сброшены.";
+"settings.defaults.reset.note.cursorMask" = "Свой рисунок курсора уйдёт в Корзину — вернётся тот, с которым приходит программа.";
+"settings.defaults.reset.note.fileColors" = "Свои правила раскраски будут заменены набором по умолчанию.";
+"settings.defaults.reset.note.tunnel" = "Папки и операции туннеля тоже вернутся к набору по умолчанию.";
+"settings.defaults.reset.note.contextMenu" = "Состав контекстного меню тоже вернётся к исходному.";
+"settings.defaults.reset.note.network" = "Сохранённые ключ Google Drive и пароль администратора остаются как есть.";
+"settings.defaults.define" = "Определить по умолчанию";
+"settings.defaults.define.help" = "Записать нынешние настройки раздела как набор по умолчанию (только в сборке автора)";
+"settings.defaults.define.doneTitle" = "Раздел «%@» записан";
+"settings.defaults.define.doneMessage" = "Настроек записано: %d. Сброс раздела теперь возвращает к ним.\n\nФайл набора:\n%@";

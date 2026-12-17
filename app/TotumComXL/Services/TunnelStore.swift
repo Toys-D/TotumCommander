@@ -31,8 +31,8 @@ final class TunnelStore: ObservableObject {
         /// переводится, у остальных берётся имя. Хранить переведённое нельзя: смена языка
         /// заморозила бы старые надписи.
         var customLabel: String?
-        /// Цвет значка, выбранный рукой: имя из `TunnelIconTint` или «none» — серый.
-        /// nil — подобранный автоматически. Старые записи без поля читаются как nil.
+        /// Цвет значка, выбранный рукой: имя из `TunnelIconTint`. nil — без цвета, серый;
+        /// так по умолчанию. Старые записи без поля читаются как nil.
         var color: String?
 
         var id: String { path }
@@ -157,24 +157,32 @@ final class TunnelStore: ObservableObject {
 
     static let foldersKey = "tunnel.folders.v1"
     static let actionsKey = "tunnel.actions.v1"
+    static let networkColorKey = "tunnel.network.color"
 
     @Published private(set) var folders: [Folder]
     @Published private(set) var actions: [Action]
+    /// Цвет значка кнопки «Сеть»: в списках её нет, поэтому цвет лежит отдельно. nil — серый.
+    @Published private(set) var networkColor: String?
 
     private let defaults: UserDefaults
     /// Где лежит набор: у главного окна — прежние ключи, у выдвижной панели — свои.
     private let foldersStorageKey: String
     private let actionsStorageKey: String
+    private let networkColorStorageKey: String
 
     /// Туннель выдвижной панели: свои папки и операции, туннель главного окна не трогает.
     static let drawer = TunnelStore(foldersKey: "drawer.tunnel.folders.v1",
-                                    actionsKey: "drawer.tunnel.actions.v1")
+                                    actionsKey: "drawer.tunnel.actions.v1",
+                                    networkColorKey: "drawer.tunnel.network.color")
 
     init(defaults: UserDefaults = .standard,
-         foldersKey: String = TunnelStore.foldersKey, actionsKey: String = TunnelStore.actionsKey) {
+         foldersKey: String = TunnelStore.foldersKey, actionsKey: String = TunnelStore.actionsKey,
+         networkColorKey: String = TunnelStore.networkColorKey) {
         self.defaults = defaults
         self.foldersStorageKey = foldersKey
         self.actionsStorageKey = actionsKey
+        self.networkColorStorageKey = networkColorKey
+        networkColor = defaults.string(forKey: networkColorKey)
         var loadedFolders = Self.load([Folder].self, from: defaults, key: foldersKey)
             ?? Self.defaultFolders
         // Короткоживущий значок Рабочего стола из сборки 2112: выбрать его рукой было
@@ -188,6 +196,17 @@ final class TunnelStore: ObservableObject {
         folders = loadedFolders
         actions = Self.load([Action].self, from: defaults, key: actionsKey)
             ?? Self.defaultActions
+    }
+
+    /// Вернуть туннель к набору по умолчанию: папки, операции, цвета значков. Записи
+    /// убираются, а не переписываются — дальше туннель следует за набором программы.
+    func resetToDefaults() {
+        for key in [foldersStorageKey, actionsStorageKey, networkColorStorageKey] {
+            defaults.removeObject(forKey: key)
+        }
+        folders = Self.defaultFolders
+        actions = Self.defaultActions
+        networkColor = nil
     }
 
     private static func load<T: Decodable>(_ type: T.Type, from defaults: UserDefaults,
@@ -275,11 +294,21 @@ final class TunnelStore: ObservableObject {
         saveFolders()
     }
 
-    /// Цвет значка папки. nil — подобранный автоматически.
+    /// Цвет значка папки. nil — без цвета.
     func setFolderColor(path: String, color: String?) {
         guard let index = folders.firstIndex(where: { $0.path == path }) else { return }
         folders[index].color = color
         saveFolders()
+    }
+
+    /// Цвет значка «Сети». nil — без цвета, запись убирается.
+    func setNetworkColor(_ color: String?) {
+        networkColor = color
+        if let color {
+            defaults.set(color, forKey: networkColorStorageKey)
+        } else {
+            defaults.removeObject(forKey: networkColorStorageKey)
+        }
     }
 
     func resetFolders() {
@@ -336,7 +365,7 @@ final class TunnelStore: ObservableObject {
         saveActions()
     }
 
-    /// Цвет значка операции. nil — подобранный автоматически.
+    /// Цвет значка операции. nil — без цвета.
     func setActionColor(key: String, color: String?) {
         guard let index = actions.firstIndex(where: { $0.key == key }) else { return }
         actions[index].color = color

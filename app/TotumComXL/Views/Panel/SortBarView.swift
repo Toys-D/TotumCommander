@@ -112,6 +112,14 @@ struct SortBarView: View {
         .clipped()
         .coordinateSpace(name: "fcxl.sortbar")
         .background(backgroundColor)
+        // Черта сверху отделяет заголовки от вкладок. Раньше это делал только перепад цвета —
+        // у вкладок цвет интерфейса, у заголовков цвет панели, — и при одинаковых цветах
+        // граница пропадала.
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color(nsColor: .separatorColor))

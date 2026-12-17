@@ -237,6 +237,9 @@ struct FileListBriefView: NSViewRepresentable {
         collectionView.onVisibleHeightChanged = { [weak coordinator = context.coordinator] visibleHeight in
             coordinator?.updateRowsPerColumn(forVisibleHeight: visibleHeight)
         }
+        collectionView.onDidLayout = { [weak coordinator = context.coordinator] in
+            coordinator?.cursorGlowAfterLayout()
+        }
         collectionView.onDragExited = { [weak coordinator = context.coordinator, weak collectionView] in
             guard let coordinator, let collectionView else { return }
             coordinator.updateDropHighlight(to: nil, in: collectionView)
@@ -550,18 +553,29 @@ struct FileListBriefView: NSViewRepresentable {
             let idx = parent.viewModel.cursorIndex
             // Beauty mode owns the cursor (sized by height, feathered by blur) regardless
             // of the blur value; the frame is set whenever beauty is on.
-            if parent.cursorBeauty, parent.isActive,
-               // Check the COLLECTION VIEW's own count, not the view model's: during a
-               // directory change the model already holds the new list while the collection
-               // view still has the old one, and layoutAttributesForItem(at:) does not
-               // return nil for an out-of-range path — it raises an AppKit assertion and
-               // kills the app.
-               idx >= 0, cv.numberOfSections > 0, idx < cv.numberOfItems(inSection: 0),
-               let attr = cv.layoutAttributesForItem(at: IndexPath(item: idx, section: 0)) {
-                cv.cursorGlowFrame = attr.frame
+            if parent.cursorBeauty, parent.isActive, let frame = cursorCellFrame(in: cv) {
+                cv.cursorGlowFrame = frame
             } else {
                 cv.cursorGlowFrame = nil
             }
+        }
+
+        /// После перекладки клеток (растянули окно, сменилась сетка) свечение снова встаёт
+        /// на клетку курсора — и только если она правда уехала: перекладка бывает и при
+        /// прокрутке, а лишняя перерисовка там ни к чему.
+        func cursorGlowAfterLayout() {
+            guard let cv = collectionView, let shown = cv.cursorGlowFrame,
+                  let frame = cursorCellFrame(in: cv), frame != shown else { return }
+            cv.cursorGlowFrame = frame
+        }
+
+        /// Где сейчас клетка курсора. Count берётся у САМОГО списка, не у модели: при смене
+        /// папки модель уже держит новый список, а коллекция ещё старый, и
+        /// layoutAttributesForItem(at:) за краем не отдаёт nil, а роняет программу.
+        private func cursorCellFrame(in cv: NSCollectionView) -> NSRect? {
+            let idx = parent.viewModel.cursorIndex
+            guard idx >= 0, cv.numberOfSections > 0, idx < cv.numberOfItems(inSection: 0) else { return nil }
+            return cv.layoutAttributesForItem(at: IndexPath(item: idx, section: 0))?.frame
         }
 
         func numberOfSections(in collectionView: NSCollectionView) -> Int {
@@ -988,6 +1002,9 @@ final class BriefCollectionView: NSCollectionView {
     var gridItemWidth: CGFloat = 0 { didSet { needsDisplay = true } }
     var gridColumnGap: CGFloat = 0 { didSet { needsDisplay = true } }
 
+    /// Клетки переложены (сменилась высота, ширина столбца) — свечение курсора встаёт на
+    /// новое место своей клетки: его рамка запомнена, а клетка могла уехать.
+    var onDidLayout: (() -> Void)?
     var cursorGlowFrame: NSRect? { didSet { needsDisplay = true } }
     var cursorGlowColor: NSColor = .selectedContentBackgroundColor { didSet { needsDisplay = true } }
     var cursorGlowBlur: CGFloat = 0 { didSet { needsDisplay = true } }
@@ -1121,6 +1138,7 @@ final class BriefCollectionView: NSCollectionView {
         }
         let visibleHeight = enclosingScrollView?.contentView.bounds.height ?? bounds.height
         onVisibleHeightChanged?(visibleHeight)
+        onDidLayout?()
     }
 
     /// A press past the second detent, on the item under the finger.

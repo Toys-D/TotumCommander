@@ -142,9 +142,19 @@ final class FileColorRulesStore: ObservableObject {
     /// Пора перекрашивать: время идёт, цвет гаснущего правила изменился.
     func markRepaint() { generation &+= 1 }
 
-    init(defaults: UserDefaults = .standard, key: String = "fcxl.fileColorRules") {
+    /// Под этим именем правила лежат в настройках.
+    static let defaultsKey = "fcxl.fileColorRules"
+
+    init(defaults: UserDefaults = .standard, key: String = FileColorRulesStore.defaultsKey) {
         self.defaults = defaults
         self.defaultsKey = key
+        reloadFromDefaults()
+    }
+
+    /// Прочитать правила из настроек — при запуске и после сброса раздела, когда запись
+    /// убрали мимо этого объекта.
+    func reloadFromDefaults() {
+        let key = defaultsKey
         if defaults.data(forKey: key) == nil {
             // Первый запуск: набор ставится сам. Пустой список означал бы, что цвета,
             // которые в программе были всегда, вдруг пропали — а человек ничего не делал.
@@ -153,6 +163,7 @@ final class FileColorRulesStore: ObservableObject {
         } else {
             rules = Self.read(from: defaults, key: key)
         }
+        markRepaint()
     }
 
     // MARK: - Хранение

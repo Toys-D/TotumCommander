@@ -60,6 +60,21 @@ enum TunnelContextMenu {
         return menu
     }
 
+    // MARK: - Сеть
+
+    /// Правая кнопка по «Сети»: то же, что по щелчку, и ниже — цвет её значка. Раньше своего
+    /// меню у кнопки не было, и открывалось меню пустого места — пропорции панелей.
+    static func network(for view: CenterDividerView) -> NSMenu {
+        let menu = view.networkMenu()
+        if TunnelIconTint.isColored() {
+            let tunnel = view.tunnel
+            menu.addItem(.separator())
+            menu.addItem(colorItem(current: tunnel.networkColor) { tunnel.setNetworkColor($0) })
+        }
+        menu.applyAccentStyle()
+        return menu
+    }
+
     // MARK: - Папка
 
     static func folder(_ folder: TunnelStore.Folder, activePanelPath: String,
@@ -70,7 +85,7 @@ enum TunnelContextMenu {
             pickIcon(current: folder.icon) { tunnel.setFolderIcon(path: folder.path, icon: $0) }
         }
         if TunnelIconTint.isColored() {
-            menu.addItem(colorItem(current: folder.color, automatic: .automatic(folder: folder.path)) {
+            menu.addItem(colorItem(current: folder.color) {
                 tunnel.setFolderColor(path: folder.path, color: $0)
             })
         }
@@ -111,7 +126,7 @@ enum TunnelContextMenu {
             pickIcon(current: action.icon) { tunnel.setActionIcon(key: action.key, icon: $0) }
         }
         if TunnelIconTint.isColored() {
-            menu.addItem(colorItem(current: action.color, automatic: .automatic(action: action.key)) {
+            menu.addItem(colorItem(current: action.color) {
                 tunnel.setActionColor(key: action.key, color: $0)
             })
         }
@@ -166,26 +181,22 @@ enum TunnelContextMenu {
         return parent
     }
 
-    /// «Цвет ▸» — подобранный автоматически, любой из набора или «Без цвета». Выбранный
-    /// отмечен галочкой в своём кружке. Пункт есть, только пока цвета включены: при серых
+    /// «Цвет ▸» — «Без цвета» (так по умолчанию) или любой из набора. Выбранный отмечен
+    /// галочкой в своём кружке. Пункт есть, только пока цвета включены: при погашенных
     /// значках выбор ничего бы не показал.
-    private static func colorItem(current: String?, automatic: TunnelIconTint,
-                                  apply: @escaping (String?) -> Void) -> NSMenuItem {
+    private static func colorItem(current: String?, apply: @escaping (String?) -> Void) -> NSMenuItem {
         let parent = NSMenuItem(title: L("tunnel.menu.color"), action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: nil)
+        let chosen = current.flatMap(TunnelIconTint.init(rawValue:))
         let submenu = NSMenu(title: "")
-        submenu.addStyledItem(title: L("tunnel.color.auto"), symbolName: "circle") { apply(nil) }
-        submenu.items.last?.image = TunnelIconTint.swatch(automatic.color, checked: current == nil)
+        // «Без цвета» запись убирает: серый — не выбор, а её отсутствие.
+        submenu.addStyledItem(title: L("tunnel.color.none"), symbolName: "circle") { apply(nil) }
+        submenu.items.last?.image = TunnelIconTint.swatch(nil, checked: chosen == nil)
         submenu.addItem(.separator())
         for tint in TunnelIconTint.allCases {
             submenu.addStyledItem(title: L(tint.titleKey), symbolName: "circle") { apply(tint.rawValue) }
-            submenu.items.last?.image = TunnelIconTint.swatch(tint.color, checked: current == tint.rawValue)
+            submenu.items.last?.image = TunnelIconTint.swatch(tint.color, checked: chosen == tint)
         }
-        submenu.addItem(.separator())
-        submenu.addStyledItem(title: L("tunnel.color.none"), symbolName: "circle") {
-            apply(TunnelIconTint.noneValue)
-        }
-        submenu.items.last?.image = TunnelIconTint.swatch(nil, checked: current == TunnelIconTint.noneValue)
         parent.submenu = submenu
         return parent
     }

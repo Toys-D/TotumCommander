@@ -8,6 +8,53 @@ enum DrawerEdge: String, CaseIterable {
     var isSide: Bool { self == .left || self == .right }
 
     var titleKey: String { "drawer.edge.\(rawValue)" }
+
+    /// Край напротив: слева ↔ справа, сверху ↔ снизу.
+    var opposite: DrawerEdge {
+        switch self {
+        case .left: return .right
+        case .right: return .left
+        case .top: return .bottom
+        case .bottom: return .top
+        }
+    }
+
+    /// Значок кнопки «на другую сторону».
+    var flipSymbol: String { isSide ? "arrow.left.arrow.right" : "arrow.up.arrow.down" }
+}
+
+/// Кнопка «на другую сторону» в заголовке выдвижной панели: панель перекидывается к
+/// противоположному краю только на этот показ. Спрятали — следующий показ снова у края из
+/// настроек; поменяли край в настройках — перекидка больше не действует.
+struct DrawerSideFlip {
+    /// Край на этот показ; nil — край из настроек.
+    private var edge: DrawerEdge?
+    /// Край из настроек, от которого перекинули.
+    private var base: DrawerEdge?
+
+    func current(setting: DrawerEdge) -> DrawerEdge {
+        guard let edge, base == setting else { return setting }
+        return edge
+    }
+
+    /// Нажали кнопку: к противоположному краю — или обратно к краю из настроек.
+    mutating func flip(setting: DrawerEdge) {
+        let next = current(setting: setting).opposite
+        if next == setting {
+            edge = nil
+            base = nil
+        } else {
+            edge = next
+            base = setting
+        }
+    }
+
+    /// Новый показ. Ответ — была ли перекидка: тогда туннель «со стороны середины экрана»
+    /// надо поставить заново.
+    mutating func reset() -> Bool {
+        defer { edge = nil; base = nil }
+        return edge != nil
+    }
 }
 
 /// С какой стороны одной панели стоит туннель.
@@ -130,6 +177,9 @@ enum DrawerSettings {
     static let offeredKey = "fcxl.drawer.offered"
     /// Доля экрана, которую панель занимает у этого края.
     static func sizeKey(for edge: DrawerEdge) -> String { "fcxl.drawer.size.\(edge.rawValue)" }
+    /// Запоминать ли размер, растянутый рукой, на следующие показы. По умолчанию нет:
+    /// растянутая панель остаётся такой до закрытия, а потом снова выезжает обычной.
+    static let rememberSizeKey = "fcxl.drawer.rememberSize"
 
     /// Флаг общий для Totum и программы выдвижной панели — лежит в настройках Totum.
     static var isEnabled: Bool { SharedDefaults.host.bool(forKey: enabledKey) }
@@ -166,10 +216,44 @@ enum DrawerSettings {
         DrawerTunnelSide(rawValue: UserDefaults.standard.string(forKey: tunnelSideKey) ?? "") ?? .center
     }
 
-    static func fraction(for edge: DrawerEdge) -> CGFloat {
-        let stored = UserDefaults.standard.double(forKey: sizeKey(for: edge))
+    static func remembersSize(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: rememberSizeKey)
+    }
+
+    /// Размер у края на новый показ: запомненный — если запоминать включено, иначе обычный.
+    static func fraction(for edge: DrawerEdge, defaults: UserDefaults = .standard) -> CGFloat {
+        let stored = remembersSize(defaults: defaults) ? defaults.double(forKey: sizeKey(for: edge)) : 0
         return stored > 0 ? DrawerGeometry.clamped(stored) : DrawerGeometry.standardFraction(for: edge)
     }
+
+    /// Забыть запомненные размеры всех краёв. Трогает только то, что записано: каждое
+    /// удаление — это оповещение о перемене настроек, а на него панель зовёт себя снова.
+    static func forgetSizes(defaults: UserDefaults = .standard) {
+        for edge in DrawerEdge.allCases where defaults.object(forKey: sizeKey(for: edge)) != nil {
+            defaults.removeObject(forKey: sizeKey(for: edge))
+        }
+    }
+}
+
+/// Размер панели после растягивания рукой. До закрытия она всегда такая, как растянули;
+/// следующий показ — запомненный размер, если запоминать включено, иначе обычный.
+struct DrawerSizes {
+    private var dragged: [DrawerEdge: CGFloat] = [:]
+
+    func fraction(for edge: DrawerEdge, defaults: UserDefaults = .standard) -> CGFloat {
+        dragged[edge] ?? DrawerSettings.fraction(for: edge, defaults: defaults)
+    }
+
+    mutating func dragged(to fraction: CGFloat, edge: DrawerEdge, defaults: UserDefaults = .standard) {
+        let clamped = DrawerGeometry.clamped(fraction)
+        dragged[edge] = clamped
+        if DrawerSettings.remembersSize(defaults: defaults) {
+            defaults.set(Double(clamped), forKey: DrawerSettings.sizeKey(for: edge))
+        }
+    }
+
+    /// Новый показ: растянутое на прошлый забыто.
+    mutating func newShowing() { dragged.removeAll() }
 }
 
 /// Где стоит выдвижная панель. Отдельно от окна — чтобы проверять без экрана.

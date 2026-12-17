@@ -112,6 +112,7 @@
 "drawer.edge.top" = "Top";
 "drawer.edge.bottom" = "Bottom";
 "drawer.twoPanels.help" = "One panel or two";
+"drawer.flip.help" = "Move to the other side of the screen until the drawer closes";
 "drawer.menu.show" = "Show the Drawer";
 "drawer.menu.hide" = "Hide the Drawer";
 "drawer.menu.mainWindow" = "Open Totum";
@@ -136,6 +137,8 @@
 "settings.drawer.fKeyButtons" = "F-key buttons at the bottom";
 "settings.drawer.fKeyButtons.hint" = "The F2–F9 and Terminal buttons under the list. Without them the list gets more room: copy, move, delete and new folder are in the tunnel, and the F keys work either way.";
 "settings.drawer.hideOnOutsideClick" = "Hide when clicking outside the drawer";
+"settings.drawer.rememberSize" = "Remember the size after resizing";
+"settings.drawer.rememberSize.hint" = "Drag the drawer's edge and it keeps that size until it hides. On: it also slides out at that size next time, with its own size for each edge. Off: it always slides out at the usual size.";
 "settings.drawer.hideOnOutsideClick.hint" = "A click in another app or in the main Totum window slides the drawer away. Dragging files into the drawer still works: a drag is not a click. Off: the drawer stays until you press the shortcut.";
 "settings.drawer.showTunnel" = "Tunnel";
 "settings.drawer.showTunnel.hint" = "The strip of folders and operations, as between the panels of the main window, but with a set of its own: right-click the drawer’s tunnel to add or remove its folders and operations; the main window is not affected. With one panel the tunnel sits on the side chosen below.";
@@ -368,7 +371,6 @@
 "design.tunnelIcons.style.tile" = "Coloured tile";
 "design.tunnelIcons.hint" = "To colour a single icon, right-click it ▸ “Colour”.";
 "tunnel.menu.color" = "Colour";
-"tunnel.color.auto" = "Automatic";
 "tunnel.color.none" = "No colour";
 "tunnel.color.blue" = "Blue";
 "tunnel.color.indigo" = "Indigo";
@@ -3193,3 +3195,20 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "viewer.find.noneHere" = "None here — \"Next\" looks further";
 "viewer.find.nothingToSearch" = "Nothing to search here";
 "viewer.find.noTextLayer" = "The document has no text — recognise it first";
+
+/* Settings: section reset and the default set */
+"settings.defaults.reset" = "Reset Section";
+"settings.defaults.reset.help" = "Return every setting in this section to its default";
+"settings.defaults.reset.title" = "Reset “%@”?";
+"settings.defaults.reset.message" = "Every setting in this section returns to its default. Other sections stay as they are.";
+"settings.defaults.reset.confirm" = "Reset";
+"settings.defaults.reset.note.keys" = "Your own keyboard shortcuts are reset too.";
+"settings.defaults.reset.note.cursorMask" = "Your own cursor drawing moves to the Trash — the one the app ships with comes back.";
+"settings.defaults.reset.note.fileColors" = "Your colour rules are replaced with the default set.";
+"settings.defaults.reset.note.tunnel" = "The tunnel's folders and actions return to the default set too.";
+"settings.defaults.reset.note.contextMenu" = "The context menu's contents return to the original too.";
+"settings.defaults.reset.note.network" = "The saved Google Drive key and the administrator password stay as they are.";
+"settings.defaults.define" = "Set as Default";
+"settings.defaults.define.help" = "Record this section's current settings as the default set (author's build only)";
+"settings.defaults.define.doneTitle" = "“%@” recorded";
+"settings.defaults.define.doneMessage" = "Settings recorded: %d. Resetting the section now returns to them.\n\nDefault set file:\n%@";

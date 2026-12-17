@@ -1008,8 +1008,8 @@ final class TunnelDropHostingView: NSHostingView<CenterDividerView> {
     /// Папки из текущего переноса: буфер читается один раз при входе, не на каждый сдвиг.
     private var carried: [URL] = []
 
-    /// Меню по месту щелчка: папки, операции или пустого места — по рамкам кнопок, которые
-    /// вид отдаёт наружу. Пункты со значками, как в контекстном меню панели.
+    /// Меню по месту щелчка: папки, «Сети», операции или пустого места — по рамкам кнопок,
+    /// которые вид отдаёт наружу. Пункты со значками, как в контекстном меню панели.
     func tunnelMenu(for event: NSEvent) -> NSMenu {
         let local = convert(event.locationInWindow, from: nil)
         let fromTop = isFlipped ? local.y : bounds.height - local.y
@@ -1019,6 +1019,9 @@ final class TunnelDropHostingView: NSHostingView<CenterDividerView> {
            store.folders.indices.contains(index) {
             return TunnelContextMenu.folder(store.folders[index],
                                             activePanelPath: rootView.activePanelPath, store: store)
+        }
+        if let slot = geometry.networkSlot, slot.minY <= fromTop, fromTop <= slot.maxY {
+            return TunnelContextMenu.network(for: rootView)
         }
         if let index = geometry.actionSlots.firstIndex(where: { $0.minY <= fromTop && fromTop <= $0.maxY }),
            store.actions.indices.contains(index) {

@@ -2,59 +2,48 @@ import SwiftUI
 import XCTest
 @testable import TotumComXLApp
 
-/// Цвета значков туннеля: у каждой папки и операции свой цвет сразу, любой меняется правой
-/// кнопкой, флажок в настройках возвращает серые.
+/// Цвета значков туннеля: по умолчанию все без цвета, любой красится правой кнопкой,
+/// флажок в настройках гасит и выбранные.
 final class TunnelIconTintTests: XCTestCase {
 
     private typealias T = TunnelIconTint
-    private let home = "/Users/tester"
 
-    func test_папкиПоУмолчанию_уВсехСвойЦвет() {
-        let paths = ["/Applications", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures"]
-            .map { $0.hasPrefix("/") ? $0 : home + "/" + $0 }
-        let tints = paths.map { T.automatic(folder: $0, home: home) }
-        XCTAssertEqual(Set(tints).count, tints.count, "соседние папки одного цвета не различить: \(tints)")
-    }
-
-    func test_операцииПоУмолчанию_уВсехСвойЦвет_удалениеКрасное() {
-        let keys = ["builtin:copy", "builtin:move", "builtin:delete", "builtin:mkdir", "builtin:view", "builtin:edit"]
-        let tints = keys.map { T.automatic(action: $0) }
-        XCTAssertEqual(Set(tints).count, tints.count, "\(tints)")
-        XCTAssertEqual(T.automatic(action: "builtin:delete"), .red)
-    }
-
-    func test_своиПапкиИКоманды_цветУстойчивИНеКрасный() {
-        // Красный — знак удаления: случайной папке он не достаётся. И цвет не скачет от
-        // запуска к запуску — Swift перемешивает hashValue при каждом старте.
-        for path in ["/Users/tester/Проекты", "/Volumes/Диск/Фото", "/tmp/x"] {
-            let first = T.automatic(folder: path, home: home)
-            XCTAssertEqual(first, T.automatic(folder: path, home: home))
-            XCTAssertNotEqual(first, .red, path)
+    /// «Цвета по умолчанию — все без цвета»: пока человек сам не выбрал, значок серый.
+    @MainActor
+    func test_поУмолчанию_всеЗначкиБезЦвета() throws {
+        let name = "fcxl.tests.tunnel.tint.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = TunnelStore(defaults: defaults)
+        XCTAssertFalse(store.folders.isEmpty)
+        XCTAssertFalse(store.actions.isEmpty)
+        for folder in store.folders {
+            XCTAssertNil(T.resolve(stored: folder.color, colored: true), folder.path)
         }
-        XCTAssertEqual(T.automatic(action: "menu:Файл▸Упаковать"), T.automatic(action: "menu:Файл▸Упаковать"))
-        XCTAssertNotEqual(T.automatic(action: "menu:Файл▸Упаковать"), .red)
-        // Устойчивость — не только в одном запуске: значение прибито.
-        XCTAssertEqual(T.stableIndex("Проекты", count: 10), T.stableIndex("Проекты", count: 10))
-        XCTAssertNotEqual(T.stableIndex("a", count: 1000), T.stableIndex("b", count: 1000))
+        for action in store.actions {
+            XCTAssertNil(T.resolve(stored: action.color, colored: true), action.key)
+        }
+        XCTAssertNil(T.resolve(stored: store.networkColor, colored: true), "«Сеть» — тоже серая")
     }
 
-    func test_выбранныйЦвет_главнееАвтоматического() {
-        XCTAssertEqual(T.resolve(stored: "green", automatic: .blue, colored: true), .green)
-        XCTAssertEqual(T.resolve(stored: nil, automatic: .blue, colored: true), .blue)
-        XCTAssertNil(T.resolve(stored: T.noneValue, automatic: .blue, colored: true), "«Без цвета» — серый")
-        XCTAssertEqual(T.resolve(stored: "непонятно", automatic: .blue, colored: true), .blue)
+    func test_выбранныйЦвет_показывается() {
+        XCTAssertEqual(T.resolve(stored: "green", colored: true), .green)
+        XCTAssertNil(T.resolve(stored: nil, colored: true))
+        // Записи прежних сборок: «none» — «Без цвета», непонятное — тоже серый.
+        XCTAssertNil(T.resolve(stored: "none", colored: true))
+        XCTAssertNil(T.resolve(stored: "непонятно", colored: true))
     }
 
     func test_цветаВыключены_всеСерые() {
-        XCTAssertNil(T.resolve(stored: "green", automatic: .blue, colored: false))
-        XCTAssertNil(T.resolve(stored: nil, automatic: .blue, colored: false))
+        XCTAssertNil(T.resolve(stored: "green", colored: false))
+        XCTAssertNil(T.resolve(stored: nil, colored: false))
     }
 
     func test_уКаждогоЦветаЕстьНазваниеНаОбоихЯзыках() {
         for tint in T.allCases {
             XCTAssertNotEqual(L(tint.titleKey), tint.titleKey, "нет перевода \(tint.titleKey)")
         }
-        XCTAssertFalse(T.allCases.contains { $0.rawValue == T.noneValue })
+        XCTAssertFalse(T.allCases.contains { $0.rawValue == "none" })
     }
 
     // MARK: Хранение
@@ -70,13 +59,32 @@ final class TunnelIconTintTests: XCTestCase {
         XCTAssertNil(folder.color)
 
         store.setFolderColor(path: folder.path, color: "pink")
-        store.setActionColor(key: action.key, color: T.noneValue)
+        store.setActionColor(key: action.key, color: "teal")
         let again = TunnelStore(defaults: defaults)
         XCTAssertEqual(again.folders.first?.color, "pink")
-        XCTAssertEqual(again.actions.first?.color, T.noneValue)
+        XCTAssertEqual(again.actions.first?.color, "teal")
 
         store.setFolderColor(path: folder.path, color: nil)
-        XCTAssertNil(TunnelStore(defaults: defaults).folders.first?.color, "«Автоматически» — без записи")
+        XCTAssertNil(TunnelStore(defaults: defaults).folders.first?.color, "«Без цвета» — без записи")
+    }
+
+    /// У «Сети» записи в списках нет — её цвет лежит отдельно, у выдвижной панели свой.
+    @MainActor
+    func test_цветСети_сохраняется_уПанелиСвой() throws {
+        let name = "fcxl.tests.tunnel.tint.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = TunnelStore(defaults: defaults)
+        XCTAssertNil(store.networkColor)
+
+        store.setNetworkColor("teal")
+        XCTAssertEqual(TunnelStore(defaults: defaults).networkColor, "teal")
+        let drawer = TunnelStore(defaults: defaults, foldersKey: "d.folders", actionsKey: "d.actions",
+                                 networkColorKey: "d.network")
+        XCTAssertNil(drawer.networkColor, "цвет главного окна панели не достаётся")
+
+        store.setNetworkColor(nil)
+        XCTAssertNil(TunnelStore(defaults: defaults).networkColor)
     }
 
     func test_старыеЗаписиБезЦвета_читаются() throws {

@@ -302,13 +302,13 @@ struct CenterDividerView: View {
     }
 
     private func folderTint(_ folder: TunnelStore.Folder) -> Color? {
-        TunnelIconTint.resolve(stored: folder.color, automatic: .automatic(folder: folder.path),
-                               colored: iconsColored).map { Color(nsColor: $0.color) }
+        TunnelIconTint.resolve(stored: folder.color, colored: iconsColored)
+            .map { Color(nsColor: $0.color) }
     }
 
     private func actionTint(_ action: TunnelStore.Action) -> Color? {
-        TunnelIconTint.resolve(stored: action.color, automatic: .automatic(action: action.key),
-                               colored: iconsColored).map { Color(nsColor: $0.color) }
+        TunnelIconTint.resolve(stored: action.color, colored: iconsColored)
+            .map { Color(nsColor: $0.color) }
     }
 
     private enum LabelMode {
@@ -407,6 +407,7 @@ struct CenterDividerView: View {
                 frames = value
                 drop.folderSlots = visibleFolders.compactMap { value[$0.path] }
                 drop.actionSlots = visibleActions.compactMap { value[$0.key] }
+                drop.networkSlot = value[Self.networkID]
                 drop.gap = CGFloat(dividerIconSpacing)
             }
             .overlay(alignment: .topLeading) {
@@ -513,15 +514,15 @@ struct CenterDividerView: View {
                         DividerButtonView(icon: "network", tooltip: L("network.connectToServer"),
                                           subtitle: labelText(L("quickLink.network"), short: L("quickLink.short.network"), mode: labelMode),
                                           horizontal: rowLayout,
-                                          tint: iconsColored ? Color(nsColor: TunnelIconTint.network.color) : nil,
+                                          tint: TunnelIconTint.resolve(stored: tunnel.networkColor,
+                                                                       colored: iconsColored)
+                                              .map { Color(nsColor: $0.color) },
                                           look: iconLook) {
-                            // Shared with the drive bar's globe button — see NetworkMenu.
-                            let menu = NetworkMenu.build(onLocalNetwork: onLocalNetwork,
-                                                         onConnectNetworkDrive: onConnectNetworkDriveAction,
-                                                         onFTPDisk: onNetwork)
-                            ContextPopupMenuController.shared.show(menu, anchoredTo: networkAnchor.view, edge: .maxX)
+                            ContextPopupMenuController.shared.show(networkMenu(), anchoredTo: networkAnchor.view,
+                                                                   edge: .maxX)
                         }
                         .background(MenuAnchorProbe(networkAnchor))
+                        .reportsTunnelFrame(id: Self.networkID)
                     }
                 }
                 VStack(spacing: 0) {
@@ -567,6 +568,15 @@ struct CenterDividerView: View {
 
     static let topBlockID = "tunnel.top"
     static let midBlockID = "tunnel.mid"
+    static let networkID = "tunnel.network"
+
+    /// Меню «Сети» — одно и для щелчка по кнопке, и для правой кнопки по ней.
+    /// Shared with the drive bar's globe button — see NetworkMenu.
+    func networkMenu() -> NSMenu {
+        NetworkMenu.build(onLocalNetwork: onLocalNetwork,
+                          onConnectNetworkDrive: onConnectNetworkDriveAction,
+                          onFTPDisk: onNetwork)
+    }
 
     /// Сколько кнопок показать и на сколько сдвинуть стопку. И то и другое — из одной и
     /// той же измеренной высоты, поэтому между собой они не спорят: сначала место кнопкам,

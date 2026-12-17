@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct SettingsGeneralView: View {
-    @AppStorage("showHiddenFiles") private var showHiddenFiles: Bool = false
+    @AppStorage(HiddenFilesSetting.key) private var showHiddenFiles: Bool = false
     @AppStorage(DoubleClickSettings.intervalKey)
     private var doubleClickIntervalSeconds: Double = DoubleClickSettings.defaultIntervalSeconds
     @AppStorage(ForceTouchSupport.actionKey) private var forceClickActionRaw: String =

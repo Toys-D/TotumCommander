@@ -105,6 +105,49 @@ final class TunnelContextMenuTests: XCTestCase {
                       "по кнопке операции — её меню: \(Set(titles))")
     }
 
+    /// Жалоба: щёлкнул правой по «Сети» — открылось меню пропорций. У кнопки не было своего
+    /// места, и щелчок по ней считался щелчком в пустоту.
+    func test_правыйЩелчокПоСети_открываетМенюСети() throws {
+        let menus = stride(from: CGFloat(2), to: hosting.bounds.height, by: 4).compactMap { menu(atY: $0) }
+        let network = menus.filter { $0.items.contains { $0.title == L("network.localNetwork") } }
+        XCTAssertFalse(network.isEmpty, "по кнопке «Сеть» — её меню")
+        for menu in network {
+            let titles = menu.items.map(\.title)
+            XCTAssertTrue(titles.contains(L("network.connectDrive")), "\(titles)")
+            XCTAssertTrue(titles.contains(L("network.ftpDisk")), "\(titles)")
+            XCTAssertTrue(titles.contains(L("tunnel.menu.color")), "цвет значка — как у папок: \(titles)")
+            XCTAssertFalse(titles.contains(L("divider.center")), "пропорции панелей тут ни при чём")
+        }
+    }
+
+    /// «Цвет ▸» начинается с «Без цвета» — так стоит по умолчанию; «Автоматически» больше нет.
+    func test_менюЦвета_безЦветаПервым_выборЗаписывается() throws {
+        let name = "fcxl.tests.tunnel.menu.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = TunnelStore(defaults: defaults)
+        let folder = try XCTUnwrap(store.folders.first)
+
+        func colors() throws -> [NSMenuItem] {
+            let current = try XCTUnwrap(store.folders.first { $0.path == folder.path })
+            let menu = TunnelContextMenu.folder(current, activePanelPath: NSHomeDirectory(), store: store)
+            let item = try XCTUnwrap(menu.items.first { $0.title == L("tunnel.menu.color") })
+            return try XCTUnwrap(item.submenu).items.filter { !$0.isSeparatorItem }
+        }
+        func press(_ item: NSMenuItem) throws {
+            NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item)
+        }
+
+        let items = try colors()
+        XCTAssertEqual(items.first?.title, L("tunnel.color.none"))
+        XCTAssertEqual(items.count, TunnelIconTint.allCases.count + 1, "\(items.map(\.title))")
+
+        try press(try XCTUnwrap(items.first { $0.title == L(TunnelIconTint.green.titleKey) }))
+        XCTAssertEqual(store.folders.first?.color, "green")
+        try press(try XCTUnwrap(try colors().first))
+        XCTAssertNil(store.folders.first?.color, "«Без цвета» — запись убирается")
+    }
+
     func test_правыйЩелчокОтвечаетВЛюбойТочкеТуннеля() throws {
         var silent: [CGFloat] = []
         for y in stride(from: CGFloat(2), to: hosting.bounds.height, by: 4)

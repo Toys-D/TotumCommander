@@ -66,4 +66,26 @@ final class ReleaseNotesTests: XCTestCase {
         XCTAssertEqual(ReleaseNotes.lines(of: plain, russian: true), [.item("Fixed a crash."), .item("Faster copy.")])
         XCTAssertTrue(ReleaseNotes.lines(of: "", russian: true).isEmpty)
     }
+
+    /// Снимки в заметках — для страницы выпуска на GitHub; в разделе «Обновления» их не
+    /// показать, и строка с ними не должна вылезать текстом.
+    func test_строкаСоСнимкомПропускается() {
+        let body = """
+        ## What's new
+
+        ![Totum Drawer, dark](https://example.com/drawer-dark.png)
+        ![Light](https://example.com/a.png) ![Dark](https://example.com/b.png)
+
+        - A button.
+
+        ---
+
+        ## Что нового
+
+        ![Выдвижная панель](https://example.com/drawer-dark.png)
+        - Кнопка.
+        """
+        XCTAssertEqual(ReleaseNotes.lines(of: body, russian: false), [.item("A button.")])
+        XCTAssertEqual(ReleaseNotes.lines(of: body, russian: true), [.item("Кнопка.")])
+    }
 }

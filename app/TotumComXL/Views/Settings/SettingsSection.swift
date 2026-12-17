@@ -55,13 +55,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var title: String {
+    /// Ключ, по которому название берётся на самом деле.
+    var shownTitleKey: String {
         // TODO(localize): aliased until the section keys are added to strings.
-        if self == .contextMenu { return L("context.menu.title") }
+        if self == .contextMenu { return "context.menu.title" }
         // The "settings.section.divider" key is missing; reuse the in-section header.
-        if self == .divider { return L("design.section.divider") }
-        return L(titleKey)
+        if self == .divider { return "design.section.divider" }
+        return titleKey
     }
+
+    var title: String { L(shownTitleKey) }
 
     var systemImage: String {
         switch self {

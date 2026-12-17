@@ -37,6 +37,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
 
     // MARK: - State
     private(set) var showHiddenFiles: Bool
+    /// Ведёт `showHiddenFiles` за настройкой, когда её меняют не глазом.
+    private var hiddenFilesFollower: HiddenFilesSetting?
     /// Главное окно или выдвижная панель (см. DrawerController).
     let role: MainWindowRole
     private var terminalWindowController: NSWindowController?
@@ -222,6 +224,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshSettingsButton() }
         }
+
+        // «Показывать скрытые файлы» меняют и не глазом: флажок в настройках, сброс раздела.
+        hiddenFilesFollower = HiddenFilesSetting(
+            current: { [weak self] in self?.showHiddenFiles ?? false },
+            apply: { [weak self] in self?.applyShowHiddenFiles($0) })
 
         // Пароль архива назван для просмотра — системный быстрый просмотр берёт файл заново.
         NotificationCenter.default.addObserver(
@@ -758,13 +765,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     // MARK: - Toolbar Actions
 
     @objc func toggleHiddenFiles(_ sender: Any?) {
-        showHiddenFiles.toggle()
-        UserDefaults.standard.set(showHiddenFiles, forKey: "showHiddenFiles")
-        splitVC.setShowHiddenFiles(showHiddenFiles)
+        applyShowHiddenFiles(!showHiddenFiles)
+        UserDefaults.standard.set(showHiddenFiles, forKey: HiddenFilesSetting.key)
+    }
 
-        setTitlebarImage(NSImage(systemSymbolName: showHiddenFiles ? "eye.fill" : "eye.slash",
+    /// Показать или спрятать скрытые файлы в этом окне: панели и кнопка-глаз. Одна дорога и
+    /// для глаза, и для настройки (флажок в Настройках ▸ Основные, «Сбросить раздел») — её
+    /// приносит `hiddenFilesFollower`.
+    private func applyShowHiddenFiles(_ show: Bool) {
+        showHiddenFiles = show
+        splitVC.setShowHiddenFiles(show)
+
+        setTitlebarImage(NSImage(systemSymbolName: show ? "eye.fill" : "eye.slash",
                                  accessibilityDescription: nil), for: Self.hiddenFilesItemID)
-        setTitlebarAccessibilityLabel(Self.hiddenFilesAccessibilityLabel(showing: showHiddenFiles),
+        setTitlebarAccessibilityLabel(Self.hiddenFilesAccessibilityLabel(showing: show),
                                       for: Self.hiddenFilesItemID)
     }
 

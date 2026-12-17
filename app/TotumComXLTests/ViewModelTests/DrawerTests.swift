@@ -603,6 +603,66 @@ final class DrawerPopupKeyboardTests: XCTestCase {
     }
 }
 
+/// Жалоба: в настройках выдвижной панели включённые переключатели серые. Система красит их
+/// только в ключевом окне, а окно настроек открывалось, не выводя свою программу вперёд, — или
+/// панель, прячась под ним, тут же отдавала фокус прежней программе. Теперь фокус держат
+/// вместе: кто последний отпустил, тот и возвращает.
+final class FocusLedgerTests: XCTestCase {
+
+    func test_настройкиОткрылиИзДругойПрограммы_выходимВперёд_послеЗакрытияВозвращаем() {
+        var ledger = FocusLedger()
+        XCTAssertTrue(ledger.take(.settings, frontmost: false), "не впереди — выйти вперёд")
+        XCTAssertEqual(ledger.release(.settings, frontmost: true, spaceChanged: false, ownerAlive: true),
+                       .toOwner)
+    }
+
+    func test_панельСпряталасьПодНастройками_фокусОстаётсяДоЗакрытияНастроек() {
+        var ledger = FocusLedger()
+        XCTAssertTrue(ledger.take(.drawer, frontmost: false))
+        XCTAssertFalse(ledger.take(.settings, frontmost: true), "уже впереди — брать нечего")
+        XCTAssertEqual(ledger.release(.drawer, frontmost: true, spaceChanged: false, ownerAlive: true),
+                       .none, "настройки ещё открыты — фокус не отдаём")
+        XCTAssertEqual(ledger.release(.settings, frontmost: true, spaceChanged: false, ownerAlive: true),
+                       .toOwner, "закрыли настройки — возвращаем туда, где человек был")
+    }
+
+    func test_программаИТакВпереди_ничегоНеБрали_ничегоНеВозвращаем() {
+        var ledger = FocusLedger()
+        XCTAssertFalse(ledger.take(.settings, frontmost: true))
+        XCTAssertEqual(ledger.release(.settings, frontmost: true, spaceChanged: false, ownerAlive: true),
+                       .none)
+    }
+
+    func test_повторныйЗахват_одинДержатель() {
+        // Щелчок в панель, пока она позади, зовёт захват ещё раз — счёт от этого не растёт.
+        var ledger = FocusLedger()
+        XCTAssertTrue(ledger.take(.drawer, frontmost: false))
+        XCTAssertTrue(ledger.take(.drawer, frontmost: false))
+        XCTAssertEqual(ledger.release(.drawer, frontmost: true, spaceChanged: false, ownerAlive: true),
+                       .toOwner)
+    }
+
+    func test_сменилиСтолПриОткрытыхНастройках_назадНеУводим() {
+        var ledger = FocusLedger()
+        XCTAssertTrue(ledger.take(.drawer, frontmost: false))
+        XCTAssertFalse(ledger.take(.settings, frontmost: true))
+        XCTAssertEqual(ledger.release(.drawer, frontmost: true, spaceChanged: true, ownerAlive: true), .none)
+        XCTAssertEqual(ledger.release(.settings, frontmost: true, spaceChanged: false, ownerAlive: true),
+                       .none, "прежняя программа на другом столе — система увела бы туда")
+        // Следующий раз — с чистого листа.
+        XCTAssertTrue(ledger.take(.settings, frontmost: false))
+        XCTAssertEqual(ledger.release(.settings, frontmost: true, spaceChanged: false, ownerAlive: true),
+                       .toOwner)
+    }
+
+    func test_ушлиВДругуюПрограммуСами_еёНеТрогаем() {
+        var ledger = FocusLedger()
+        XCTAssertTrue(ledger.take(.settings, frontmost: false))
+        XCTAssertEqual(ledger.release(.settings, frontmost: false, spaceChanged: false, ownerAlive: true),
+                       .none)
+    }
+}
+
 /// Щипок и другие жесты трекпада macOS отдаёт только программе, которая впереди. Панель при
 /// показе выходит вперёд, а при скрытии возвращает фокус туда, где он был.
 final class DrawerFocusTests: XCTestCase {
@@ -648,5 +708,130 @@ final class DrawerFocusTests: XCTestCase {
         XCTAssertTrue(DrawerWindow.activatesOnClick(type: .rightMouseDown, frontmost: false))
         XCTAssertFalse(DrawerWindow.activatesOnClick(type: .leftMouseDown, frontmost: true), "уже впереди")
         XCTAssertFalse(DrawerWindow.activatesOnClick(type: .mouseMoved, frontmost: false), "движение — не щелчок")
+    }
+}
+
+/// Кнопка «на другую сторону» в заголовке панели: перекидывает к противоположному краю только
+/// на этот показ — спрятали, и следующий показ снова у края из настроек.
+final class DrawerSideFlipTests: XCTestCase {
+
+    func test_противоположныйКрай() {
+        XCTAssertEqual(DrawerEdge.left.opposite, .right)
+        XCTAssertEqual(DrawerEdge.right.opposite, .left)
+        XCTAssertEqual(DrawerEdge.top.opposite, .bottom)
+        XCTAssertEqual(DrawerEdge.bottom.opposite, .top)
+    }
+
+    func test_безПерекидки_крайИзНастроек() {
+        let flip = DrawerSideFlip()
+        for edge in DrawerEdge.allCases { XCTAssertEqual(flip.current(setting: edge), edge) }
+    }
+
+    func test_перекинули_другойКрай_второйРаз_обратно() {
+        var flip = DrawerSideFlip()
+        flip.flip(setting: .left)
+        XCTAssertEqual(flip.current(setting: .left), .right)
+        flip.flip(setting: .left)
+        XCTAssertEqual(flip.current(setting: .left), .left)
+        XCTAssertFalse(flip.reset(), "вернулись сами — перекидки уже нет")
+    }
+
+    /// Новый показ начинается с края из настроек; ответ — была ли перекидка (тогда туннель
+    /// «со стороны середины экрана» надо поставить заново).
+    func test_новыйПоказ_сноваКрайИзНастроек() {
+        var flip = DrawerSideFlip()
+        flip.flip(setting: .top)
+        XCTAssertEqual(flip.current(setting: .top), .bottom)
+        XCTAssertTrue(flip.reset())
+        XCTAssertEqual(flip.current(setting: .top), .top)
+        XCTAssertFalse(flip.reset())
+    }
+
+    /// Край в настройках поменяли, пока панель перекинута, — перекидка больше не действует.
+    func test_крайВНастройкахПоменяли_перекидкаОтменяется() {
+        var flip = DrawerSideFlip()
+        flip.flip(setting: .left)
+        XCTAssertEqual(flip.current(setting: .bottom), .bottom)
+    }
+
+    /// Значок кнопки: сбоку — стрелки влево-вправо, сверху и снизу — вверх-вниз.
+    func test_значокКнопки() {
+        XCTAssertEqual(DrawerEdge.left.flipSymbol, "arrow.left.arrow.right")
+        XCTAssertEqual(DrawerEdge.right.flipSymbol, "arrow.left.arrow.right")
+        XCTAssertEqual(DrawerEdge.top.flipSymbol, "arrow.up.arrow.down")
+        XCTAssertEqual(DrawerEdge.bottom.flipSymbol, "arrow.up.arrow.down")
+    }
+}
+
+/// Размер панели после растягивания рукой: до закрытия — всегда тот, что растянули; на
+/// следующий показ — только если включено «Запоминать размер», иначе снова обычный.
+final class DrawerSizesTests: XCTestCase {
+
+    private var defaults: UserDefaults!
+    private let suite = "test.drawer.sizes"
+
+    override func setUp() {
+        super.setUp()
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+        defaults = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private var standardSide: CGFloat { DrawerGeometry.standardFraction(for: .left) }
+
+    func test_поУмолчаниюНеЗапоминает() {
+        XCTAssertFalse(DrawerSettings.remembersSize(defaults: defaults))
+    }
+
+    func test_выключено_растянутыйДоЗакрытия_потомОбычный() {
+        var sizes = DrawerSizes()
+        sizes.dragged(to: 0.6, edge: .left, defaults: defaults)
+        XCTAssertEqual(sizes.fraction(for: .left, defaults: defaults), 0.6, "до закрытия — растянутый")
+        sizes.newShowing()
+        XCTAssertEqual(sizes.fraction(for: .left, defaults: defaults), standardSide, "новый показ — обычный")
+        XCTAssertNil(defaults.object(forKey: DrawerSettings.sizeKey(for: .left)), "ничего не записано")
+    }
+
+    func test_включено_растянутыйИНаСледующийПоказ() {
+        defaults.set(true, forKey: DrawerSettings.rememberSizeKey)
+        var sizes = DrawerSizes()
+        sizes.dragged(to: 0.6, edge: .left, defaults: defaults)
+        sizes.newShowing()
+        XCTAssertEqual(sizes.fraction(for: .left, defaults: defaults), 0.6)
+    }
+
+    func test_выключено_прежнийЗапомненныйНеДействует() {
+        defaults.set(0.7, forKey: DrawerSettings.sizeKey(for: .left))
+        XCTAssertEqual(DrawerSizes().fraction(for: .left, defaults: defaults), standardSide)
+        defaults.set(true, forKey: DrawerSettings.rememberSizeKey)
+        XCTAssertEqual(DrawerSizes().fraction(for: .left, defaults: defaults), 0.7)
+    }
+
+    func test_уКаждогоКраяСвой() {
+        var sizes = DrawerSizes()
+        sizes.dragged(to: 0.6, edge: .left, defaults: defaults)
+        XCTAssertEqual(sizes.fraction(for: .right, defaults: defaults), DrawerGeometry.standardFraction(for: .right))
+    }
+
+    func test_растянутыйУпираетсяВПределы() {
+        var sizes = DrawerSizes()
+        sizes.dragged(to: 2, edge: .left, defaults: defaults)
+        XCTAssertEqual(sizes.fraction(for: .left, defaults: defaults), DrawerGeometry.clamped(2))
+    }
+
+    func test_забытьРазмеры_убираетЗаписиВсехКраёв() {
+        for edge in DrawerEdge.allCases { defaults.set(0.5, forKey: DrawerSettings.sizeKey(for: edge)) }
+        DrawerSettings.forgetSizes(defaults: defaults)
+        for edge in DrawerEdge.allCases {
+            XCTAssertNil(defaults.object(forKey: DrawerSettings.sizeKey(for: edge)), "\(edge)")
+        }
+    }
+
+    func test_флажокВСбросеРаздела() {
+        XCTAssertTrue(SettingsDefaults.keys(for: .drawer, drawer: true).contains(DrawerSettings.rememberSizeKey))
     }
 }

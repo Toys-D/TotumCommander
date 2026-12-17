@@ -22,6 +22,15 @@ A dual-pane file manager for macOS in the spirit of Total Commander. A C++20 cor
 | <img src=".github/screenshots/viewer.png" alt="The built-in viewer showing a picture"> | <img src=".github/screenshots/archive.png" alt="A zip archive opened as a folder"> |
 | **The viewer:** pictures, text, PDF, audio and video, quick image fixes | **Archives as folders:** walk into a zip as into any folder |
 
+## Totum Drawer: your files over any app
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/drawer-dark.png">
+  <img src=".github/screenshots/drawer-light.png" alt="Totum Drawer: a file panel slid out from the right edge of the screen, photo thumbnails inside">
+</picture>
+
+Press a hotkey (Control+Option+T by default) or, once you turn the gesture on, swipe two fingers in from the left edge of the trackpad, and a Totum panel slides out from the edge of the screen, over whatever you are doing. Drag a photo into a chat, a PDF into mail, a folder into the browser, then send the panel away with the same key or Esc. It keeps its tabs, tunnel and view, moves to the other edge with one button, and runs on its own, even when Totum is closed. Turn it on in **Settings ▸ Drawer**.
+
 ## Feels like Total Commander
 
 The keys you already know: **F3** view, **F4** edit, **F5** copy, **F6** move, **F7** new folder, **F8** delete, **Tab** to the other panel, **Ctrl+B** for every file of a branch in one list. Built-in key sets of Total Commander and Midnight Commander, or your own. Marking by mask, a quick filter, the cursor that stays where you left it.
@@ -85,6 +94,13 @@ GNU GPL v3, see [LICENSE](LICENSE). The app bundles third-party components: rclo
 Двухпанельный файловый менеджер для macOS в духе Total Commander: своё ядро на C++20, интерфейс на SwiftUI и AppKit.
 
 **[Скачать последнюю версию](https://github.com/Toys-D/TotumCommander/releases/latest)** · macOS 15 (Sequoia) и новее, Apple Silicon · бесплатно и с открытым кодом.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/drawer-ru-dark.png">
+  <img src=".github/screenshots/drawer-ru-light.png" alt="Выдвижная панель Totum Drawer у правого края экрана, внутри эскизы фотографий">
+</picture>
+
+**Выдвижная панель Totum Drawer — ваши файлы поверх любой программы.** Сочетание клавиш (по умолчанию ⌃⌥T) или, если включить жест, два пальца с левого края трекпада — и панель Totum выезжает от края экрана поверх того, чем вы заняты. Перетащите фото в чат, PDF в письмо, папку в браузер и уберите панель тем же сочетанием или Esc. Она хранит свои вкладки, туннель и вид, одной кнопкой переезжает к другому краю и работает сама, даже когда Totum закрыт. Включается в **Настройках ▸ Выдвижная панель**.
 
 Клавиши как в Total Commander: **F3** просмотр, **F4** правка, **F5** копировать, **F6** перенести, **F7** новая папка, **F8** удалить, **Tab** в другую панель, **Ctrl+B** — все файлы ветки одним списком. Встроенные наборы клавиш Total Commander и Midnight Commander или свой.
 

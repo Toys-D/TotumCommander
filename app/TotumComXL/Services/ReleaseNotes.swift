@@ -6,6 +6,8 @@ import Foundation
 /// заголовок «## What's new» / «## Что нового». Раздел показывает половину на языке программы
 /// и раскладывает её построчно: жирная строка — группа, «- » — пункт, остальное — абзац.
 /// Строчная разметка (жирное, ссылки) остаётся в тексте строки — её разбирает `Text`.
+/// Строка из одних снимков (`![подпись](адрес)`) — для страницы выпуска на GitHub; здесь их
+/// не показать, и строка пропускается, а не выводится подписью.
 enum ReleaseNotes {
 
     enum Line: Equatable {
@@ -23,7 +25,7 @@ enum ReleaseNotes {
         }
         var result: [Line] = []
         var titled = false
-        for row in rows where !row.isEmpty && row != "---" {
+        for row in rows where !row.isEmpty && row != "---" && !isPictures(row) {
             if row.hasPrefix("#") {
                 // Первый заголовок — «Что нового»: версия и так написана над заметками.
                 let title = row.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
@@ -39,6 +41,13 @@ enum ReleaseNotes {
             }
         }
         return result
+    }
+
+    /// Строка — только снимки `![…](…)`, один или несколько через пробел.
+    private static func isPictures(_ row: String) -> Bool {
+        row.hasPrefix("![") && row.replacingOccurrences(
+            of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private static func isCyrillic(_ c: Character) -> Bool {

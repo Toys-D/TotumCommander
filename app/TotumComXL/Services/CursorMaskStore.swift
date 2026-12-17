@@ -183,6 +183,25 @@ enum CursorMaskStore {
         return true
     }
 
+    /// Убрать свой рисунок курсора — вернётся тот, с которым приходит программа. Рисунок не
+    /// стирается, а уходит в Корзину: рисовали его руками, и сброс раздела не должен
+    /// отнимать его насовсем. Отвечает, было ли что убирать.
+    @discardableResult
+    static func discardOwnDrawing(
+        trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) -> Bool {
+        var removed = false
+        for url in [fileURL, artworkURL] where FileManager.default.fileExists(atPath: url.path) {
+            if (try? trash(url)) != nil { removed = true }
+        }
+        guard removed else { return false }
+        cachedImage = nil
+        cachedRevision = -1
+        defaults.set(revision + 1, forKey: revisionKey)
+        notifyPanels()
+        return true
+    }
+
     // MARK: - Vertical gradient mode
 
     /// The editor's "vertical" switch. Kept in defaults so the editor reopens as it was left.

@@ -83,6 +83,8 @@ final class TunnelDropState: ObservableObject {
     var folderSlots: [CGRect] = []
     /// Рамки кнопок операций — в порядке списка операций.
     var actionSlots: [CGRect] = []
+    /// Рамка кнопки «Сеть»; nil — кнопки на экране нет.
+    var networkSlot: CGRect?
     /// Зазор между кнопками — чтобы черта легла ровно посередине.
     var gap: CGFloat = 2
     /// Куда встанет папка, пока её несут над туннелем; nil — над туннелем никого нет.

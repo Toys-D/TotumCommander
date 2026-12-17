@@ -45,7 +45,9 @@ enum GridLines {
     /// `columnGap` — промежуток между столбцами (из настроек): вертикальная стоит посередине
     /// него, а горизонтальная проходит сквозь него к той же строке соседней колонки — по
     /// половине промежутка с каждой стороны, встык, без разрыва. Где у соседа справа строки
-    /// нет, линия кончается у своей колонки; за внешние края списка не тянется.
+    /// нет (последняя колонка неполная), линия доходит до вертикальной между ними — иначе до
+    /// неё остаётся разрыв в полпромежутка; без вертикальных кончается у своей колонки. За
+    /// внешние края списка не тянется.
     static func brief(itemCount: Int, rowsPerColumn: Int, itemWidth: CGFloat, itemHeight: CGFloat,
                       columnGap: CGFloat = 0, style: Style) -> [NSRect] {
         guard itemCount > 0, rowsPerColumn > 0, itemWidth > 0, itemHeight > 0 else { return [] }
@@ -57,9 +59,11 @@ enum GridLines {
             for item in 0..<itemCount {
                 let column = item / rowsPerColumn, row = item % rowsPerColumn
                 // Левая соседка всегда полная — к ней тянемся всегда; к правой — если в ней
-                // есть та же строка.
+                // есть та же строка. Строки нет, а колонка есть — до вертикальной между ними.
                 let left: CGFloat = column > 0 ? gap / 2 : 0
-                let right: CGFloat = item + rowsPerColumn < itemCount ? gap / 2 : 0
+                let hasRightRow = item + rowsPerColumn < itemCount
+                let meetsVertical = style.vertical && column < columns - 1
+                let right: CGFloat = hasRightRow || meetsVertical ? gap / 2 : 0
                 lines.append(NSRect(x: CGFloat(column) * pitch - left,
                                     y: CGFloat(row + 1) * itemHeight - thickness / 2,
                                     width: itemWidth + left + right, height: thickness))

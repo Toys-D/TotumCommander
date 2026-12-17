@@ -111,6 +111,9 @@ struct FileListThumbnailsView: NSViewRepresentable {
         collectionView.onVisibleSizeChanged = { [weak coordinator = context.coordinator] visible in
             coordinator?.applyGeometry(visible: visible, fromLayout: true)
         }
+        collectionView.onDidLayout = { [weak coordinator = context.coordinator] in
+            coordinator?.cursorGlowAfterLayout()
+        }
         collectionView.onDragExited = { [weak coordinator = context.coordinator, weak collectionView] in
             guard let coordinator, let collectionView else { return }
             coordinator.updateDropHighlight(to: nil, in: collectionView)
@@ -682,18 +685,29 @@ struct FileListThumbnailsView: NSViewRepresentable {
             cv.cursorGlowAnchorY = 0.5
             cv.cursorGlowColor = parent.cursorBackgroundColor ?? .selectedContentBackgroundColor
             let idx = parent.viewModel.cursorIndex
-            if parent.cursorBeauty, parent.isActive,
-               // Check the COLLECTION VIEW's own count, not the view model's: during a
-               // directory change the model already holds the new list while the collection
-               // view still has the old one, and layoutAttributesForItem(at:) does not
-               // return nil for an out-of-range path — it raises an AppKit assertion and
-               // kills the app.
-               idx >= 0, cv.numberOfSections > 0, idx < cv.numberOfItems(inSection: 0),
-               let attr = cv.layoutAttributesForItem(at: IndexPath(item: idx, section: 0)) {
-                cv.cursorGlowFrame = attr.frame
+            if parent.cursorBeauty, parent.isActive, let frame = cursorCellFrame(in: cv) {
+                cv.cursorGlowFrame = frame
             } else {
                 cv.cursorGlowFrame = nil
             }
+        }
+
+        /// После перекладки клеток (растянули окно, сменилась сетка) свечение снова встаёт
+        /// на клетку курсора — и только если она правда уехала: перекладка бывает и при
+        /// прокрутке, а лишняя перерисовка там ни к чему.
+        func cursorGlowAfterLayout() {
+            guard let cv = collectionView, let shown = cv.cursorGlowFrame,
+                  let frame = cursorCellFrame(in: cv), frame != shown else { return }
+            cv.cursorGlowFrame = frame
+        }
+
+        /// Где сейчас клетка курсора. Count берётся у САМОГО списка, не у модели: при смене
+        /// папки модель уже держит новый список, а коллекция ещё старый, и
+        /// layoutAttributesForItem(at:) за краем не отдаёт nil, а роняет программу.
+        private func cursorCellFrame(in cv: NSCollectionView) -> NSRect? {
+            let idx = parent.viewModel.cursorIndex
+            guard idx >= 0, cv.numberOfSections > 0, idx < cv.numberOfItems(inSection: 0) else { return nil }
+            return cv.layoutAttributesForItem(at: IndexPath(item: idx, section: 0))?.frame
         }
 
         func affectedRenameIndexes(oldPath: String?, newPath: String?) -> Set<IndexPath> {
@@ -1056,6 +1070,9 @@ final class ThumbnailsCollectionView: NSCollectionView {
     var keyHandler: ((NSEvent) -> Bool)?
     /// Видимая часть списка сменила размер — сетка пересчитывает клетки.
     var onVisibleSizeChanged: ((NSSize) -> Void)?
+    /// Клетки переложены (растянули окно, сменилась сетка) — свечение курсора встаёт на
+    /// новое место своей клетки: его рамка запомнена, а клетка могла уехать.
+    var onDidLayout: (() -> Void)?
     var selectedIndicesForDrag: (() -> [Int])?
     /// Called when a drag leaves or ends, so the coordinator can clear any drop-target ring.
     var onDragExited: (() -> Void)?
@@ -1125,6 +1142,7 @@ final class ThumbnailsCollectionView: NSCollectionView {
     override func layout() {
         super.layout()
         onVisibleSizeChanged?(enclosingScrollView?.contentView.bounds.size ?? bounds.size)
+        onDidLayout?()
     }
 
     // MARK: Щипок

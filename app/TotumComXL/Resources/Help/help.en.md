@@ -483,7 +483,7 @@ The strip between the panels. Everything in it is yours.
 - Right-click an operation: change the icon, the icon colour, change the label, move, remove, restore the default operations.
 - Reordering — by dragging too.
 
-**Icon colours.** Every folder and operation has a colour of its own right away: the known ones a chosen one (Delete is red), your own ones by name, and it does not change from launch to launch. Right-click ▸ “Colour” — “Automatic”, any of eleven, or “No colour”. In “Settings ▸ Center Divider ▸ Tunnel icons”: icon size, “Coloured icons” (off — all grey again) and the style — “Coloured symbol” (the icon itself is coloured) or “Coloured tile” (a white icon on a coloured square). The drawer has the same settings in its own window.
+**Icon colours.** Icons have no colour by default — they are grey. Right-click an icon ▸ “Colour” to give it one: any of eleven, or “No colour”; folders, operations and the “Network” button are coloured this way. Right-clicking “Network” opens the same menu as a click, with “Colour” below it. In “Settings ▸ Center Divider ▸ Tunnel icons”: icon size, “Coloured icons” (off — the coloured ones turn grey too) and the style — “Coloured symbol” (the icon itself is coloured) or “Coloured tile” (a white icon on a coloured square). The drawer has the same settings in its own window.
 
 **Empty tunnel space, right-click**: centre (50/50), proportions 30/70, 40/60, 60/40, 70/30, swap the panels, open the left folder in the right panel and vice versa. The border between the panels can be dragged with the mouse.
 
@@ -496,6 +496,8 @@ At the top of the tunnel: the **swap** button, the current percentages, the **op
 A search field at the top of the sidebar (⌘F puts the cursor there): while you type, the page is replaced by the list of matching settings with their sections, and sections without matches dim. Clicking a result opens the section, scrolls to the setting and outlines it for a moment. Case and "ё" do not matter; every word you type has to occur.
 
 The colours of the interface, cursor and tabs, the file-colour rules and the folder style are remembered separately for the light and the dark theme: you edit the theme that is on screen right now.
+
+**Reset Section** — the button to the right of every section's title: it returns everything on that page to its default and touches nothing in other sections. The app asks before resetting. Along with the switches and sliders, what you built by hand returns too: your own shortcuts ("Keys"), the contents of the context menu, the colour rules ("File colours"), the tunnel's folders and actions ("Center Divider"), your own cursor drawing ("Design" — it moves to the Trash, it is not erased). The language, the saved Google Drive key and the NTFS password are left alone. The drawer has settings of its own: resetting in its settings window changes only the drawer.
 
 ### General
 - **Language** — system, English or Russian; it changes after a restart.
@@ -527,8 +529,10 @@ The colours of the interface, cursor and tabs, the file-colour rules and the fol
 - **Its own settings.** The drawer has its own shortcut, edge, tunnel, list view, colours and font — in its own settings window (the drawer's icon ▸ "Drawer Settings…", or the same button in Totum's settings). On first launch it takes them from Totum, then they live separately. Bookmarks, servers, clouds and passwords are shared between the drawer and Totum.
 - **Launch at login** — the drawer is ready right after the Mac starts, even if you never open Totum. The program asks once; the entry is visible in System Settings ▸ General ▸ Login Items. Turning the drawer off removes the entry.
 - **Shortcut** — click and press a new one; it needs ⌘, ⌃ or ⌥ (or an F key on its own), ⎋ keeps the current one. A shortcut that another app or macOS already holds will not be taken — settings say so.
-- **Screen edge** — left, right, top or bottom. The drawer slides in on the screen under the pointer. A size you drag it to is remembered for each edge separately.
+- **Screen edge** — left, right, top or bottom. The drawer slides in on the screen under the pointer.
+- **Remember the size after resizing** — a drawer you drag wider keeps that size until it hides. With this on, it also slides out at that size next time, with its own size for each edge; with it off (the default), it always slides out at the usual size.
 - **Two panels** — the button in the drawer's title bar does the same.
+- **To the other side** — the arrows button in the drawer's title bar moves it to the opposite edge: left to right and back, top to bottom. Only for this showing: hide it, and next time it slides in at the edge from settings again. A second press brings it straight back; a tunnel "facing the middle of the screen" moves over with the drawer.
 - **Viewing** (F3 with "viewer in panel") opens a small window next to the drawer, on the side facing the middle of the screen: the list and the tunnel stay in place. The arrows move the cursor and the window shows the file under it; Esc, F3 or a click on the list close it. Editing (F4) with one panel opens in its own window.
 - **Tunnel** — the strip of folders and operations, as between the main window's panels (section 13), but with a set of its own: what you add or remove with a right-click in the drawer's tunnel does not touch the main window's tunnel, and the other way round. With one panel the tunnel sits on the chosen side ("Tunnel with one panel": facing the middle of the screen, left or right), without swapping or proportions; with two it is between them. The palette's "to the tunnel" plus (⌘P) puts a command into the tunnel of the window the palette was opened from.
 - **Esc** hides the drawer when nothing else takes it: it first closes the quick filter, a rename, the preview window or the monitor; in the terminal Esc goes to the shell. The selection stays until next time.

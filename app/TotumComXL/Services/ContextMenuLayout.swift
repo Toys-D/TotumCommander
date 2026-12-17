@@ -137,6 +137,14 @@ final class ContextMenuLayout: ObservableObject {
         }
     }
 
+    /// Перечитать состав меню из настроек — после того как их сбросили мимо этого объекта
+    /// («Сбросить раздел»): в памяти остался бы прежний состав.
+    func reloadFromDefaults() {
+        main = defaults.stringArray(forKey: Self.mainKey) ?? []
+        extra = defaults.stringArray(forKey: Self.extraKey) ?? []
+        isExplicit = defaults.bool(forKey: Self.explicitKey)
+    }
+
     /// Вернуть меню к тому виду, с каким программа пришла.
     func reset() {
         isExplicit = false

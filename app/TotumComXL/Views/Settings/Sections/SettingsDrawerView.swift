@@ -8,6 +8,7 @@ struct SettingsDrawerView: View {
     @AppStorage(DrawerSettings.allSpacesKey) private var allSpaces = false
     @AppStorage(DrawerSettings.twoPanelsKey) private var twoPanels = false
     @AppStorage(DrawerSettings.hideOnOutsideClickKey) private var hideOnOutsideClick = false
+    @AppStorage(DrawerSettings.rememberSizeKey) private var rememberSize = false
     @AppStorage(DrawerSettings.showTunnelKey) private var showTunnel = true
     @AppStorage(DrawerSettings.tunnelSideKey) private var tunnelSideRaw = DrawerTunnelSide.center.rawValue
     @AppStorage(DrawerSettings.fKeyButtonsKey) private var fKeyButtons = false
@@ -112,6 +113,12 @@ struct SettingsDrawerView: View {
                                          title: { L(DrawerEdge(rawValue: $0)?.titleKey ?? $0) })
                 }
                 .settingAnchor("settings.drawer.edge")
+                Toggle(L("settings.drawer.rememberSize"), isOn: $rememberSize)
+                    .settingAnchor("settings.drawer.rememberSize")
+                Text(L("settings.drawer.rememberSize.hint"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Toggle(L("settings.drawer.twoPanels"), isOn: $twoPanels).settingAnchor("settings.drawer.twoPanels")
                 Toggle(L("settings.drawer.showTunnel"), isOn: $showTunnel).settingAnchor("settings.drawer.showTunnel")
                 LabeledContent(L("settings.drawer.tunnelSide")) {

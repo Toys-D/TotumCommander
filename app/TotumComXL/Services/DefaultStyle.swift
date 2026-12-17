@@ -37,8 +37,12 @@ enum DefaultStyle {
         key.hasSuffix("Migrated") || personalPrefixes.contains { key.hasPrefix($0) }
     }
 
-    static func load(from bundle: Bundle = AppResources.bundle) -> [String: Any]? {
-        guard let url = bundle.url(forResource: resourceName, withExtension: "plist"),
+    /// Свой набор выдвижной панели: у неё свои настройки вида, и умолчания могут быть свои.
+    /// Файла может не быть вовсе — тогда панель начинает с общего набора.
+    static let drawerResourceName = "DrawerStyle"
+
+    static func load(_ resource: String = resourceName, from bundle: Bundle = AppResources.bundle) -> [String: Any]? {
+        guard let url = bundle.url(forResource: resource, withExtension: "plist"),
               let data = try? Data(contentsOf: url),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
               let dictionary = plist as? [String: Any] else { return nil }
@@ -50,8 +54,17 @@ enum DefaultStyle {
     @discardableResult
     static func register(into defaults: UserDefaults = .standard, from bundle: Bundle = AppResources.bundle) -> Int {
         guard let style = load(from: bundle) else { return 0 }
-        let shipped = style.filter { !isPersonal($0.key) }
+        let shipped = shipped(style: style, drawerStyle: load(drawerResourceName, from: bundle) ?? [:],
+                              drawer: AppMode.isDrawer)
         defaults.register(defaults: shipped)
         return shipped.count
+    }
+
+    /// Что регистрируется: общий набор, у выдвижной панели — её собственный поверх него;
+    /// личное не проходит ни из одного.
+    static func shipped(style: [String: Any], drawerStyle: [String: Any], drawer: Bool) -> [String: Any] {
+        var result = style
+        if drawer { result.merge(drawerStyle) { _, own in own } }
+        return result.filter { !isPersonal($0.key) }
     }
 }

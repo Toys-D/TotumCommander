@@ -24,6 +24,12 @@ final class DrawerController: NSObject, NSWindowDelegate {
     private var started = false
     /// Края и размер, с которыми панель стоит сейчас: настройки меняются — переставляем.
     private var placedEdge: DrawerEdge?
+    /// Кнопка «на другую сторону»: другой край на этот показ.
+    private var sideFlip = DrawerSideFlip()
+    /// Растянутый рукой размер — до закрытия; на следующий показ — по настройке.
+    private var sizes = DrawerSizes()
+    /// Край, у которого панель стоит в этот показ: из настроек или перекинутый кнопкой.
+    private var currentEdge: DrawerEdge { sideFlip.current(setting: DrawerSettings.edge) }
     /// Идёт въезд или выезд — второе нажатие ждёт его конца, а не рвёт посередине.
     private var animating = false
     private var hotKeySuspended = false
@@ -75,14 +81,16 @@ final class DrawerController: NSObject, NSWindowDelegate {
                 setFailure(failure)
             }
         }
+        // Запоминать размер выключили — запомненное раньше не должно всплыть, когда включат снова.
+        if !DrawerSettings.remembersSize() { DrawerSettings.forgetSizes() }
         installStatusItem()
         updateOutsideClickWatch()
         TrackpadGestures.shared.update()
         if let window = windowController?.window {
             window.collectionBehavior = Self.collectionBehavior(allSpaces: DrawerSettings.staysOnAllSpaces)
             applyLayout()
-            refreshTwoPanelsButton()
-            if isShown, placedEdge != DrawerSettings.edge { place() }
+            refreshTitlebarButtons()
+            if isShown, placedEdge != currentEdge { place() }
         }
     }
 
@@ -151,7 +159,7 @@ final class DrawerController: NSObject, NSWindowDelegate {
         windowController?.splitVC.setLayout(
             singlePanel: !two,
             tunnel: Self.tunnelPlace(twoPanels: two, showTunnel: DrawerSettings.showsTunnel,
-                                     edge: DrawerSettings.edge, side: DrawerSettings.tunnelSide))
+                                     edge: currentEdge, side: DrawerSettings.tunnelSide))
     }
 
     /// Где встать окошку просмотра: рядом с панелью, на её экране.
@@ -159,7 +167,7 @@ final class DrawerController: NSObject, NSWindowDelegate {
         guard let window = windowController?.window,
               let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return nil }
         return DrawerPreviewPopup.frame(drawer: window.frame, visible: visible,
-                                        edge: placedEdge ?? DrawerSettings.edge)
+                                        edge: placedEdge ?? currentEdge)
     }
 
     /// Впереди ли программа панели на самом деле — по тому, кого впереди держит система.
@@ -280,13 +288,13 @@ final class DrawerController: NSObject, NSWindowDelegate {
         let controller = MainWindowController(
             leftInitialPath: defaults.string(forKey: keys.leftPath) ?? home,
             rightInitialPath: defaults.string(forKey: keys.rightPath) ?? home,
-            showHiddenFiles: defaults.object(forKey: "showHiddenFiles") as? Bool ?? false,
+            showHiddenFiles: HiddenFilesSetting.stored(in: defaults),
             role: .drawer)
         if let window = controller.window {
             window.delegate = self
             (window as? DrawerWindow)?.onClickWhileBehind = { [weak self] in self?.takeFocus() }
             window.collectionBehavior = Self.collectionBehavior(allSpaces: DrawerSettings.staysOnAllSpaces)
-            addTwoPanelsButton(to: window)
+            addTitlebarButtons(to: window)
         }
         windowController = controller
         applyLayout()
@@ -311,15 +319,15 @@ final class DrawerController: NSObject, NSWindowDelegate {
     private func targetFrame() -> NSRect? {
         guard let screen = windowController?.window?.screen.flatMap({ isShown ? $0 : nil })
                 ?? Self.screenUnderPointer() else { return nil }
-        let edge = DrawerSettings.edge
+        let edge = currentEdge
         return DrawerGeometry.shownFrame(edge: edge, visible: screen.visibleFrame,
-                                         fraction: DrawerSettings.fraction(for: edge))
+                                         fraction: sizes.fraction(for: edge))
     }
 
     /// Поставить панель у края без въезда.
     private func place() {
         guard let window = windowController?.window, let frame = targetFrame() else { return }
-        placedEdge = DrawerSettings.edge
+        placedEdge = currentEdge
         window.setFrame(frame, display: true)
     }
 
@@ -343,8 +351,12 @@ final class DrawerController: NSObject, NSWindowDelegate {
     func show() {
         guard DrawerSettings.isEnabled, !isShown else { return }
         let controller = makeWindowControllerIfNeeded()
+        // Каждый показ — с края из настроек: перекидка кнопкой была только на прошлый.
+        if sideFlip.reset() { applyLayout() }
+        // И обычного размера, если запоминать его не просили.
+        sizes.newShowing()
         guard let window = controller.window, let frame = targetFrame() else { return }
-        let edge = DrawerSettings.edge
+        let edge = currentEdge
         placedEdge = edge
         isShown = true
         if reducesMotion {
@@ -411,41 +423,76 @@ final class DrawerController: NSObject, NSWindowDelegate {
         })
     }
 
+    // MARK: - На другую сторону
+
+    /// Кнопка в заголовке: перекинуть панель к противоположному краю — только на этот показ.
+    /// Второе нажатие возвращает; спрятали — следующий показ снова у края из настроек.
+    /// Уезжает к своему краю и въезжает от нового, теми же движениями, что выезд и въезд.
+    func flipSide() {
+        guard isShown, !animating, let controller = windowController, let window = controller.window,
+              let from = placedEdge else { return }
+        sideFlip.flip(setting: DrawerSettings.edge)
+        let to = currentEdge
+        guard to != from else { return }
+        // Окошки просмотра стоят рядом с панелью — у старого края им не место (как при выезде).
+        controller.splitVC.closeEmbeddedViewer()
+        controller.splitVC.setSlotPopupShown(false)
+        refreshTitlebarButtons()
+        let land = { [weak self] in
+            guard let self, let frame = self.targetFrame() else { return }
+            self.placedEdge = to
+            // Туннель «со стороны середины экрана» переходит на другую сторону вместе с панелью.
+            self.applyLayout()
+            window.setFrame(frame, display: true)
+        }
+        guard !reducesMotion else {
+            land()
+            controller.splitVC.setSlotPopupShown(true)
+            return
+        }
+        animating = true
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.14
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            window.animator().setFrame(DrawerGeometry.slideFrame(edge: from, from: window.frame), display: true)
+            window.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Пока уезжала, её спрятали (Esc, щелчок мимо) — въезжать некуда.
+                guard self.isShown else {
+                    self.animating = false
+                    return
+                }
+                land()
+                let frame = window.frame
+                window.setFrame(DrawerGeometry.slideFrame(edge: to, from: frame), display: false)
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = 0.18
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    window.animator().setFrame(frame, display: true)
+                    window.animator().alphaValue = 1
+                }, completionHandler: { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.animating = false
+                        if self?.isShown == true { controller.splitVC.setSlotPopupShown(true) }
+                    }
+                })
+            }
+        })
+    }
+
     // MARK: - Фокус
 
-    /// Программа, где был фокус до панели: когда панель спрячут, он вернётся туда.
-    private var focusOwner: NSRunningApplication?
-    /// Панель сама вывела свою программу вперёд (а не застала её там).
-    private var tookFocus = false
-
     /// Вывести программу панели вперёд. Щипок и другие жесты трекпада macOS отдаёт только
-    /// программе, которая впереди, — иначе до панели они не доходят.
+    /// программе, которая впереди, — иначе до панели они не доходят. Счёт общий с окном
+    /// настроек (`BorrowedFocus`): пока оно открыто, спрятавшаяся панель фокус не отдаёт.
     private func takeFocus() {
-        guard !Self.isFrontmost else { return }
-        focusOwner = NSWorkspace.shared.frontmostApplication
-        tookFocus = true
-        // Вежливую просьбу activate() система здесь отклоняет (проверено на macOS 27, из-под
-        // двух разных программ): панель зовут сочетанием или жестом, и программа, что впереди,
-        // очередь ей не уступала. С этим флагом панель выходит вперёд.
-        NSApp.activate(ignoringOtherApps: true)
+        BorrowedFocus.shared.take(.drawer)
     }
 
     private func giveFocusBack(spaceChanged: Bool) {
-        let owner = focusOwner
-        let took = tookFocus
-        focusOwner = nil
-        tookFocus = false
-        switch Self.focusReturn(tookFocus: took, frontmost: Self.isFrontmost, spaceChanged: spaceChanged,
-                                ownerAlive: owner.map { !$0.isTerminated } ?? false) {
-        case .none:
-            break
-        case .toOwner:
-            guard let owner else { return }
-            NSApp.yieldActivation(to: owner)
-            _ = owner.activate(from: .current, options: [])
-        case .stepDown:
-            NSApp.deactivate()
-        }
+        BorrowedFocus.shared.release(.drawer, spaceChanged: spaceChanged)
     }
 
     // MARK: - NSWindowDelegate
@@ -456,36 +503,43 @@ final class DrawerController: NSObject, NSWindowDelegate {
         return false
     }
 
-    /// Растянули руками — запоминаем долю экрана для этого края.
+    /// Растянули руками — панель такой и остаётся до закрытия; на следующие показы размер
+    /// запоминается, только если это включено в настройках.
     func windowDidEndLiveResize(_ notification: Notification) {
         guard let window = windowController?.window, let screen = window.screen else { return }
-        let edge = DrawerSettings.edge
-        let fraction = DrawerGeometry.fraction(of: window.frame, edge: edge, visible: screen.visibleFrame)
-        UserDefaults.standard.set(Double(fraction), forKey: DrawerSettings.sizeKey(for: edge))
+        let edge = currentEdge
+        sizes.dragged(to: DrawerGeometry.fraction(of: window.frame, edge: edge, visible: screen.visibleFrame),
+                      edge: edge)
         // Доля упирается в пределы, а край — в экран: встаём ровно туда, где запомнено.
         place()
     }
 
-    // MARK: - Одна или две панели
+    // MARK: - Кнопки в заголовке
 
-    private var twoPanelsHost: NSHostingView<TwoPanelsButton>?
+    private var titlebarHost: NSHostingView<DrawerTitlebarButtons>?
 
-    private func addTwoPanelsButton(to window: NSWindow) {
-        let host = NSHostingView(rootView: TwoPanelsButton(two: DrawerSettings.twoPanels))
+    private var titlebarButtons: DrawerTitlebarButtons {
+        DrawerTitlebarButtons(two: DrawerSettings.twoPanels, edge: currentEdge,
+                              onFlip: { [weak self] in self?.flipSide() })
+    }
+
+    private func addTitlebarButtons(to window: NSWindow) {
+        let host = NSHostingView(rootView: titlebarButtons)
         host.frame.size = host.fittingSize
         let accessory = NSTitlebarAccessoryViewController()
         accessory.view = host
         accessory.layoutAttribute = .trailing
         window.addTitlebarAccessoryViewController(accessory)
-        twoPanelsHost = host
+        titlebarHost = host
     }
 
-    private func refreshTwoPanelsButton() {
-        // Настройки меняются часто (папки панелей пишутся при каждом переходе) — кнопку
-        // перерисовываем, только когда меняется она сама.
-        let two = DrawerSettings.twoPanels
-        guard let host = twoPanelsHost, host.rootView.two != two else { return }
-        host.rootView = TwoPanelsButton(two: two)
+    private func refreshTitlebarButtons() {
+        // Настройки меняются часто (папки панелей пишутся при каждом переходе) — кнопки
+        // перерисовываем, только когда меняются они сами.
+        guard let host = titlebarHost else { return }
+        let fresh = titlebarButtons
+        guard host.rootView.two != fresh.two || host.rootView.edge != fresh.edge else { return }
+        host.rootView = fresh
     }
 
     // MARK: - Значок в строке меню
@@ -525,23 +579,36 @@ final class DrawerController: NSObject, NSWindowDelegate {
     }
 }
 
-/// Кнопка в заголовке выдвижной панели: одна панель или две.
-struct TwoPanelsButton: View {
+/// Кнопки в заголовке выдвижной панели: на другую сторону экрана и одна панель или две.
+/// Одного вида и размера, рядом.
+struct DrawerTitlebarButtons: View {
     let two: Bool
+    /// Край, у которого панель стоит сейчас: от него зависит значок стрелок.
+    let edge: DrawerEdge
+    let onFlip: () -> Void
 
     var body: some View {
-        Button {
-            UserDefaults.standard.set(!two, forKey: DrawerSettings.twoPanelsKey)
-        } label: {
-            Image(systemName: two ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+        HStack(spacing: 4) {
+            button(symbol: edge.flipSymbol, help: L("drawer.flip.help"), action: onFlip)
+            button(symbol: two ? "rectangle.split.2x1.fill" : "rectangle.split.2x1",
+                   help: L("drawer.twoPanels.help")) {
+                UserDefaults.standard.set(!two, forKey: DrawerSettings.twoPanelsKey)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+    }
+
+    private func button(symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
                 .font(.system(size: 12))
                 .frame(width: 22, height: 18)
         }
         .buttonStyle(FCXLToolbarButtonStyle())
-        .help(L("drawer.twoPanels.help"))
+        .help(help)
+        .accessibilityLabel(help)
         // Без синего кольца фокуса — как всё в программе.
         .focusEffectDisabled()
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
     }
 }

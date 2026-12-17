@@ -61,6 +61,7 @@ enum SettingsSearchIndex {
             ("settings.drawer.tunnelSide", nil),
             ("settings.drawer.fKeyButtons", nil),
             ("settings.drawer.hideOnOutsideClick", nil),
+            ("settings.drawer.rememberSize", nil),
             ("settings.drawer.allSpaces", nil),
             ("settings.drawer.gestures", nil),
             ("settings.drawer.gesture.edgeSwipe", nil),

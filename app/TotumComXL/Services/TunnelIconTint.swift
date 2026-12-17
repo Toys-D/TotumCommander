@@ -2,15 +2,11 @@ import AppKit
 
 /// Цвет значка в туннеле.
 ///
-/// Серые значки сливались в одну полосу — глаз не цеплялся ни за что. Теперь у каждой папки и
-/// операции свой цвет сразу: у известных — подобранный, у остальных — по имени, устойчиво от
-/// запуска к запуску. Любой меняется правой кнопкой ▸ «Цвет», а флажок в настройках
-/// возвращает серые. Цвета — системные: в светлой и тёмной теме они сами подстраиваются.
+/// По умолчанию значки без цвета — серые, как подписи. Цвет даёт сам человек: правой кнопкой
+/// по значку ▸ «Цвет». Флажок в настройках гасит и выбранные цвета разом. Цвета — системные:
+/// в светлой и тёмной теме они сами подстраиваются.
 enum TunnelIconTint: String, CaseIterable, Codable {
     case blue, indigo, purple, pink, red, orange, brown, green, mint, teal, cyan
-
-    /// Записанный цвет «Без цвета»: значок серый, даже когда цвета включены.
-    static let noneValue = "none"
 
     var color: NSColor {
         switch self {
@@ -30,60 +26,14 @@ enum TunnelIconTint: String, CaseIterable, Codable {
 
     var titleKey: String { "tunnel.color.\(rawValue)" }
 
-    // MARK: Цвет по умолчанию
+    // MARK: Итоговый цвет
 
-    /// Красный — знак удаления: случайной папке или команде он не достаётся.
-    private static let forUnknown: [TunnelIconTint] = allCases.filter { $0 != .red }
-
-    static func automatic(folder path: String, home: String = NSHomeDirectory()) -> TunnelIconTint {
-        let known: [String: TunnelIconTint] = [
-            "/Applications": .blue,
-            home + "/Desktop": .indigo,
-            home + "/Documents": .orange,
-            home + "/Downloads": .green,
-            home + "/Movies": .purple,
-            home + "/Music": .pink,
-            home + "/Pictures": .teal,
-        ]
-        if let tint = known[(path as NSString).standardizingPath] { return tint }
-        return forUnknown[stableIndex(path, count: forUnknown.count)]
-    }
-
-    /// Кнопка «Сеть» — у неё записи нет, цвет постоянный.
-    static let network: TunnelIconTint = .cyan
-
-    static func automatic(action key: String) -> TunnelIconTint {
-        let known: [String: TunnelIconTint] = [
-            "builtin:copy": .blue,
-            "builtin:move": .indigo,
-            "builtin:delete": .red,
-            "builtin:mkdir": .orange,
-            "builtin:view": .teal,
-            "builtin:edit": .purple,
-        ]
-        if let tint = known[key] { return tint }
-        return forUnknown[stableIndex(key, count: forUnknown.count)]
-    }
-
-    /// Номер по строке, одинаковый в каждом запуске. `hashValue` Swift перемешивает при
-    /// каждом старте — цвет своей папки скакал бы. FNV-1a по байтам UTF-8.
-    static func stableIndex(_ text: String, count: Int) -> Int {
-        guard count > 0 else { return 0 }
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in text.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x0000_0100_0000_01b3
-        }
-        return Int(hash % UInt64(count))
-    }
-
-    /// Итоговый цвет: выключены цвета или «Без цвета» — nil (серый); выбранный рукой —
-    /// главнее подобранного.
-    static func resolve(stored: String?, automatic: TunnelIconTint, colored: Bool) -> TunnelIconTint? {
-        guard colored else { return nil }
-        guard let stored else { return automatic }
-        if stored == noneValue { return nil }
-        return TunnelIconTint(rawValue: stored) ?? automatic
+    /// Что рисовать: записанный цвет, пока цвета включены; иначе nil — серый. Без записи —
+    /// серый: цвет по умолчанию никому не назначается. Запись «none» прежних сборок («Без
+    /// цвета» поверх подобранного) именем цвета не является и тоже даёт серый.
+    static func resolve(stored: String?, colored: Bool) -> TunnelIconTint? {
+        guard colored, let stored else { return nil }
+        return TunnelIconTint(rawValue: stored)
     }
 
     // MARK: Настройки

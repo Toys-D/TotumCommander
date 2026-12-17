@@ -9,6 +9,8 @@ import SwiftUI
 /// nothing handled them. The system focus effect is therefore switched off and ↑/↓ move the
 /// accent pill itself, which is the only cursor the user ever sees.
 struct SettingsSidebar: View {
+    /// Ширина списка разделов; остальное окно достаётся странице.
+    static let width: CGFloat = 200
     @Binding var selection: SettingsSection
     /// Поиск по настройкам: пока набрано, страница раздела уступает место результатам.
     @Binding var query: String
@@ -87,7 +89,7 @@ struct SettingsSidebar: View {
             .background(Button("") { listFocused = false }
                 .keyboardShortcut("f", modifiers: .command).opacity(0))
         }
-        .frame(width: 200)
+        .frame(width: Self.width)
     }
 
     /// Сколько версий вышло после установленной — число в кружке у раздела «Обновления».

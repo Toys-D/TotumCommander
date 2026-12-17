@@ -107,6 +107,29 @@ final class GridLinesTests: XCTestCase {
         }
     }
 
+    /// Жалоба: в выдвижной панели линии с разрывами. Последняя колонка неполная, и там, где у
+    /// неё строки нет, горизонтальная кончалась у своей колонки — в полпромежутке от
+    /// вертикальной. С вертикальной линией горизонтальная доходит до неё; без вертикальной
+    /// тянуться не к чему, и она по-прежнему кончается у своей колонки.
+    func test_краткийРежим_линияДоходитДоВертикальной() {
+        for gap: CGFloat in [10, 42] {
+            let pitch = 200 + gap
+            // Колонки 3, 3, 1: у строк 1 и 2 средней колонки соседа справа нет.
+            let both = GridLines.brief(itemCount: 7, rowsPerColumn: 3, itemWidth: 200, itemHeight: 20,
+                                       columnGap: gap, style: .init(vertical: true, horizontal: true))
+            let vertical = both[8]                       // между средней и последней колонкой
+            XCTAssertEqual(vertical.midX, 2 * pitch - gap / 2)
+            XCTAssertEqual(both[4].maxX, vertical.midX, "встык с вертикальной (промежуток \(gap))")
+            XCTAssertEqual(both[5].maxX, vertical.midX)
+            XCTAssertEqual(both[4].minX, pitch - gap / 2, "слева — как было")
+            XCTAssertEqual(both[6].maxX, 2 * pitch + 200, "последняя колонка: за правый край не тянется")
+
+            let horizontalOnly = GridLines.brief(itemCount: 7, rowsPerColumn: 3, itemWidth: 200, itemHeight: 20,
+                                                 columnGap: gap, style: .init(horizontal: true))
+            XCTAssertEqual(horizontalOnly[4].maxX, pitch + 200, "вертикальной нет — у своей колонки")
+        }
+    }
+
     // MARK: - Какого цвета
 
     /// Прозрачность — с ползунка, а не из кода цвета; без выбранного цвета — свой на тему.
@@ -257,6 +280,17 @@ final class GridLinesTests: XCTestCase {
                               "в третьей колонке четвёртой строки нет — в правую половину промежутка линия не идёт")
             XCTAssertLessThan(red(rep, x: itemWidth + gap / 2, y: itemHeight / 2, scale: scale), 0.05,
                               "посреди строки в промежутке — пусто")
+
+            // С вертикальными: под четвёртой строкой второй колонки линия доходит до вертикальной
+            // (соседа справа у неё нет), а за вертикальную не переходит.
+            list.gridStyle = .init(vertical: true, horizontal: true)
+            let both = try XCTUnwrap(list.bitmapImageRepForCachingDisplay(in: list.bounds))
+            list.cacheDisplay(in: list.bounds, to: both)
+            let edge = 2 * itemWidth + gap                 // правый край второй колонки
+            XCTAssertGreaterThan(red(both, x: edge + gap / 4, y: row3, scale: scale), 0.9,
+                                 "промежуток \(gap): разрыв между линией и вертикальной")
+            XCTAssertLessThan(red(both, x: edge + gap / 2 + 2, y: row3, scale: scale), 0.05,
+                              "за вертикальной строки нет — и линии нет")
         }
     }
 }
