@@ -230,6 +230,13 @@ let package = Package(
                 "Services/Metadata/PictureScrubber.swift",
                 "Services/Metadata/PictureContainers.swift",
                 "Services/Metadata/MediaScrubber.swift",
+                "Services/Highlight/CodeLanguage.swift",
+                "Services/Highlight/SyntaxHighlighter.swift",
+                "Services/Highlight/SyntaxPalette.swift",
+                "Services/Highlight/ViewerSyntax.swift",
+                "Services/Metadata/MediaInfo.swift",
+                "Services/Metadata/MediaInfoText.swift",
+                "Services/Metadata/MatroskaInfo.swift",
                 "Services/Metadata/DocumentScrubber.swift",
                 "Services/Metadata/PictureNoteScan.swift",
                 "Services/Metadata/AIOrigin.swift",
@@ -357,6 +364,7 @@ let package = Package(
                 "Helpers/PreviewHelpers.swift",
                 "Helpers/TextTheme.swift",
                 "Views/Viewer/ChunkedTextFeeder.swift",
+                "Views/Viewer/ChunkedTextColoring.swift",
                 "Helpers/TextFileCodec.swift",
                 "Helpers/NotificationNames.swift",
                 "ViewModels/OtherCloudModel.swift",
@@ -407,6 +415,7 @@ let package = Package(
                 "Services/FolderStyleLibrary.swift",
                 "Services/FolderStyleValidator.swift",
                 "Views/Viewer/MediaPreviewView.swift",
+                "Views/Viewer/MediaInfoView.swift",
                 "Views/MainWindow/MainWindowController.swift",
                 "Views/MainWindow/MainWindowRole.swift",
                 "Views/Drawer/DrawerController.swift",
@@ -437,6 +446,7 @@ let package = Package(
                 "Views/Panel/CursorFollow.swift",
                 "Views/Panel/FileListBriefView.swift",
                 "Views/Panel/FileListThumbnailsView.swift",
+                "Views/Panel/ThumbnailNameLines.swift",
                 "Views/Panel/SortBarView.swift",
                 "Views/Panel/GitBadgeChip.swift",
                 "Views/Panel/DragStackImage.swift",
@@ -583,7 +593,9 @@ let package = Package(
                 // `monaco/loader.min.js` and `monaco/vs/...` by relative path. `.process`
                 // FLATTENS directory structure (that is why the local editor never loaded and
                 // it silently fell back to the CDN), so ship the bundle verbatim with `.copy`.
-                .copy("monaco")
+                .copy("monaco"),
+                // highlight.js — раскраска кода в просмотре: движок и папка языков, как есть.
+                .copy("highlight")
             ],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
@@ -604,6 +616,8 @@ let package = Package(
             path: "app/TotumComXLTests",
             sources: [
                 "ViewModelTests/PermanentDeleteTests.swift",
+                "ViewModelTests/MediaInfoTests.swift",
+                "ViewModelTests/SyntaxHighlightTests.swift",
                 "ViewModelTests/EditorTabBookTests.swift",
                 "ViewModelTests/PanelNetworkLateAnswerTests.swift",
                 "ViewModelTests/TTYPasswordRunnerTests.swift",
@@ -829,6 +843,7 @@ let package = Package(
                 "ViewModelTests/ModelReaderTests.swift",
                 "ViewModelTests/ModelTextureFinderTests.swift",
                 "ViewModelTests/ThumbnailCellLayoutTests.swift",
+                "ViewModelTests/ThumbnailNameLinesTests.swift",
                 "ViewModelTests/TunnelOverflowTests.swift",
                 "ViewModelTests/TunnelLabelFontTests.swift",
                 "ViewModelTests/NumberedTextViewTests.swift",
@@ -902,6 +917,7 @@ let package = Package(
                 "ViewModelTests/LongLineClipTests.swift",
                 "ViewModelTests/TextThemeTests.swift",
                 "ViewModelTests/ChunkedTextFeederTests.swift",
+                "ViewModelTests/ChunkedTextColoringTests.swift",
                 "ViewModelTests/ArchiveExtractProgressTests.swift",
                 "ViewModelTests/ArchiveQuarantineTests.swift",
                 "ViewModelTests/ArchivePasswordRoadsTests.swift",

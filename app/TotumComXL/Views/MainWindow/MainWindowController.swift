@@ -4895,6 +4895,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             let info = FilePropertiesInfo(rows: Self.propertiesInfoRows(properties, contents: nil))
             let cancelled = AtomicFlag()
 
+            // Видео и звук: дорожки, кодеки, метки — тем же чтением, что кнопка «Сведения» в
+            // просмотре. Окно открывается сразу, сведения дописываются, когда прочитаны.
+            if !properties.isDirectory, MediaInfo.isMediaFile(name: properties.name) {
+                info.mediaPending = true
+                Task.detached(priority: .userInitiated) {
+                    let report = await MediaInfo.read(path: targetPath)
+                    await MainActor.run {
+                        info.media = report
+                        info.mediaPending = false
+                    }
+                }
+            }
+
             if properties.isDirectory {
                 DispatchQueue.global(qos: .userInitiated).async {
                     var lastPublished = Date.distantPast

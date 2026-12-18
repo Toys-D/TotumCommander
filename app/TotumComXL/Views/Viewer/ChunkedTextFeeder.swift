@@ -8,6 +8,8 @@ final class ChunkedTextFeeder: NSObject, NSTextViewDelegate {
     static let moreLink = "fcxl-viewer:more"
 
     weak var textView: NSTextView?
+    /// Раскраска показанных порций кода; nil — одним цветом.
+    var coloring: ChunkedTextColoring?
     /// Знаков в порции — для тестов меньше.
     var totalLimit = LongLineClip.defaultTotal
     /// Весь текст файла и докуда он показан.
@@ -29,6 +31,8 @@ final class ChunkedTextFeeder: NSObject, NSTextViewDelegate {
         guard let tv = textView, let storage = tv.textStorage else { return }
         storage.setAttributedString(NSAttributedString(string: chunk.text, attributes: textAttributes(tv)))
         appendMoreLink()
+        coloring?.restart()
+        coloring?.portionShown(NSRange(location: 0, length: (chunk.text as NSString).length))
     }
 
     /// Текст не из файла (не прочиталось) — без продолжения.
@@ -37,6 +41,7 @@ final class ChunkedTextFeeder: NSObject, NSTextViewDelegate {
         source = nil
         moreRange = nil
         textView?.string = text
+        coloring?.restart()
     }
 
     nonisolated func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -67,6 +72,8 @@ final class ChunkedTextFeeder: NSObject, NSTextViewDelegate {
                     self.moreRange = nil
                     self.shownEnd = part.end
                     self.appendMoreLink()
+                    self.coloring?.portionShown(NSRange(location: range.location,
+                                                        length: (part.text as NSString).length))
                 }
             }
         }

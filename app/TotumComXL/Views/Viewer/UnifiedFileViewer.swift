@@ -119,6 +119,14 @@ struct UnifiedFileViewer: View {
     @State private var imageSaving = false
     @State private var showImageColours = false
     @State private var showImageInfo = false
+    /// Всплывающие сведения о видео или звуке (кнопка «Сведения» в полосе режимов).
+    @State private var showMediaInfo = false
+    /// Язык раскраски кода: сам, без раскраски или выбранный на кнопке. На каждый файл заново.
+    @State private var syntaxChoice: ViewerSyntax.Choice = .auto
+    /// Раскраска показанного текста; nil — одним цветом.
+    @State private var syntaxColoring: ViewerSyntax.Coloring?
+    /// Язык большого файла (порциями): его находит сам вид порций, по первой порции.
+    @State private var largeSyntaxLanguage: String?
     /// Пока кнопка «Было» нажата, на экране исходная картинка — сравнить правки.
     @State private var showingOriginal = false
     @State private var keepImageMetadata = true
@@ -636,16 +644,42 @@ struct UnifiedFileViewer: View {
             if isHTMLFile, effectiveMode == .text {
                 htmlSourceButton
             }
+            if showsSyntaxButton {
+                syntaxButton
+            }
             if showsPlainText {
                 textThemeButton
             }
             if canFindInContent {
                 findButton
             }
+            if showsMediaInfoButton {
+                mediaInfoButton
+            }
 
             Spacer()
             editButton
             printButton
+        }
+    }
+
+    /// «Сведения» — у видео и звука, пока они играют: сведения рядом, а видео не останавливается.
+    /// В режиме «Инфо» кнопка не нужна — сведения уже на экране.
+    private var showsMediaInfoButton: Bool {
+        guard let item = targetItem, !item.isDirectory, effectiveMode != .info else { return false }
+        return MediaInfo.isMediaFile(name: (item.path as NSString).lastPathComponent)
+    }
+
+    private var mediaInfoButton: some View {
+        modeChip(L("mediainfo.button"), symbol: "info.circle", selected: showMediaInfo, disabled: false,
+                 help: L("mediainfo.buttonTip")) {
+            showMediaInfo.toggle()
+        }
+        .fcxlPopover(isPresented: $showMediaInfo, arrowEdge: .top) {
+            if let item = targetItem {
+                MediaInfoView(path: item.path)
+                    .frame(width: 460, height: 540)
+            }
         }
     }
 
@@ -747,6 +781,102 @@ struct UnifiedFileViewer: View {
     /// Показан простой текст — не страница HTML и не оформленный Markdown: у него своя тема.
     private var showsPlainText: Bool {
         effectiveMode == .text && !showsHTMLPage && !(isMarkdownFile && markdownContent != nil)
+    }
+
+    // MARK: - Раскраска кода
+
+    /// Ключ раскраски: файл, текст и выбранный язык. Сменился — раскрасить заново.
+    private struct SyntaxRequest: Hashable {
+        let path: String?
+        let length: Int
+        let choice: ViewerSyntax.Choice
+    }
+
+    /// Раскрасить показанный текст. Ответ, опоздавший к другому файлу, отбрасывается.
+    private func recolor(_ text: String) async {
+        guard let path = targetItem?.path, text != Self.binaryNote else {
+            syntaxColoring = nil
+            return
+        }
+        let choice = syntaxChoice
+        let coloring = await Task.detached(priority: .userInitiated) {
+            ViewerSyntax.color(text: text, path: path, choice: choice)
+        }.value
+        guard !Task.isCancelled, targetItem?.path == path, syntaxChoice == choice else { return }
+        syntaxColoring = coloring
+    }
+
+    /// Вместо текста двоичного файла показана подсказка — её не раскрашивать.
+    private static var binaryNote: String { "(\(L("viewer.binaryFile")))\n\n" + L("viewer.useBinaryHint") }
+
+    /// Кнопка языка — у текста: маленького (с номерами строк) и большого (порциями).
+    /// У подсказки вместо двоичного файла её нет.
+    private var showsSyntaxButton: Bool {
+        guard showsPlainText else { return false }
+        if useFastPreview { return true }
+        guard let plainText else { return false }
+        return plainText != Self.binaryNote
+    }
+
+    /// Найденный язык показанного текста — для кнопки и её меню.
+    private var detectedSyntax: String? {
+        useFastPreview ? largeSyntaxLanguage : syntaxColoring?.language
+    }
+
+    private var syntaxButton: some View {
+        ProgramMenuButton(makeMenu: syntaxMenu) {
+            HStack(spacing: 4) {
+                Image(systemName: "curlybraces").font(.system(size: 11))
+                Text(ViewerSyntax.label(choice: syntaxChoice, detected: detectedSyntax))
+                    .font(.caption).lineLimit(1)
+                MenuChevron()
+            }
+            .frame(minHeight: 30)
+            .contentShape(Rectangle())
+        }
+        .fixedSize()
+        .help(L("viewer.syntax.tip"))
+    }
+
+    private func syntaxMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let found = syntaxChoice == .auto ? detectedSyntax : nil
+        let autoTitle = found.flatMap { SyntaxHighlighter.shared.name(of: $0) }
+            .map { String(format: L("viewer.syntax.autoDetected"), $0) } ?? L("viewer.syntax.auto")
+        menu.addStyledItem(title: autoTitle, symbolName: "wand.and.stars") { chooseSyntax(.auto) }
+        menu.items.last?.state = syntaxChoice == .auto ? .on : .off
+        menu.addStyledItem(title: L("viewer.syntax.off"), symbolName: "textformat") { chooseSyntax(.off) }
+        menu.items.last?.state = syntaxChoice == .off ? .on : .off
+        menu.addItem(.separator())
+
+        let chosen: String? = { if case .language(let id) = syntaxChoice { return id } else { return nil } }()
+        let all = SyntaxHighlighter.shared.languages
+        let names = Dictionary(all.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        let popular = ViewerSyntax.popular.compactMap { id in names[id].map { (id, $0) } }
+            .sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+        for (id, name) in popular {
+            menu.addChoiceItem(title: name, checked: chosen == id) { chooseSyntax(.language(id)) }
+        }
+        let more = NSMenu()
+        more.autoenablesItems = false
+        for (id, name) in all {
+            more.addChoiceItem(title: name, checked: chosen == id) { chooseSyntax(.language(id)) }
+        }
+        let moreItem = NSMenuItem(title: L("viewer.syntax.all"), action: nil, keyEquivalent: "")
+        moreItem.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: nil)
+        moreItem.submenu = more
+        menu.addItem(moreItem)
+        return menu
+    }
+
+    private func chooseSyntax(_ choice: ViewerSyntax.Choice) {
+        syntaxChoice = choice
+        if choice == .off {
+            syntaxColoring = nil
+            largeSyntaxLanguage = nil
+        }
+        returnFocusToPanel()
     }
 
     /// Тема текста: системная (как программа), светлая, тёмная, контрастная.
@@ -1111,7 +1241,10 @@ struct UnifiedFileViewer: View {
         Group {
             if useFastPreview {
                 FastTextPreview(filePath: fastPreviewFilePath, scrollJump: scrollJump, theme: textTheme,
-                                findTargets: findTargets) { path, name in
+                                findTargets: findTargets, syntaxChoice: syntaxChoice,
+                                onLanguage: { path, language in
+                                    if useFastPreview, fastPreviewFilePath == path { largeSyntaxLanguage = language }
+                                }) { path, name in
                     // Ответ опоздавшего файла — уже не про тот, что на экране.
                     if useFastPreview, fastPreviewFilePath == path { encoding = name }
                     // Текст большого файла приезжает позже вида: искать в нём можно только теперь.
@@ -1121,7 +1254,12 @@ struct UnifiedFileViewer: View {
                 // Не список строк SwiftUI: тот на длинных строках проседал и отставал от
                 // трекпада — см. NumberedTextView.
                 NumberedTextPreview(text: plainText, scrollJump: scrollJump, theme: textTheme,
-                                    findTargets: findTargets)
+                                    findTargets: findTargets, coloring: syntaxColoring)
+                    // Раскраска — вне главного потока; текст виден сразу, цвета приходят следом.
+                    .task(id: SyntaxRequest(path: targetItem?.path, length: plainText.utf16.count,
+                                            choice: syntaxChoice)) {
+                        await recolor(plainText)
+                    }
             } else if !isLoading {
                 Text(L("viewer.emptyFile"))
                     .foregroundStyle(.secondary)
@@ -2484,6 +2622,10 @@ struct UnifiedFileViewer: View {
         if let item = targetItem, !item.isDirectory,
            fileCategory(extension: item.fileExtension) == .image {
             PhotoInfoView(path: item.path)
+        } else if let item = targetItem, !item.isDirectory,
+                  MediaInfo.isMediaFile(name: (item.path as NSString).lastPathComponent) {
+            // Видео и звук — дорожки, кодеки и метки, как в MediaInfo.
+            MediaInfoView(path: item.path)
         } else {
             genericInfoContent
         }
@@ -2540,6 +2682,10 @@ struct UnifiedFileViewer: View {
         djvuReader = nil
         mediaPlayer?.pause()
         mediaPlayer = nil
+        showMediaInfo = false
+        syntaxChoice = .auto
+        syntaxColoring = nil
+        largeSyntaxLanguage = nil
         folderEntries = []
         folderCount = 0
         folderSize = 0
@@ -3543,6 +3689,10 @@ private struct FastTextPreview: NSViewRepresentable {
     var theme: TextTheme = .system
     /// Поиск по тексту просмотра: вид кладёт сюда себя и свою подачу порций.
     var findTargets: ViewerFindTargets? = nil
+    /// Язык раскраски с кнопки языка.
+    var syntaxChoice: ViewerSyntax.Choice = .auto
+    /// Язык найден по первой порции: путь файла и язык — для кнопки языка. На главном потоке.
+    var onLanguage: ((String, String?) -> Void)? = nil
     /// Файл прочитан: его путь и название кодировки — для строки над текстом. На главном потоке.
     var onEncoding: ((String, String) -> Void)? = nil
 
@@ -3551,6 +3701,8 @@ private struct FastTextPreview: NSViewRepresentable {
         let jump = ScrollJumpLink()
         /// Порции текста и «Показать дальше» (ChunkedTextFeeder).
         let feeder = ChunkedTextFeeder()
+        /// Раскраска показанных порций (ChunkedTextColoring).
+        let coloring = ChunkedTextColoring()
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
@@ -3581,6 +3733,11 @@ private struct FastTextPreview: NSViewRepresentable {
         scrollView.applyTextTheme(theme)
         tv.delegate = context.coordinator.feeder
         context.coordinator.feeder.textView = tv
+        let coloring = context.coordinator.coloring
+        coloring.textView = tv
+        coloring.setTheme(theme)
+        coloring.onLanguage = onLanguage
+        context.coordinator.feeder.coloring = coloring
         findTargets?.text = tv
         findTargets?.feeder = context.coordinator.feeder
         loadFile(into: tv, context: context)
@@ -3590,15 +3747,22 @@ private struct FastTextPreview: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         nsView.applyTextTheme(theme)
+        let coloring = context.coordinator.coloring
+        coloring.onLanguage = onLanguage
+        coloring.setTheme(theme)
         guard let tv = nsView.documentView as? NSTextView else { return }
         if context.coordinator.loadedPath != filePath {
             loadFile(into: tv, context: context)
+        } else {
+            coloring.setChoice(syntaxChoice)
         }
     }
 
     private func loadFile(into tv: NSTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.loadedPath = filePath
+        // Цвета прежнего файла, ещё не досчитанные, на новый не лягут.
+        coordinator.coloring.prepare(path: filePath, choice: syntaxChoice)
         guard !filePath.isEmpty else {
             coordinator.feeder.showPlain("")
             return

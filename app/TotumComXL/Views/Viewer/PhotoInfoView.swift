@@ -11,11 +11,6 @@ struct PhotoInfoView: View {
 
     @State private var info = PhotoMetadataService.Info()
     @State private var isLoading = true
-    @State private var copied = false
-    @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
-    private var accent: Color {
-        PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple)
-    }
 
     var body: some View {
         ScrollView {
@@ -50,7 +45,7 @@ struct PhotoInfoView: View {
                         }
                     }
                     if let coordinate = info.coordinate {
-                        map(coordinate)
+                        PlaceMapView(coordinate: coordinate, name: (path as NSString).lastPathComponent)
                     }
                     HStack {
                         Button(L("metadata.clean.button")) {
@@ -83,39 +78,6 @@ struct PhotoInfoView: View {
         .onChange(of: path) { _ in load() }
     }
 
-    @ViewBuilder
-    private func map(_ coordinate: CLLocationCoordinate2D) -> some View {
-        // A map rather than two numbers: "-22.906800, -43.172900" is a place nobody can picture,
-        // and the whole point of the line is knowing where the picture was taken.
-        Map(initialPosition: .region(MKCoordinateRegion(
-            center: coordinate,
-            span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)))) {
-                Marker("", coordinate: coordinate)
-                    .tint(accent)
-            }
-            .frame(height: 220)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-
-        HStack(spacing: 8) {
-            Button(L("exif.openInMaps")) {
-                let place = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
-                place.name = (path as NSString).lastPathComponent
-                place.openInMaps()
-            }
-            Button(copied ? L("ocr.dialog.copied") : L("exif.copyCoordinates")) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(PhotoMetadataService.format(coordinate),
-                                               forType: .string)
-                copied = true
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 900_000_000)
-                    copied = false
-                }
-            }
-            Spacer()
-        }
-    }
-
     /// Reading the header of a 60-megapixel photograph is quick, but it is still a file read —
     /// and the viewer must never wait on one.
     private func load() {
@@ -128,6 +90,49 @@ struct PhotoInfoView: View {
                 info = found
                 isLoading = false
             }
+        }
+    }
+}
+
+/// Где снято — картой, а не двумя числами: «-22.906800, -43.172900» — место, которое никто
+/// не представит. Под картой «Открыть в Картах» и «Скопировать координаты». Общая для
+/// сведений о снимке и о видео.
+struct PlaceMapView: View {
+    let coordinate: CLLocationCoordinate2D
+    let name: String
+
+    @State private var copied = false
+    @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
+    private var accent: Color {
+        PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple)
+    }
+
+    var body: some View {
+        Map(initialPosition: .region(MKCoordinateRegion(
+            center: coordinate,
+            span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)))) {
+                Marker("", coordinate: coordinate)
+                    .tint(accent)
+            }
+            .frame(height: 220)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+        HStack(spacing: 8) {
+            Button(L("exif.openInMaps")) {
+                let place = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+                place.name = name
+                place.openInMaps()
+            }
+            Button(copied ? L("ocr.dialog.copied") : L("exif.copyCoordinates")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(PhotoMetadataService.format(coordinate), forType: .string)
+                copied = true
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    copied = false
+                }
+            }
+            Spacer()
         }
     }
 }

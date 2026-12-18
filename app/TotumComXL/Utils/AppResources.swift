@@ -211,6 +211,8 @@ enum AppResources {
                      "monaco/vs/nls.messages.ru.js",
                      // Без модулей языков весь текст в редакторе одного цвета — тоже молча.
                      "monaco/vs/basic-languages/python/python.js", "monaco/vs/language/json/jsonMode.js",
+                     // Без движка раскраски код в просмотре одного цвета — тоже молча.
+                     "highlight/highlight.min.js", "highlight/languages/swift.min.js",
                      "DefaultCursorMask.png", "cloud-box.png"]
         print("набор ресурсов: \(bundle.bundleURL.path)")
         guard found else {

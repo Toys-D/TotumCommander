@@ -16,6 +16,21 @@ final class ThumbnailGridTests: XCTestCase {
         XCTAssertEqual(grid.previewSide(cell: NSSize(width: 130, height: 130)), 83)
     }
 
+    /// Имя в две строки, как в Finder: когда высоту не задают строки, клетка не ниже картинки
+    /// с местом под две строки имени.
+    func test_автоКлеткаВышеПодДвеСтрокиИмени() {
+        let auto = ThumbnailGrid(columns: 0, rows: 0, size: 100, gap: 4, nameRoom: 60)
+        XCTAssertEqual(auto.cell(visible: NSSize(width: 700, height: 500)), NSSize(width: 100, height: 124))
+        let columns = ThumbnailGrid(columns: 4, rows: 0, size: 100, gap: 4, nameRoom: 60)
+        XCTAssertEqual(columns.cell(visible: NSSize(width: 408, height: 600)), NSSize(width: 97, height: 122))
+        // Места и так хватает — клетка квадратная.
+        XCTAssertEqual(ThumbnailGrid(columns: 0, rows: 0, size: 300, gap: 4, nameRoom: 60)
+            .cell(visible: NSSize(width: 700, height: 500)), NSSize(width: 300, height: 300))
+        // Высоту задали строки — она и остаётся.
+        let rows = ThumbnailGrid(columns: 0, rows: 3, size: 100, gap: 4, nameRoom: 60)
+        XCTAssertEqual(rows.cell(visible: NSSize(width: 700, height: 600)), NSSize(width: 100, height: 194))
+    }
+
     /// Четыре столбца — клетки делят ширину между собой; высота та же, что ширина.
     func test_столбцыДелятШирину() {
         let grid = ThumbnailGrid(columns: 4, rows: 0, size: 100, gap: 4)

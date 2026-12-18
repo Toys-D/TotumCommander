@@ -100,7 +100,7 @@ enum PrintService {
         case .markdown:
             guard let source = readText(path) else { return nil }
             return MarkdownStyler.render(source, baseFont: .systemFont(ofSize: 11),
-                                          ink: .black, link: .systemBlue) ?? plainText(source)
+                                          ink: .black, link: .systemBlue, codeTheme: .light) ?? plainText(source)
         case .text:
             return readText(path).map(plainText)
         default:

@@ -27,6 +27,10 @@ final class NumberedTextView: NSTextView {
     private(set) var lineStarts: [Int] = [0]
     /// Что показано — чтобы не перекладывать тот же текст при каждом обновлении SwiftUI.
     private(set) var shownText = ""
+    /// Отпечаток показанного: раскраска кладётся, только если сделана для этого же текста.
+    private(set) var shownHash = "".hashValue
+    /// Какая раскраска лежит сейчас: та же при том же оформлении второй раз не кладётся.
+    private var appliedColoring: (coloring: ViewerSyntax.Coloring, theme: TextTheme)?
 
     /// Прокрутка с этим видом внутри. Раскладка TextKit 1 без сплошной вёрстки: считается
     /// только то, что видно, — как в просмотрщике больших файлов.
@@ -76,6 +80,8 @@ final class NumberedTextView: NSTextView {
 
     func show(_ text: String) {
         shownText = text
+        shownHash = text.hashValue
+        appliedColoring = nil
         let style = NSMutableParagraphStyle()
         style.paragraphSpacing = Self.lineGap
         textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
@@ -87,6 +93,20 @@ final class NumberedTextView: NSTextView {
         setSelectedRange(NSRange(location: 0, length: 0))
         scroll(.zero)
         needsDisplay = true
+    }
+
+    /// Раскраска кода (ViewerSyntax): свои цвета у каждой темы текста. nil — текст одним цветом.
+    func applyColoring(_ coloring: ViewerSyntax.Coloring?, theme: TextTheme) {
+        guard let storage = textStorage else { return }
+        if let coloring, coloring.textHash == shownHash {
+            if let applied = appliedColoring, applied.coloring == coloring, applied.theme == theme { return }
+            SyntaxPalette.apply(coloring.spans, to: storage, theme: theme, base: .textColor)
+            appliedColoring = (coloring, theme)
+        } else if appliedColoring != nil {
+            storage.addAttribute(.foregroundColor, value: NSColor.textColor,
+                                 range: NSRange(location: 0, length: storage.length))
+            appliedColoring = nil
+        }
     }
 
     override var textContainerOrigin: NSPoint {
@@ -196,6 +216,8 @@ struct NumberedTextPreview: NSViewRepresentable {
     var theme: TextTheme = .system
     /// Поиск по тексту просмотра: вид кладёт сюда себя.
     var findTargets: ViewerFindTargets? = nil
+    /// Раскраска кода; nil — одним цветом.
+    var coloring: ViewerSyntax.Coloring? = nil
 
     func makeCoordinator() -> ScrollJumpLink { ScrollJumpLink() }
 
@@ -203,6 +225,7 @@ struct NumberedTextPreview: NSViewRepresentable {
         let scroll = NumberedTextView.makeScrollView()
         scroll.applyTextTheme(theme)
         (scroll.documentView as? NumberedTextView)?.show(text)
+        (scroll.documentView as? NumberedTextView)?.applyColoring(coloring, theme: theme)
         findTargets?.text = scroll.documentView as? NSTextView
         findTargets?.feeder = nil
         context.coordinator.attach(scrollJump, to: scroll)
@@ -215,7 +238,8 @@ struct NumberedTextPreview: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         scroll.applyTextTheme(theme)
-        guard let view = scroll.documentView as? NumberedTextView, view.shownText != text else { return }
-        view.show(text)
+        guard let view = scroll.documentView as? NumberedTextView else { return }
+        if view.shownText != text { view.show(text) }
+        view.applyColoring(coloring, theme: theme)
     }
 }

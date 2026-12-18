@@ -35,6 +35,9 @@ LIC="$OUT/Contents/Resources/Licenses"
 mkdir -p "$LIC"
 cp LICENSE "$LIC/LICENSE-Totum-Commander.txt"
 cp third_party/minizip-ng/LICENSE "$LIC/LICENSE-minizip-ng.txt" 2>/dev/null || true
+# highlight.js — раскраска кода в просмотре (BSD-3): текст лицензии обязан идти с программой.
+cp app/TotumComXL/highlight/LICENSE "$LIC/LICENSE-highlight.js.txt" \
+    || { echo "No highlight.js licence text — not shipping"; exit 1; }
 mv "$OUT/Contents/Resources/LICENSE-rclone.txt" "$LIC/LICENSE-rclone.txt" 2>/dev/null || true
 mv "$OUT/Contents/Resources/LICENSE-ffmpeg.txt" "$LIC/LICENSE-ffmpeg.txt" 2>/dev/null || true
 for pair in ghostscript:LICENSE djvulibre:COPYING libarchive:COPYING libssh2:COPYING \
@@ -60,7 +63,7 @@ Totum Commander $VERSION — GNU GPL v3 (LICENSE-Totum-Commander.txt).
 Bundled: rclone (MIT), FFmpeg 9.0.2 audio decoders (LGPL v2.1+; unmodified source https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz,
 built by scripts/fetch-ffmpeg.sh), Ghostscript (AGPL v3), DjVuLibre (GPL v2+), ntfs-3g (GPL v2+),
 libarchive (BSD), minizip-ng (zlib), libssh2 (BSD), OpenSSL (Apache 2.0), zstd, lz4, xz,
-libjpeg-turbo, libb2. Source of the program: https://github.com/Toys-D/TotumCommander
+libjpeg-turbo, libb2, highlight.js 11.13.0 (BSD-3-Clause). Source of the program: https://github.com/Toys-D/TotumCommander
 EOF
 
 # Ghostscript встраивается только если он есть на машине сборки (launch.sh), а его нет —

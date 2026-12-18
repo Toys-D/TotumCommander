@@ -384,6 +384,25 @@ final class MonacoEditorController: NSObject, WKScriptMessageHandler, WKNavigati
         if name == "makefile" || name == "gnumakefile" { return "makefile" }
         if name.hasSuffix(".d.ts") { return "typescript" }
 
-        return extensionToMonacoLanguage[ext] ?? "plaintext"
+        if let known = extensionToMonacoLanguage[ext] { return known }
+        // Без расширения или с незнакомым — то же, что у раскраски в просмотре: имя файла
+        // (.zshrc, Gemfile) и первая строка (#!/usr/bin/env python3, <?php).
+        if let id = CodeLanguage.fromName(name), let monaco = CodeLanguage.monacoID(for: id) {
+            return monaco
+        }
+        if CodeLanguage.mayGuess(path: path), let head = firstLines(of: path),
+           let id = CodeLanguage.fromFirstLines(head), let monaco = CodeLanguage.monacoID(for: id) {
+            return monaco
+        }
+        return "plaintext"
+    }
+
+    /// Начало файла — только если он здесь, на диске: заглушку облака чтение заставило бы
+    /// качаться, а редактор ждал бы её на главном потоке.
+    private static func firstLines(of path: String) -> String? {
+        guard !CloudAppStatus.isDataless(path), let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 1024), !data.isEmpty else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 }

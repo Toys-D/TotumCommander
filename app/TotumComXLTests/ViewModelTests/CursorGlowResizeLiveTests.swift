@@ -73,9 +73,19 @@ final class CursorGlowResizeLiveTests: XCTestCase {
     }
 
     /// Курсор на `index`, окно `from` → `to`: свечение под клеткой курсора до и после.
+    /// `underName` — в «Эскизах» свечение, как в Finder, лежит не на всю клетку, а под строками
+    /// имени: внутри клетки курсора, в её нижней половине.
     private func glowFollows<T: NSCollectionView>(_ type: T.Type, mode: ViewMode, index: Int,
-                                                  from: NSSize, to: NSSize,
+                                                  from: NSSize, to: NSSize, underName: Bool = false,
                                                   glow: (T) -> NSRect?) throws {
+        func check(_ shown: NSRect?, cell: NSRect, flipped: Bool, _ message: String) {
+            guard underName else { XCTAssertEqual(shown, cell, message); return }
+            guard let shown else { XCTFail(message + ": свечения нет"); return }
+            XCTAssertTrue(cell.contains(shown), message + ": \(shown) не внутри клетки \(cell)")
+            XCTAssertLessThan(shown.height, cell.height / 2, message + ": свечение — только под именем")
+            let lower = flipped ? shown.midY > cell.midY : shown.midY < cell.midY
+            XCTAssertTrue(lower, message + ": свечение в нижней половине клетки, под именем")
+        }
         window.setContentSize(from)
         models[0].viewMode = mode
         settle()
@@ -83,7 +93,7 @@ final class CursorGlowResizeLiveTests: XCTestCase {
         settle()
         let list = try XCTUnwrap(find(type, in: split.leftPanelVC.view), "список не найден")
         let before = list.frameForItem(at: index)
-        XCTAssertEqual(glow(list), before, "до растягивания свечение под курсором")
+        check(glow(list), cell: before, flipped: list.isFlipped, "до растягивания свечение под курсором")
 
         window.setContentSize(to)
         settle()
@@ -93,12 +103,13 @@ final class CursorGlowResizeLiveTests: XCTestCase {
         list.layoutSubtreeIfNeeded()
         let after = list.frameForItem(at: index)
         XCTAssertNotEqual(after, before, "клетка курсора должна переехать — иначе проверка ничего не проверяет")
-        XCTAssertEqual(glow(list), after, "после растягивания свечение там же, где клетка курсора")
+        check(glow(list), cell: after, flipped: list.isFlipped, "после растягивания свечение там же, где клетка курсора")
     }
 
     func test_значки_растянулиВширь_свечениеНаКлеткеКурсора() throws {
         try glowFollows(ThumbnailsCollectionView.self, mode: .thumbnails, index: 9,
-                        from: NSSize(width: 800, height: 600), to: NSSize(width: 1500, height: 600)) {
+                        from: NSSize(width: 800, height: 600), to: NSSize(width: 1500, height: 600),
+                        underName: true) {
             $0.cursorGlowFrame
         }
     }

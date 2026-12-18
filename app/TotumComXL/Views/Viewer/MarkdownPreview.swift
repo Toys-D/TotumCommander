@@ -22,6 +22,8 @@ enum MarkdownStyler {
         var rule: NSColor = .separatorColor
         var codeBackground: NSColor = NSColor.textColor.withAlphaComponent(0.06)
         var headerFill: NSColor = NSColor.textColor.withAlphaComponent(0.08)
+        /// Цвета раскраски блоков кода: на экране — за темой, на бумаге — светлые.
+        var codeTheme: TextTheme = .system
 
         /// Во сколько раз заголовок крупнее обычного текста. Шестой — уже мельче основного:
         /// так он и задуман, это подпись, а не заголовок.
@@ -44,11 +46,13 @@ enum MarkdownStyler {
 
     /// Разобрать и оформить за один проход — то, что просмотрщик зовёт вне главного потока.
     static func render(_ markdown: String, baseFont: NSFont = .systemFont(ofSize: 13),
-                       ink: NSColor = .textColor, link: NSColor = .linkColor) -> NSAttributedString? {
+                       ink: NSColor = .textColor, link: NSColor = .linkColor,
+                       codeTheme: TextTheme = .system) -> NSAttributedString? {
         var look = Look()
         look.base = baseFont
         look.ink = ink
         look.link = link
+        look.codeTheme = codeTheme
         return render(markdown, look: look)
     }
 
@@ -66,6 +70,8 @@ enum MarkdownStyler {
         var codeBlocks: [Int: NSTextBlock] = [:]
         var lastBlockID: Int?
         var lastItemID: Int?
+        /// Где в готовом тексте лежит каждый блок кода и на каком он языке — раскрасить в конце.
+        var code: [(id: Int, range: NSRange, language: String?)] = []
 
         for run in parsed.runs {
             var text = String(parsed[run.range].characters)
@@ -113,9 +119,34 @@ enum MarkdownStyler {
                 attributes[.link] = url
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
+            if block.isCode, let id = block.codeIdentity {
+                let range = NSRange(location: out.length, length: (text as NSString).length)
+                if let last = code.last, last.id == id {
+                    code[code.count - 1].range = NSUnionRange(last.range, range)
+                } else {
+                    code.append((id, range, block.codeLanguage))
+                }
+            }
             out.append(NSAttributedString(string: text, attributes: attributes))
         }
+        colorCode(code, in: out, theme: look.codeTheme)
         return out
+    }
+
+    /// Раскрасить блоки кода. Язык — из подписи после ```; без подписи движок угадывает, но
+    /// строже, чем в просмотре файла: в блоке без языка чаще дерево папок или вывод программы.
+    private static func colorCode(_ blocks: [(id: Int, range: NSRange, language: String?)],
+                                  in out: NSMutableAttributedString, theme: TextTheme) {
+        for block in blocks where block.range.length > 0 && NSMaxRange(block.range) <= out.length {
+            let source = (out.string as NSString).substring(with: block.range)
+            let hint = block.language?.split(separator: " ").first.map(String.init)
+            let language = hint.flatMap { SyntaxHighlighter.shared.canonical($0) }
+                ?? (hint == nil ? SyntaxHighlighter.shared.guess(source, minimumRelevance: 15) : nil)
+            guard let language, let result = SyntaxHighlighter.shared.highlight(source, language: language)
+            else { continue }
+            SyntaxPalette.apply(result.spans, to: out, theme: theme, base: nil,
+                                offset: block.range.location, within: block.range)
+        }
     }
 
     // MARK: - Что это за кусок документа
@@ -127,6 +158,8 @@ enum MarkdownStyler {
         var quoteDepth = 0
         var isCode = false
         var codeIdentity: Int?
+        /// Язык после ``` — «swift», «py», «sh».
+        var codeLanguage: String?
         var isThematicBreak = false
         var listItemIdentity: Int?
         var listOrdinal: Int?
@@ -167,9 +200,10 @@ enum MarkdownStyler {
                     }
                 case .blockQuote:
                     quoteDepth += 1
-                case .codeBlock:
+                case .codeBlock(let hint):
                     isCode = true
                     codeIdentity = component.identity
+                    codeLanguage = hint
                 case .thematicBreak:
                     isThematicBreak = true
                 case .table(let columns):

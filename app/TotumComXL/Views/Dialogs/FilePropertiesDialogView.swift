@@ -16,6 +16,10 @@ struct FilePropertiesInfoRow: Identifiable {
 @MainActor
 final class FilePropertiesInfo: ObservableObject {
     @Published var rows: [FilePropertiesInfoRow]
+    /// Сведения о видео или звуке: дорожки, кодеки, метки. Читаются после открытия окна.
+    @Published var media: MediaInfoReport?
+    /// Сведения о дорожках ещё читаются — окно уже открыто и говорит об этом.
+    @Published var mediaPending = false
     init(rows: [FilePropertiesInfoRow]) { self.rows = rows }
 }
 
@@ -81,6 +85,7 @@ struct FilePropertiesDialogView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     infoCard
+                    mediaCards
                     if input.isDirectory {
                         pictureCard
                     }
@@ -113,6 +118,35 @@ struct FilePropertiesDialogView: View {
                         .multilineTextAlignment(.trailing)
                         .textSelection(.enabled)
                 }
+            }
+        }
+    }
+
+    // MARK: - Video and audio
+
+    /// Видео и звук: те же разделы, что в просмотре по кнопке «Сведения».
+    @ViewBuilder
+    private var mediaCards: some View {
+        if info.mediaPending {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(L("mediainfo.properties.loading"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.leading, 2)
+        } else if let media = info.media {
+            VStack(alignment: .leading, spacing: 8) {
+                if let note = media.note {
+                    Text(note)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 2)
+                }
+                // «Общее» здесь без строк, которые карточка сверху уже показала.
+                MediaInfoSectionsView(report: media.withoutFileFacts, style: .dialog)
             }
         }
     }

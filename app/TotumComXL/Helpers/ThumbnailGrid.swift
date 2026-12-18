@@ -14,6 +14,9 @@ struct ThumbnailGrid: Equatable {
     var size: CGFloat
     /// Промежуток между клетками, по горизонтали и по вертикали.
     var gap: CGFloat
+    /// Сколько нужно под картинкой для двух строк имени (ThumbnailCellLayout.nameRoom). Когда
+    /// высоту не задают строки, клетка не ниже картинки с этим местом — выше ширины, как в Finder.
+    var nameRoom: CGFloat = 0
 
     /// Без точек в именах: за ключами с точкой наблюдение настроек не следит.
     static let columnsKey = "thumbnailColumns"
@@ -34,7 +37,8 @@ struct ThumbnailGrid: Equatable {
     /// Размер клетки при этой видимой части списка.
     func cell(visible: NSSize) -> NSSize {
         let width = Self.share(of: visible.width, count: columns, gap: gap) ?? size
-        let height = Self.share(of: visible.height, count: rows, gap: gap) ?? width
+        let height = Self.share(of: visible.height, count: rows, gap: gap)
+            ?? (nameRoom > 0 ? max(width, (width * 0.64).rounded() + nameRoom) : width)
         return NSSize(width: width, height: height)
     }
 

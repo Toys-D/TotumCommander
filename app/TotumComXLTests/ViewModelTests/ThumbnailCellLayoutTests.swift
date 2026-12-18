@@ -21,6 +21,52 @@ final class ThumbnailCellLayoutTests: XCTestCase {
                              ThumbnailCellLayout.nameHeight(font: font))
     }
 
+    /// Две строки имени — когда под картинкой на них есть место; иначе одна.
+    func test_строкИмени() {
+        let font = NSFont.systemFont(ofSize: 16)
+        let line = ThumbnailCellLayout.nameHeight(font: font)
+        // «Авто»: клетка под картинку и место под две строки — влезают.
+        let room = ThumbnailCellLayout.nameRoom(previewSize: 64, font: font)
+        XCTAssertEqual(ThumbnailCellLayout.nameLines(cellHeight: 64 + room, previewSize: 64, font: font), 2)
+        XCTAssertEqual(room, ThumbnailCellLayout.restGap(previewSize: 64) + line * 2
+                       + ThumbnailCellLayout.minimumTopInset * 2)
+        // Квадрат 100 при шрифте 16 — только одна.
+        XCTAssertEqual(ThumbnailCellLayout.nameLines(cellHeight: 100, previewSize: 64, font: font), 1)
+        XCTAssertEqual(ThumbnailCellLayout.nameLines(cellHeight: 0, previewSize: 64, font: font), 2,
+                       "до разметки — две")
+    }
+
+    /// Плашка под именем — по самой широкой строке, по середине поля и от его верха.
+    func test_плашкаИмени() throws {
+        let label = NSRect(x: 4, y: 10, width: 112, height: 40)
+        let pill = try XCTUnwrap(ThumbnailCellLayout.namePill(labelFrame: label, lineWidths: [60, 80],
+                                                              textHeight: 36, cellWidth: 120))
+        XCTAssertEqual(pill.width, 80 + ThumbnailCellLayout.namePadX * 2)
+        XCTAssertEqual(pill.midX, label.midX, accuracy: 1)
+        XCTAssertEqual(pill.maxY, label.maxY + ThumbnailCellLayout.namePadY, accuracy: 1)
+        XCTAssertEqual(pill.height, 36 + ThumbnailCellLayout.namePadY * 2, accuracy: 1)
+        // Длинная строка — плашка не шире клетки.
+        let wide = try XCTUnwrap(ThumbnailCellLayout.namePill(labelFrame: label, lineWidths: [200],
+                                                              textHeight: 18, cellWidth: 120))
+        XCTAssertLessThanOrEqual(wide.width, 118)
+        XCTAssertNil(ThumbnailCellLayout.namePill(labelFrame: label, lineWidths: [], textHeight: 18, cellWidth: 120))
+    }
+
+    /// Подложка под картинкой растёт вместе с подъёмом под курсором.
+    func test_подложкаКартинки() {
+        let icon = NSRect(x: 18, y: 40, width: 64, height: 64)
+        let rest = ThumbnailCellLayout.iconBacking(iconFrame: icon, liftScale: 1)
+        let lifted = ThumbnailCellLayout.iconBacking(iconFrame: icon, liftScale: 1.3)
+        XCTAssertTrue(rest.contains(icon))
+        XCTAssertEqual(rest.midX, icon.midX, accuracy: 1)
+        XCTAssertEqual(lifted.width - rest.width, 64 * 0.3, accuracy: 1.5)
+        // Под курсором значок вырос почти до края клетки — подложка за край не выходит.
+        let cell = NSRect(x: 0, y: 0, width: 100, height: 110)
+        let clamped = ThumbnailCellLayout.iconBacking(iconFrame: NSRect(x: 18, y: 40, width: 64, height: 64),
+                                                      liftScale: 1.4, within: cell)
+        XCTAssertTrue(cell.contains(clamped))
+    }
+
     /// Пустое место делится пополам: сверху ровно столько же, сколько снизу.
     func test_содержимоеСтоитВСередине() {
         let cell: CGFloat = 210
@@ -105,16 +151,19 @@ final class ThumbnailAppearanceTokenTests: XCTestCase {
 /// Под курсором значок увеличивается — имя под ним опускается и на значок не наезжает.
 final class ThumbnailNameBelowLiftTests: XCTestCase {
 
+    /// Без подъёма — подложка картинки и ещё зазор: плашка имени подложки не касается.
     func test_безПодъёма_обычныйЗазор() {
-        XCTAssertEqual(ThumbnailCellLayout.nameGap(previewSize: 100, liftScale: 1), ThumbnailCellLayout.iconToName)
-        XCTAssertEqual(ThumbnailCellLayout.nameGap(previewSize: 100, liftScale: 0.8), ThumbnailCellLayout.iconToName,
+        let rest = ThumbnailCellLayout.restGap(previewSize: 100)
+        XCTAssertEqual(rest, ThumbnailCellLayout.iconPad(previewSize: 100) + ThumbnailCellLayout.iconToName)
+        XCTAssertEqual(ThumbnailCellLayout.nameGap(previewSize: 100, liftScale: 1), rest)
+        XCTAssertEqual(ThumbnailCellLayout.nameGap(previewSize: 100, liftScale: 0.8), rest,
                        "ближе обычного не подходит")
     }
 
     func test_поднятыйЗначок_имяОпускаетсяНаСтолькоЖе() {
         // Значок растёт от середины: вниз он вылезает на половину прибавки.
         XCTAssertEqual(ThumbnailCellLayout.nameGap(previewSize: 100, liftScale: 1.4),
-                       ThumbnailCellLayout.iconToName + 20, accuracy: 0.01)
+                       ThumbnailCellLayout.restGap(previewSize: 100) + 20, accuracy: 0.01)
     }
 
     @MainActor

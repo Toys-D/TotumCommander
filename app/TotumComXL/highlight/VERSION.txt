@@ -1,0 +1,3 @@
+highlight.js 11.13.0 — @highlightjs/cdn-assets (registry.npmjs.org), BSD-3-Clause.
+Пакет: cdn-assets-11.13.0.tgz, sha512-MLjGCvvXhQmBPuCFA0UWl7FGwL8mAsHASG6XJ2PdEq2ZGy/bVwEZRejnUIWzvfbtxUFR0ULNYU0jaw6pHjYJPg==
+Взяты highlight.min.js и languages/*.min.js без изменений.

@@ -383,8 +383,12 @@ struct FileListThumbnailsView: NSViewRepresentable {
         /// Из разметки (`fromLayout`) новая картинка перезагружает ячейки не сразу, а следующим
         /// ходом — посреди разметки перезагружать список нельзя.
         func applyGeometry(visible: NSSize, fromLayout: Bool = false) {
+            // Под картинкой — две строки имени, как в Finder: клетка выше, чем шире.
             let grid = ThumbnailGrid(columns: parent.columns, rows: parent.rows,
-                                     size: parent.cellSize, gap: parent.cellGap)
+                                     size: parent.cellSize, gap: parent.cellGap,
+                                     nameRoom: ThumbnailCellLayout.nameRoom(
+                                        previewSize: parent.previewSize,
+                                        font: PanelAppearanceSettings.resolvedListFont()))
             let newCell = grid.cell(visible: visible)
             if let layout = collectionView?.collectionViewLayout as? NSCollectionViewFlowLayout,
                layout.itemSize != newCell || layout.minimumInteritemSpacing != grid.gap
@@ -674,7 +678,8 @@ struct FileListThumbnailsView: NSViewRepresentable {
             // preview alive — it was removed once as "pointless" and the preview died with it.
             cv.needsDisplay = true
             cv.cursorGlowBlur = parent.cursorBlur
-            cv.cursorGlowCorner = parent.cursorCorner
+            // Свечение лежит под строками имени — скругление не меньше, чем у плашки имени.
+            cv.cursorGlowCorner = max(parent.cursorCorner, ThumbnailCellLayout.nameCorner)
             // Full cell, centred, no offset — size/offset/anchor are deliberately fixed here
             // (they only make sense for the row-shaped brief/detailed cursors).
             cv.cursorGlowHeightFraction = 1
@@ -684,8 +689,7 @@ struct FileListThumbnailsView: NSViewRepresentable {
             cv.cursorGlowAnchorX = 0.5
             cv.cursorGlowAnchorY = 0.5
             cv.cursorGlowColor = parent.cursorBackgroundColor ?? .selectedContentBackgroundColor
-            let idx = parent.viewModel.cursorIndex
-            if parent.cursorBeauty, parent.isActive, let frame = cursorCellFrame(in: cv) {
+            if parent.cursorBeauty, parent.isActive, let frame = cursorGlowRect(in: cv) {
                 cv.cursorGlowFrame = frame
             } else {
                 cv.cursorGlowFrame = nil
@@ -697,8 +701,18 @@ struct FileListThumbnailsView: NSViewRepresentable {
         /// прокрутке, а лишняя перерисовка там ни к чему.
         func cursorGlowAfterLayout() {
             guard let cv = collectionView, let shown = cv.cursorGlowFrame,
-                  let frame = cursorCellFrame(in: cv), frame != shown else { return }
+                  let frame = cursorGlowRect(in: cv), frame != shown else { return }
             cv.cursorGlowFrame = frame
+        }
+
+        /// Где светится курсор: как в Finder — под строками имени (плашка клетки). Клетки ещё
+        /// нет на экране — по всей клетке: свечение там всё равно не видно, а придёт клетка —
+        /// она сама скажет, где её плашка (onCursorPillMoved).
+        private func cursorGlowRect(in cv: NSCollectionView) -> NSRect? {
+            guard let frame = cursorCellFrame(in: cv) else { return nil }
+            let path = IndexPath(item: parent.viewModel.cursorIndex, section: 0)
+            guard let view = cv.item(at: path)?.view as? ThumbnailItemView else { return frame }
+            return view.namePillRect.map { view.convert($0, to: cv) } ?? frame
         }
 
         /// Где сейчас клетка курсора. Count берётся у САМОГО списка, не у модели: при смене
@@ -795,6 +809,9 @@ struct FileListThumbnailsView: NSViewRepresentable {
                     expectedCount: self.parent.viewModel.items.count)
             }
 
+            (cell.view as? ThumbnailItemView)?.onCursorPillMoved = { [weak self] in
+                self?.cursorGlowAfterLayout()
+            }
             cell.configure(
                 item: model,
                 git: parent.viewModel.gitByPath[model.path],
@@ -1400,19 +1417,75 @@ enum ThumbnailCellLayout {
     /// Зазор между картинкой и именем.
     static let iconToName: CGFloat = 4
 
-    /// Высота под имя. По умолчанию одна строка: имя здесь именно в одну строку и
-    /// обрезается многоточием (стиль абзаца — .byTruncatingTail), поэтому запас на вторую
-    /// строку просто поднял бы содержимое выше середины на полстроки.
+    /// Высота под имя в `lines` строк.
     static func nameHeight(font: NSFont, lines: Int = 1) -> CGFloat {
         let line = (font.ascender - font.descender + font.leading).rounded(.up)
         return max(line, 1) * CGFloat(max(lines, 1))
+    }
+
+    /// Сколько строк у имени: две, как в Finder (ThumbnailNameLines), — если в клетке под
+    /// картинкой на них есть место; в мелкой клетке одна, чтобы имя не лезло на соседний ряд.
+    /// Место считается одно на все клетки — значки в ряду стоят ровно, какое бы ни было имя.
+    static func nameLines(cellHeight: CGFloat, previewSize: CGFloat, font: NSFont) -> Int {
+        cellHeight <= 0 || previewSize + nameRoom(previewSize: previewSize, font: font) <= cellHeight ? 2 : 1
+    }
+
+    /// Сколько нужно клетке под картинкой для двух строк имени: зазор, строки и поля сверху
+    /// и снизу. По нему сетка в «Авто» делает клетку выше ширины (ThumbnailGrid.nameRoom).
+    static func nameRoom(previewSize: CGFloat, font: NSFont) -> CGFloat {
+        restGap(previewSize: previewSize) + nameHeight(font: font, lines: 2) + minimumTopInset * 2
+    }
+
+    /// Зазор от картинки до имени без подъёма: подложка картинки под курсором и ещё
+    /// `iconToName` — плашка имени её не касается.
+    static func restGap(previewSize: CGFloat) -> CGFloat {
+        iconPad(previewSize: previewSize) + iconToName
+    }
+
+    // MARK: Выделение как в Finder
+
+    /// Плашка под именем: поля вокруг строк и скругление.
+    static let namePadX: CGFloat = 5
+    static let namePadY: CGFloat = 1
+    static let nameCorner: CGFloat = 5
+
+    /// Подложка под картинкой: поле вокруг неё и скругление — от размера картинки.
+    static func iconPad(previewSize: CGFloat) -> CGFloat { max(4, (previewSize * 0.07).rounded()) }
+    static func iconCorner(side: CGFloat) -> CGFloat { max(6, (side * 0.1).rounded()) }
+
+    /// Подложка под картинкой курсора — нейтральная, как в Finder: тёмная на светлом, светлая
+    /// на тёмном.
+    static let iconBackingColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.16)
+            : NSColor.black.withAlphaComponent(0.10)
+    }
+
+    /// Плашка под строками имени: по самой широкой строке, по середине поля имени,
+    /// от его верха. `labelFrame` — рамка поля имени в незеркальной системе клетки.
+    static func namePill(labelFrame: NSRect, lineWidths: [CGFloat], textHeight: CGFloat,
+                         cellWidth: CGFloat) -> NSRect? {
+        guard let widest = lineWidths.max(), widest > 0, textHeight > 0 else { return nil }
+        let width = min(cellWidth - 2, widest + namePadX * 2)
+        let height = textHeight + namePadY * 2
+        return NSRect(x: (labelFrame.midX - width / 2).rounded(), y: (labelFrame.maxY - height + namePadY).rounded(),
+                      width: width.rounded(), height: height.rounded())
+    }
+
+    /// Подложка под картинкой: рамка картинки, выросшая вместе с подъёмом под курсором,
+    /// но не за край клетки (`within`): обрезанный край подложки смотрится как ошибка.
+    static func iconBacking(iconFrame: NSRect, liftScale: CGFloat, within cell: NSRect? = nil) -> NSRect {
+        let grow = iconFrame.width * (max(liftScale, 1) - 1) / 2 + iconPad(previewSize: iconFrame.width)
+        let backing = iconFrame.insetBy(dx: -grow, dy: -grow).integral
+        guard let cell else { return backing }
+        return backing.intersection(cell.insetBy(dx: 1, dy: 1))
     }
 
     /// Зазор от рамки картинки до имени. Под курсором значок растёт от своей середины и
     /// вылезает вниз на половину прибавки — имя опускается ровно на столько же, чтобы
     /// увеличенный значок на него не наезжал. Ближе обычного не подходит.
     static func nameGap(previewSize: CGFloat, liftScale: CGFloat) -> CGFloat {
-        iconToName + max(0, previewSize * (liftScale - 1) / 2)
+        restGap(previewSize: previewSize) + max(0, previewSize * (liftScale - 1) / 2)
     }
 
     /// Отступ сверху, при котором картинка с именем стоят в середине ячейки.
@@ -1539,6 +1612,15 @@ final class ThumbnailItemView: NSView, DropRingCell {
     private var cursorNameColor: NSColor = .systemOrange
 
     private var cursorDistance: Int = .max
+    /// Имя в оформлении, ещё не разбитое на строки, и как оно разбито сейчас — и для какой
+    /// ширины клетки: разбивка зависит от ширины, а её знает только layout.
+    private var nameSource: NSAttributedString?
+    private var nameLayout: ThumbnailNameLines.Result?
+    private var nameLaidOutSize: NSSize = .zero
+    /// Подъём картинки под курсором — подложка растёт вместе с ней.
+    private var liftScale: CGFloat = 1
+    /// Плашка под именем курсора сдвинулась — список переставит свечение (режим «Красота»).
+    var onCursorPillMoved: (() -> Void)?
     /// Чей файл ячейка показывает: тот же — курсор сдвинулся, рост плавный; другой —
     /// ячейку переиспользовали при прокрутке, размер сразу.
     private var representedPath: String?
@@ -1573,7 +1655,11 @@ final class ThumbnailItemView: NSView, DropRingCell {
 
         nameLabel.font = .systemFont(ofSize: 11)
         nameLabel.alignment = .center
-        nameLabel.lineBreakMode = .byTruncatingTail
+        // Строки разбивает ThumbnailNameLines и отдаёт через перевод строки; поле их только
+        // рисует — каждую своим абзацем, не больше двух.
+        nameLabel.lineBreakMode = .byWordWrapping
+        nameLabel.cell?.wraps = true
+        nameLabel.cell?.truncatesLastVisibleLine = true
         nameLabel.maximumNumberOfLines = 2
         nameLabel.drawsBackground = false
         nameLabel.isBezeled = false
@@ -1647,6 +1733,36 @@ final class ThumbnailItemView: NSView, DropRingCell {
         super.layout()
         centreContent()
         if abs(bounds.width - plaqueWidth) > 0.5 { refreshGitPlaque() }
+        if abs(bounds.width - nameLaidOutSize.width) > 0.5 || abs(bounds.height - nameLaidOutSize.height) > 0.5 {
+            applyNameLines()
+        }
+        if isCursor { onCursorPillMoved?() }
+    }
+
+    /// Плашка под именем — в системе клетки. nil — имени не видно или оно ещё не разложено.
+    var namePillRect: NSRect? {
+        guard !nameLabel.isHidden, let lines = nameLayout, nameLabel.frame.width > 0 else { return nil }
+        return ThumbnailCellLayout.namePill(labelFrame: nameLabel.frame, lineWidths: lines.lineWidths,
+                                            textHeight: lines.height, cellWidth: bounds.width)
+    }
+
+    /// Строк у имени в этой клетке — по её размеру, картинке и шрифту.
+    private var nameLineCount: Int {
+        ThumbnailCellLayout.nameLines(cellHeight: bounds.height,
+                                      previewSize: previewHeightConstraint?.constant ?? 64,
+                                      font: PanelAppearanceSettings.resolvedListFont())
+    }
+
+    /// Разложить имя по строкам на нынешнюю ширину клетки. Поле имени — на 4 точки от краёв
+    /// клетки, а текст в поле — ещё на 2 от его краёв.
+    private func applyNameLines() {
+        nameLaidOutSize = bounds.size
+        guard let source = nameSource else { return }
+        let width = bounds.width > 0 ? bounds.width - 8 - 4 : 10_000
+        let result = ThumbnailNameLines.layout(source, width: width, maxLines: nameLineCount)
+        nameLayout = result
+        nameLabel.attributedStringValue = result.text
+        needsDisplay = true
     }
 
     /// Ставит картинку с именем в середину ячейки. Вызывается из layout() и после
@@ -1657,7 +1773,9 @@ final class ThumbnailItemView: NSView, DropRingCell {
         let inset = ThumbnailCellLayout.topInset(
             cellSize: bounds.height,
             previewSize: preview,
-            nameHeight: ThumbnailCellLayout.nameHeight(font: PanelAppearanceSettings.resolvedListFont()))
+            nameHeight: ThumbnailCellLayout.nameHeight(font: PanelAppearanceSettings.resolvedListFont(),
+                                                       lines: nameLineCount),
+            gap: ThumbnailCellLayout.restGap(previewSize: preview))
         // Ставим только при настоящем изменении: присваивание запускает новый проход
         // разметки, а он опять придёт сюда.
         guard abs(iconTopConstraint.constant - inset) > 0.5 else { return }
@@ -1680,15 +1798,34 @@ final class ThumbnailItemView: NSView, DropRingCell {
         //
         // Beauty mode draws a feathered cursor in the collection view (behind the cells),
         // so skip the flat fill here; otherwise paint the solid cursor bar as before.
-        if isCursor && !UserDefaults.standard.bool(forKey: PanelAppearanceSettings.beautyModeEnabledKey) {
-            (cursorBackgroundColor ?? .selectedContentBackgroundColor).setFill()
-            bounds.fill()
+        //
+        // Как в Finder: не вся клетка, а подложка под картинкой и плашка под строками имени.
+        // Подложка курсора нейтральная, плашка — цвета курсора; у отмеченного файла обе —
+        // цвета отметки. В «Красоте» плашку курсора рисует список — размытым свечением.
+        let accent = PanelAppearanceSettings.accentNSColor
+        if isCursor || isItemSelected {
+            let backing = ThumbnailCellLayout.iconBacking(iconFrame: iconView.frame, liftScale: liftScale,
+                                                          within: bounds)
+            let corner = ThumbnailCellLayout.iconCorner(side: backing.width)
+            let path = NSBezierPath(roundedRect: backing, xRadius: corner, yRadius: corner)
+            ThumbnailCellLayout.iconBackingColor.setFill()
+            path.fill()
+            if isItemSelected {
+                accent.withAlphaComponent(0.22).setFill()
+                path.fill()
+            }
         }
-
-        if isItemSelected {
-            let alpha: CGFloat = isCursor ? 0.42 : 0.25
-            PanelAppearanceSettings.accentNSColor.withAlphaComponent(alpha).setFill()
-            bounds.fill()
+        if let pill = namePillRect, isCursor || isItemSelected {
+            let corner = ThumbnailCellLayout.nameCorner
+            let path = NSBezierPath(roundedRect: pill, xRadius: corner, yRadius: corner)
+            if isCursor && !UserDefaults.standard.bool(forKey: PanelAppearanceSettings.beautyModeEnabledKey) {
+                (cursorBackgroundColor ?? .selectedContentBackgroundColor).setFill()
+                path.fill()
+            }
+            if isItemSelected {
+                accent.withAlphaComponent(isCursor ? 0.42 : 0.30).setFill()
+                path.fill()
+            }
         }
 
         // Drop-target ring: a filled accent tint plus a bold accent border, so the folder the
@@ -1764,6 +1901,7 @@ final class ThumbnailItemView: NSView, DropRingCell {
         newsView.toolTip = newsCount > 0 ? String(format: L("folderNews.tooltip"), newsCount) : nil
         // "Lift" the icon on the cursor cell (settings-gated); grows from its centre.
         let liftScale = CursorIconZoom.scale(atDistance: cursorDistance)
+        self.liftScale = liftScale
         CursorIconZoom.apply(to: iconView, scale: liftScale, animated: liftAnimated)
 
         if previewWidthConstraint?.constant != previewSize {
@@ -1868,14 +2006,11 @@ final class ThumbnailItemView: NSView, DropRingCell {
             text = NSMutableAttributedString(string: displayedCleanName,
                                              attributes: [.font: font, .foregroundColor: resolvedColor])
         }
-        // The label is centred over the thumbnail; keep that when handing it an attributed string.
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        style.lineBreakMode = .byTruncatingTail
-        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
         // Шрифт — и самому полю: по нему строится поле переименования.
         nameLabel.font = font
-        nameLabel.attributedStringValue = PanelAppearanceSettings.withLetterSpacing(text)
+        // Строки — как в Finder (ThumbnailNameLines): по ширине клетки, до двух.
+        nameSource = PanelAppearanceSettings.withLetterSpacing(text)
+        applyNameLines()
         if liftAnimated {
             CursorLift.animateTextGrowth(of: nameLabel, ratio: liftRatio, centred: true)
         }
