@@ -310,15 +310,6 @@
 	<string>#434343FF</string>
 	<key>interfaceColorHexLight</key>
 	<string>#DADADAFF</string>
-	<key>leftColumnWidths</key>
-	<dict>
-		<key>created</key>
-		<real>136.89453125</real>
-		<key>name</key>
-		<real>377.68359375</real>
-		<key>type</key>
-		<real>147.71875</real>
-	</dict>
 	<key>leftViewMode</key>
 	<string>brief</string>
 	<key>leftVisibleColumns</key>
@@ -352,19 +343,6 @@
 	<false/>
 	<key>quickLinksGap</key>
 	<real>0.0</real>
-	<key>rightColumnWidths</key>
-	<dict>
-		<key>added</key>
-		<real>153.39453125</real>
-		<key>modified</key>
-		<real>120.0</real>
-		<key>name</key>
-		<real>393.0</real>
-		<key>size</key>
-		<real>72.0</real>
-		<key>type</key>
-		<real>70.0</real>
-	</dict>
 	<key>rightViewMode</key>
 	<string>brief</string>
 	<key>rightVisibleColumns</key>

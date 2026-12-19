@@ -13,8 +13,10 @@ import Foundation
 ///
 /// Everything a person could set is in the set — the theme too, so a new Mac opens light the
 /// way the author's does — except what is one person's own: paths, tabs, connections, the
-/// language (that follows the system), window frames. The cursor mask, a drawing, travels as
-/// two PNGs beside the plist (see CursorMaskStore.shippedImage).
+/// language (that follows the system), window frames, and column widths of the detailed view
+/// (they fit one window: the author's, on a big screen, pushed Size and Date past the edge of a
+/// smaller one; without them the columns share the panel's width). The cursor mask, a drawing,
+/// travels as two PNGs beside the plist (see CursorMaskStore.shippedImage).
 enum DefaultStyle {
     static let resourceName = "DefaultStyle"
 
@@ -30,11 +32,12 @@ enum DefaultStyle {
         "fcxl.vault.", "wifiPhones", "fKeyMode", "fcxl.settingsLastSection",
         "fcxl.selectionMaskRecent", "fcxl.quickLookPanelFrame", "fcxl.dropStack",
         "fcxl.uninstallAsk", "monitor.", "fcxl.multiRename.presets", "fcxl.searchExclude",
-        "tunnel.", "fcxl.gallery", "mainWindow.",
+        "tunnel.", "fcxl.gallery", "mainWindow.", "leftColumnWidths", "rightColumnWidths",
     ]
 
     static func isPersonal(_ key: String) -> Bool {
-        key.hasSuffix("Migrated") || personalPrefixes.contains { key.hasPrefix($0) }
+        key.hasSuffix("Migrated") || key.hasSuffix(".columnWidths")
+            || personalPrefixes.contains { key.hasPrefix($0) }
     }
 
     /// Свой набор выдвижной панели: у неё свои настройки вида, и умолчания могут быть свои.

@@ -1975,15 +1975,18 @@ final class PanelViewController: NSViewController,
         syncColumnWidthsToViewModel()
     }
 
-    /// Preferred (base) width for proportional distribution.
+    /// Preferred (base) width for proportional distribution. A date ("09.02.2025, 13:45") needs
+    /// the most room of the short columns: with 130 against 90 for type and size it was cut in a
+    /// 1200-point window, the size a new Mac opens in. Type (".JPG", "Folder") needs less; size
+    /// ("131,08 GB") a little more than type.
     private func preferredWidth(for columnID: String) -> CGFloat {
         switch columnID {
-        case "name":        return 250
-        case "type":        return 90
+        case "name":        return 225
+        case "type":        return 70
         case "size":        return 90
-        case "created":     return 130
-        case "modified":    return 130
-        case "added":       return 130
+        case "created":     return 145
+        case "modified":    return 145
+        case "added":       return 145
         case "permissions": return 72
         case "owner":       return 110
         default:            return 100

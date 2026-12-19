@@ -62,6 +62,26 @@ final class DefaultStyleTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "accentColorHex"), style["accentColorHex"] as? String)
     }
 
+    /// Ширины колонок подробного вида сняты с окна автора на большом экране. Новому
+    /// пользователю в окне поуже они не помещались: «Размер» и «Дата» уезжали за край панели.
+    /// Ширины зависят от размера окна, как и рамка окна, — это личное, набор их не везёт, и
+    /// без своих ширин колонки делят ширину панели.
+    @MainActor
+    func test_ширинКолонокНетВНаборе() throws {
+        let keys = ["leftColumnWidths", "rightColumnWidths",
+                    PanelViewModel.columnWidthsKey(for: "fcxl.someWindow.panelPath")]
+        for key in keys {
+            XCTAssertTrue(DefaultStyle.isPersonal(key), "\(key) — ширины под своё окно, не для всех")
+        }
+        let suite = "fcxl.defaultstyle.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        DefaultStyle.register(into: defaults)
+        for key in keys {
+            XCTAssertNil(defaults.object(forKey: key), "новый пользователь получил чужие ширины \(key)")
+        }
+    }
+
     /// Тема и маска курсора — тоже часть облика: набор включает светлую тему автора и
     /// саму маску, иначе включённый переключатель показывал бы голый курсор.
     func test_темаИМаскаКурсораВНаборе() throws {
