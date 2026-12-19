@@ -11,7 +11,15 @@ A C++20 core with a SwiftUI and AppKit interface, built for people who live in t
 
 **[Download the latest release](https://github.com/Toys-D/TotumCommander/releases/latest)** · macOS 15 (Sequoia) or newer · Apple Silicon · free and open source
 
+**Install:** drag **Totum Commander** from the DMG into Applications. The app carries no Apple certificate, so open it the first time with **right-click ▸ Open**. If macOS 15 still refuses, go to **System Settings ▸ Privacy & Security** and press **Open Anyway**. From then on it opens like any other app.
+
+**First steps:** **Tab** jumps to the other panel · **⇧+arrows** select files · **F5** copies them to the other panel · **F3** views a file · **⌘P** finds any command · **⌘,** opens Settings.
+
 <img src=".github/screenshots/banner.png" alt="Totum Commander, a Total Commander alternative for macOS: a keyboard-driven dual-pane file manager">
+
+<img src=".github/screenshots/demo.gif" alt="Totum Commander in action: three photos selected with Shift+Down, copied to the other panel with F5, then Tab jumps to that panel">
+
+*⇧↓ selects, F5 copies to the other panel, Tab jumps across.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/main-dark.png">
@@ -53,13 +61,6 @@ The keys you already know: **F3** view, **F4** edit, **F5** copy, **F6** move, *
 - **Your look.** Dark and light themes, custom interface colours that keep text readable, a configurable toolbar and context menu, its own set of controls.
 - **Languages.** English and Russian, the interface and the built-in help alike. It follows your Mac's language; to switch, go to **Settings ▸ General ▸ Application language**.
 
-## Install
-
-1. Download the DMG from the [releases page](https://github.com/Toys-D/TotumCommander/releases/latest) and drag **Totum Commander** into Applications.
-2. The app carries no Apple certificate, so macOS refuses the first launch. Open it once with **right-click ▸ Open** and confirm. On macOS 15, after the first attempt go to **System Settings ▸ Privacy & Security** and press **Open Anyway**.
-
-From then on it opens like any other app.
-
 ## Build from source
 
 Requires Xcode 16+, CMake 3.25+, and from Homebrew: `libarchive`, `libssh2`, `djvulibre`, `ghostscript`, `dylibbundler`.
@@ -97,6 +98,10 @@ GNU GPL v3, see [LICENSE](LICENSE). The app bundles third-party components: rclo
 
 **[Скачать последнюю версию](https://github.com/Toys-D/TotumCommander/releases/latest)** · macOS 15 (Sequoia) и новее, Apple Silicon · бесплатно и с открытым кодом.
 
+**Установка:** перетащите **Totum Commander** из DMG в «Программы». У программы нет сертификата Apple, поэтому в первый раз откройте её через **правый щелчок ▸ Открыть**. Если macOS 15 всё равно не пускает, зайдите в **Системные настройки ▸ Конфиденциальность и безопасность** и нажмите **«Всё равно открыть»**. Дальше она открывается как обычная программа.
+
+**Первые шаги:** **Tab** — в другую панель · **⇧+стрелки** — выбрать файлы · **F5** — скопировать их в другую панель · **F3** — просмотр · **⌘P** — найти любую команду · **⌘,** — настройки.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/drawer-ru-dark.png">
   <img src=".github/screenshots/drawer-ru-light.png" alt="Выдвижная панель Totum Drawer у правого края экрана, внутри эскизы фотографий">
@@ -109,8 +114,6 @@ GNU GPL v3, see [LICENSE](LICENSE). The app bundles third-party components: rclo
 Две панели с вкладками и полкой, очередь операций, переименование группой, Cmd+Z для файловых операций, Корзина с восстановлением; архивы как папки (zip, 7z, tar со всеми сжатиями, rar, iso); образы дисков и зашифрованные хранилища; сеть SMB, AFP, FTP, SFTP, WebDAV, облака через rclone и программы самих облаков (несколько аккаунтов одного облака) и обзор локальной сети со входом, как в Finder; просмотрщик текста и кода с раскраской на 194 языках (язык по имени, расширению, первой строке и содержимому), Markdown, PDF, DjVu, изображений, видео и звука (в том числе WMA, APE, RealAudio, DTS) с подробными сведениями о дорожках, PostScript, DXF и книг; встроенный редактор; терминал в панели или внизу окна — с частями, у каждой свои вкладки (⌥1…⌥9), поиском по выводу и своими цветами; поиск по имени и содержимому; выдвижная панель Totum Drawer — выезжает от края экрана по сочетанию или жесту двумя пальцами с края трекпада поверх любой программы; щипок меняет размер списка, рамка выделяет файлы, как в Проводнике; Git-пометки, цветовые правила, NTFS на чтение и запись; тёмная и светлая темы.
 
 **Языки:** русский и английский — и интерфейс, и встроенная справка. Программа берёт язык системы, переключить можно в **Настройки ▸ Основные ▸ Язык приложения**.
-
-**Установка.** Перетащите программу из DMG в «Программы». Она подписана без сертификата Apple, поэтому в первый раз откройте её через **правый щелчок ▸ Открыть**; на macOS 15 после первой попытки зайдите в **Системные настройки ▸ Конфиденциальность и безопасность** и нажмите **«Всё равно открыть»**.
 
 **Сборка из исходников:** Xcode 16+, CMake 3.25+, из Homebrew `libarchive`, `libssh2`, `djvulibre`, `ghostscript`, `dylibbundler`; затем `bash scripts/launch.sh`. Релизный DMG: `bash scripts/release.sh`.
 
