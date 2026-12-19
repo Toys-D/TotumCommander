@@ -6,11 +6,12 @@
 ![Languages: English, Russian](https://img.shields.io/badge/languages-English%20%7C%20%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-informational)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-green)](LICENSE)
 
-A dual-pane file manager for macOS in the spirit of Total Commander. A C++20 core with a SwiftUI and AppKit interface, built for people who live in their file manager.
+**A Total Commander alternative for macOS:** a dual-pane file manager you drive from the keyboard, with F-keys, Tab between panels and the shortcuts your fingers already know.
+A C++20 core with a SwiftUI and AppKit interface, built for people who live in their file manager.
 
 **[Download the latest release](https://github.com/Toys-D/TotumCommander/releases/latest)** · macOS 15 (Sequoia) or newer · Apple Silicon · free and open source
 
-<img src=".github/screenshots/banner.png" alt="Totum Commander — a dual-pane file manager for macOS, in the spirit of Total Commander">
+<img src=".github/screenshots/banner.png" alt="Totum Commander, a Total Commander alternative for macOS: a keyboard-driven dual-pane file manager">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/main-dark.png">
@@ -91,7 +92,8 @@ GNU GPL v3, see [LICENSE](LICENSE). The app bundles third-party components: rclo
 
 ## По-русски
 
-Двухпанельный файловый менеджер для macOS в духе Total Commander: своё ядро на C++20, интерфейс на SwiftUI и AppKit.
+**Аналог Total Commander для Mac (macOS):** двухпанельный файловый менеджер, которым управляют с клавиатуры: F-клавиши, Tab между панелями, привычные сочетания.
+Своё ядро на C++20, интерфейс на SwiftUI и AppKit.
 
 **[Скачать последнюю версию](https://github.com/Toys-D/TotumCommander/releases/latest)** · macOS 15 (Sequoia) и новее, Apple Silicon · бесплатно и с открытым кодом.
 
