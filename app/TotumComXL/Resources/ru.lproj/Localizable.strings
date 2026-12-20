@@ -1803,6 +1803,9 @@
 "updates.stage.installing" = "Установка…";
 "updates.stage.relaunching" = "Перезапуск…";
 "updates.retry" = "Попробовать снова";
+"updates.reminder.title" = "Вышла версия %@";
+"updates.reminder.subtitle" = "У вас %@. Новая встанет на её место, Totum перезапустится.";
+"updates.reminder.install" = "Установить";
 "updates.previousVersion" = "прежняя версия";
 "updates.error.assets" = "В выпуске нет образа или файла сумм — скачайте со страницы выпуска.";
 "updates.error.hash" = "Сумма скачанного образа не совпала с опубликованной — установка отменена, программа не тронута.";

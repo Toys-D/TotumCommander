@@ -50,7 +50,7 @@ struct SettingsUpdatesView: View {
             if !updates.newer.isEmpty {
                 Section(L("updates.whatsNew")) {
                     ForEach(updates.newer, id: \.version) { release in
-                        releaseNotes(release)
+                        ReleaseNotesView(release: release)
                     }
                 }
             }
@@ -105,20 +105,33 @@ struct SettingsUpdatesView: View {
     }
 
     private func releasePageLink(_ release: UpdateChecker.Release) -> some View {
+        ReleasePageLink(release: release)
+    }
+
+    private static let dateTime = DateFormatter.fcxlDisplay(date: .medium, time: .short)
+}
+
+/// Ссылка на страницу выпуска: ручной путь к образу, если кнопка не справилась.
+struct ReleasePageLink: View {
+    let release: UpdateChecker.Release
+
+    var body: some View {
         Link(L("updates.page"), destination: release.url)
             .font(.system(size: 12))
             .pointerStyle(.link)
     }
+}
 
-    // MARK: - Что нового
+/// Одна версия: номер, дата выхода, страница выпуска и половина заметок на языке программы.
+/// Одна на «Настройки ▸ Обновления» и окно «Вышла новая версия».
+struct ReleaseNotesView: View {
+    let release: UpdateChecker.Release
 
-    private static let dateTime = DateFormatter.fcxlDisplay(date: .medium, time: .short)
     private static let dateOnly = DateFormatter.fcxlDisplay(date: .long, time: .none)
 
-    /// Одна версия: номер, дата выхода, страница выпуска и половина заметок на языке программы.
-    private func releaseNotes(_ release: UpdateChecker.Release) -> some View {
+    var body: some View {
         let lines = ReleaseNotes.lines(of: release.notes, russian: AppLanguage.current.resolvedCode == "ru")
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(release.version).font(.system(size: 14, weight: .semibold)).monospacedDigit()
                 if let published = release.published {
@@ -126,7 +139,7 @@ struct SettingsUpdatesView: View {
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                releasePageLink(release)
+                ReleasePageLink(release: release)
             }
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 switch line {

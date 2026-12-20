@@ -81,11 +81,13 @@ extension AppLanguage {
     /// Quit and come back. A helper process waits for THIS process to actually exit before
     /// reopening the bundle — launching straight away races the still-running instance and
     /// macOS just re-activates the old one instead of starting the new.
+    /// - Parameter arguments: ключи для нового запуска (доходят через `open --args`).
     /// - Returns: false when the helper could not be started, so the caller can keep the app
     ///   alive instead of quitting into nothing.
     @MainActor
     @discardableResult
-    static func relaunchApp(terminate: () -> Void = { NSApp.terminate(nil) }) -> Bool {
+    static func relaunchApp(arguments: [String] = [],
+                            terminate: () -> Void = { NSApp.terminate(nil) }) -> Bool {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         // The path travels as an ARGUMENT, never inside the script text: sh's double quotes do
@@ -93,10 +95,11 @@ extension AppLanguage {
         // interpolated path like ".../Apps $HOME/Totum Commander.app" would be mangled, `open`
         // would fail, and the app — already terminating — would simply never come back.
         task.arguments = ["-c",
-            "while kill -0 \"$2\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$1\"",
+            "while kill -0 \"$2\" 2>/dev/null; do sleep 0.1; done; app=\"$1\"; shift 2; "
+                + "if [ $# -gt 0 ]; then exec /usr/bin/open \"$app\" --args \"$@\"; else exec /usr/bin/open \"$app\"; fi",
             "fcxl-relaunch",
             Bundle.main.bundlePath,
-            String(ProcessInfo.processInfo.processIdentifier)]
+            String(ProcessInfo.processInfo.processIdentifier)] + arguments
         do {
             try task.run()
         } catch {

@@ -47,6 +47,8 @@ enum DrawerProgram {
     /// разные, общей памяти у них нет.
     enum Command: String {
         case quit, showSettings, toggle
+        /// Только ключом запуска: попросить «Универсальный доступ» сразу (TrackpadGestures).
+        case requestAccess
 
         nonisolated func name(hostID: String) -> Notification.Name {
             Notification.Name(hostID + ".drawer." + rawValue)

@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 APP="Totum Commander.app"
 # debug for the everyday run; release.sh sets FCXL_CONFIG=release and FCXL_NO_LAUNCH=1.
 CONFIG="${FCXL_CONFIG:-debug}"
-APP_VERSION="1.28.1"
+APP_VERSION="1.3"
 # One-time migration from the previous bundle name, so the skeleton (icon, entitlements) carries over.
 [ -d "$APP" ] || { [ -d "TotumComXL.app" ] && mv "TotumComXL.app" "$APP"; } || true
 # A fresh clone has no bundle yet: lay down the skeleton the steps below fill in.
@@ -401,9 +401,10 @@ if [ -z "$SIGN_ID" ]; then
         SIGN_ID="-"
     fi
 fi
-if ! codesign --force --deep --sign "$SIGN_ID" "$APP"; then
+# Ad hoc — с правилом «узнавать выдвижную панель по имени», см. sign_app.sh.
+if ! bash scripts/sign_app.sh "$APP" "$SIGN_ID"; then
     echo "    signing with '$SIGN_ID' failed — falling back to ad hoc"
-    codesign --force --deep --sign - "$APP"
+    bash scripts/sign_app.sh "$APP" -
 fi
 
 if [ -n "${FCXL_NO_LAUNCH:-}" ]; then
@@ -452,7 +453,7 @@ if [ "${1:-}" = "--fresh" ]; then
     # той же программой, что панель основной копии, и вторую не запустила бы.
     FDP="$FRESH/Contents/Library/LoginItems/Totum Drawer.app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.fcxl.filecommander.fresh.drawer" "$FDP"
-    codesign --force --deep --sign - "$FRESH" 2>/dev/null
+    bash scripts/sign_app.sh "$FRESH" - 2>/dev/null
     # Every launch is a first launch.
     defaults delete com.fcxl.filecommander.fresh 2>/dev/null || true
     defaults delete com.fcxl.filecommander.fresh.drawer 2>/dev/null || true

@@ -117,7 +117,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let window = controller.window { WindowLaunchMode.apply(to: window) }
         // The look for a newer release (every three days) — after the window is up and the panels loaded,
         // so it never competes with the launch.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { UpdateChecker.shared.start() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            UpdateChecker.shared.start()
+            // Точку на настройках легко не заметить — о новой версии напоминает окно.
+            UpdateReminderPresenter.shared.start()
+        }
 
         // Выдвижная панель — отдельная программа: включена, а не запущена — запустить.
         DrawerProgram.startIfEnabled()
@@ -277,6 +281,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DrawerProgram.observe(.showSettings) { [weak self] in self?.showSettings(section: .drawer) }
         if CommandLine.arguments.contains(DrawerProgram.Command.showSettings.argument) {
             DispatchQueue.main.async { [weak self] in self?.showSettings(section: .drawer) }
+        }
+        if CommandLine.arguments.contains(DrawerProgram.Command.requestAccess.argument) {
+            DispatchQueue.main.async { TrackpadGestures.shared.requestAccess() }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.askAboutLoginItemOnce() }
     }

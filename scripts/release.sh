@@ -116,9 +116,10 @@ if ! "$OUT/Contents/Library/LoginItems/Totum Drawer.app/Contents/MacOS/TotumDraw
     exit 1
 fi
 
+# Ad hoc, и выдвижная панель — с правилом «узнавать по имени»: иначе после каждого обновления
+# macOS забывала её разрешение «Универсальный доступ» (см. sign_app.sh).
 echo "=== Signing ad hoc ==="
-codesign --force --deep --sign - "$OUT"
-codesign --verify --deep --strict "$OUT"
+bash scripts/sign_app.sh "$OUT" -
 
 echo "=== DMG ==="
 ln -s /Applications "$STAGE/Applications"

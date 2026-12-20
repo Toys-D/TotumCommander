@@ -293,4 +293,24 @@ final class EdgeSwipeRecognizerTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: folder + "/жесты-настройки-\(theme).png"))
         }
     }
+    // MARK: - «Разрешить…»
+
+    /// macOS принимает просьбу о «Универсальном доступе» от запущенной программы один раз: если
+    /// запись из списка потом убрали, вторая просьба того же запуска ничего не добавляет
+    /// (проверено на живой панели). Тогда панель просит новым запуском.
+    func test_повторнаяПросьбаИдётНовымЗапуском() {
+        XCTAssertFalse(TrackpadGestures.asksByRelaunch(requestedBefore: false, trusted: false))
+        XCTAssertTrue(TrackpadGestures.asksByRelaunch(requestedBefore: true, trusted: false))
+        XCTAssertFalse(TrackpadGestures.asksByRelaunch(requestedBefore: true, trusted: true))
+    }
+
+    /// Новый запуск получает ключ, по которому сразу просит разрешение.
+    @MainActor
+    func test_перезапускПередаётКлюч() throws {
+        addTeardownBlock { await MainActor.run { AppLanguage.cancelRelaunch() } }
+        XCTAssertTrue(AppLanguage.relaunchApp(arguments: [DrawerProgram.Command.requestAccess.argument], terminate: {}))
+        let helper = try XCTUnwrap(AppLanguage.relauncher)
+        XCTAssertEqual(helper.arguments?.last, "--fcxl-drawer-requestAccess")
+        XCTAssertTrue(helper.arguments?[1].contains("--args") ?? false, "ключ доходит до программы через open --args")
+    }
 }

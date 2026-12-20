@@ -29,6 +29,8 @@ final class TrackpadGestures {
 
     static let statusChanged = Notification.Name("fcxl.drawer.gestures.statusChanged")
 
+    nonisolated private static let log = Logger(subsystem: "fcxl.drawer", category: "gestures")
+
     private(set) var status: Status = .off {
         didSet { if status != oldValue { NotificationCenter.default.post(name: Self.statusChanged, object: nil) } }
     }
@@ -126,11 +128,28 @@ final class TrackpadGestures {
         installFilter()
     }
 
+    private var requestedThisLaunch = false
+
+    /// macOS принимает просьбу о «Универсальном доступе» от запущенной программы один раз: если
+    /// запись из списка потом убрали (кнопкой «−» или после переподписи), вторая просьба того же
+    /// запуска ничего не добавляет — кнопка «Разрешить…» молча открывала список без панели.
+    /// Тогда панель перезапускается и просит снова, уже новым запуском.
+    nonisolated static func asksByRelaunch(requestedBefore: Bool, trusted: Bool) -> Bool {
+        requestedBefore && !trusted
+    }
+
     /// Попросить разрешение: система добавит программу в список «Универсальный доступ», и
     /// сразу открываем этот список.
     func requestAccess() {
+        if Self.asksByRelaunch(requestedBefore: requestedThisLaunch, trusted: AXIsProcessTrusted()),
+           AppLanguage.relaunchApp(arguments: [DrawerProgram.Command.requestAccess.argument]) {
+            Self.log.notice("просит «Универсальный доступ» новым запуском")
+            return
+        }
+        requestedThisLaunch = true
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        let trusted = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        Self.log.notice("просит «Универсальный доступ»: уже есть = \(trusted, privacy: .public)")
         if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }

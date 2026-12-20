@@ -1797,6 +1797,9 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 "updates.stage.installing" = "Installing…";
 "updates.stage.relaunching" = "Relaunching…";
 "updates.retry" = "Try again";
+"updates.reminder.title" = "Version %@ is out";
+"updates.reminder.subtitle" = "You have %@. The new one takes its place, and Totum restarts.";
+"updates.reminder.install" = "Install";
 "updates.previousVersion" = "previous version";
 "updates.error.assets" = "The release has no image or no checksum file — download it from the release page.";
 "updates.error.hash" = "The downloaded image's checksum does not match the published one — installation cancelled, the app is untouched.";
