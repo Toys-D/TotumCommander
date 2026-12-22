@@ -5965,11 +5965,7 @@ final class PanelViewController: NSViewController,
                     (view.window?.windowController as? MainWindowController)?
                         .removeSelectionFromDropStack()
                 }
-                menu.addStyledItem(title: L("stack.clear"), symbolName: "tray", id: "stack.clear") { [weak self] in
-                    guard let self else { return }
-                    DropStackStore.clear()
-                    viewModel.loadStackDirectory()
-                }
+                addClearShelfItem(to: menu)
             } else if !viewModel.insideArchive, !viewModel.insideRemote,
                       !viewModel.state.insideNetworkBrowser {
                 markSection()
@@ -6323,6 +6319,16 @@ final class PanelViewController: NSViewController,
 
     // MARK: - Background Context Menu
 
+    /// «Очистить полку» — одна и та же в меню файла и в меню пустого места. Файлы остаются там,
+    /// где лежат: полка помнит только пути.
+    private func addClearShelfItem(to menu: NSMenu) {
+        menu.addStyledItem(title: L("stack.clear"), symbolName: "tray", id: "stack.clear") { [weak self] in
+            guard let self else { return }
+            DropStackStore.clear()
+            viewModel.loadStackDirectory()
+        }
+    }
+
     private func buildBackgroundContextMenu(into menu: NSMenu) {
         if !viewModel.insideArchive {
             menu.addStyledItem(title: "\(L("context.mkdir")) (F7)", symbolName: "folder.badge.plus", id: "context.mkdir") { [weak self] in
@@ -6347,6 +6353,12 @@ final class PanelViewController: NSViewController,
 
         menu.addStyledItem(title: "\(L("context.selectAll")) (Cmd+A)", symbolName: "checkmark.circle", id: "context.selectAll") { [weak self] in
             self?.viewModel.selectAll()
+        }
+
+        // На пустой полке очищать нечего — пункта и нет, как «Вставить» при пустом буфере.
+        if viewModel.state.insideStack, !DropStackStore.isEmpty {
+            menu.addItem(.separator())
+            addClearShelfItem(to: menu)
         }
 
         if !viewModel.insideArchive {

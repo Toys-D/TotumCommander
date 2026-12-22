@@ -55,6 +55,92 @@ extension RuleCondition.Field {
     var localizedName: String { L("rules.field.\(rawValue)") }
 }
 
+extension RuleCondition {
+    /// Другой признак в той же строке. Проверка и написанное приводятся к новому признаку:
+    /// «размер подходит под *.jpg» и «род файла — отчёт*» смысла не имеют.
+    mutating func change(to newField: Field) {
+        guard newField != field else { return }
+        let wasChosen = field == .kind || field == .tag
+        field = newField
+        if let first = newField.tests.first, !newField.tests.contains(test) { test = first }
+        // Роды и метки отмечают галочками, слова в условии («officedocument», «Red») — внутренние:
+        // человек их не писал, и маской или расширением они стать не должны.
+        if wasChosen { text = "" }
+        switch newField {
+        case .ext:  text = FolderRules.normalizedExtensions(text)
+        case .kind: text = RuleKind.text(RuleKind.listed(in: text))
+        case .tag:  text = FinderTag.text(FinderTag.listed(in: text))
+        default:    break
+        }
+    }
+}
+
+// MARK: - Kinds of file
+
+/// Роды файлов, из которых выбирает условие «Род файла». Имена в правиле — те же слова, что и
+/// раньше вписывались вручную (image, video, officedocument…), поэтому старые правила читаются
+/// как есть. Порядок здесь — порядок в списке.
+enum RuleKind: String, CaseIterable {
+    case image, vectorimage, video, audio
+    case officedocument, pdf, book, djvu, text, markdown
+    case archive, drawing, model, font, postscript, other
+    case folder
+
+    var localizedName: String { L("rules.kind.\(rawValue)") }
+
+    /// Род одного файла: семейства просмотрщика, а из «остального» выделены архивы. Смотрит на
+    /// имя целиком: «Книга.fb2.zip» — книга, хоть и кончается на zip.
+    static func of(_ item: FileItem) -> RuleKind {
+        if item.isDirectory { return .folder }
+        let kind = RuleKind(category: fileCategory(forFileName: item.name))
+        return kind == .other && PanelViewModel.opensAsArchive(item.name) ? .archive : kind
+    }
+
+    init(category: FileCategory) {
+        switch category {
+        case .video:          self = .video
+        case .audio:          self = .audio
+        case .image:          self = .image
+        case .vectorImage:    self = .vectorimage
+        case .officeDocument: self = .officedocument
+        case .pdf:            self = .pdf
+        case .djvu:           self = .djvu
+        case .book:           self = .book
+        case .drawing:        self = .drawing
+        case .model:          self = .model
+        case .font:           self = .font
+        case .postScript:     self = .postscript
+        case .text:           self = .text
+        case .markdown:       self = .markdown
+        case .other:          self = .other
+        }
+    }
+
+    /// Роды, записанные в условии. Незнакомые слова пропускаются.
+    static func listed(in text: String) -> Set<RuleKind> {
+        Set(FolderRules.list(text).compactMap { RuleKind(rawValue: $0.lowercased()) })
+    }
+
+    /// Выбранное — строкой для правила, всегда в одном порядке.
+    static func text(_ kinds: Set<RuleKind>) -> String {
+        allCases.filter(kinds.contains).map(\.rawValue).joined(separator: ", ")
+    }
+}
+
+extension FinderTag {
+    /// Метки, записанные в условии. В правиле они по-английски, как их хранит сам Finder;
+    /// незнакомые слова пропускаются.
+    static func listed(in text: String) -> Set<FinderTag> {
+        let words = Set(FolderRules.list(text).map { $0.lowercased() })
+        return Set(allCases.filter { words.contains($0.rawValue.lowercased()) })
+    }
+
+    /// Выбранное — строкой для правила, всегда в порядке Finder.
+    static func text(_ tags: Set<FinderTag>) -> String {
+        allCases.filter(tags.contains).map(\.rawValue).joined(separator: ", ")
+    }
+}
+
 extension RuleCondition.Test {
     var localizedName: String { L("rules.test.\(rawValue)") }
 }
@@ -82,30 +168,122 @@ struct RuleAction: Codable, Equatable {
     var localizedName: String { L("rules.action.\(kind.rawValue)") }
 }
 
+// MARK: - One fork of a rule
+
+/// «ЕСЛИ эти условия — сделать вот это». Правило держит несколько таких развилок по порядку,
+/// и файл забирает первая подошедшая: «картинки — в Картинки, видео — в Видео».
+struct RuleBranch: Codable, Equatable, Identifiable {
+    var id = UUID()
+    /// Every condition, or any one of them.
+    var matchAll = true
+    var conditions: [RuleCondition] = []
+    var action = RuleAction()
+
+    init(id: UUID = UUID(), matchAll: Bool = true, conditions: [RuleCondition] = [],
+         action: RuleAction = RuleAction()) {
+        self.id = id
+        self.matchAll = matchAll
+        self.conditions = conditions
+        self.action = action
+    }
+}
+
 // MARK: - The rule itself
 
 struct FolderRule: Codable, Equatable, Identifiable {
     var id = UUID()
     var name: String = ""
     var isEnabled = true
-    /// Every condition, or any one of them.
-    var matchAll = true
     /// Folders are left alone unless asked for: a rule written for downloads should not sweep
     /// up the folder they were unpacked into.
     var includeFolders = false
-    var conditions: [RuleCondition] = []
-    var action = RuleAction()
+    /// Своя папка правила. Пусто — правило без папки: применяется к любой, только вручную.
+    var folder: String = ""
+    /// Раскладывает новые файлы своей папки само, без человека (FolderRuleWatcher).
+    var isAutomatic = false
+    /// С этого мига файл считается новым. Ставится, когда автоматика включается, — всё, что
+    /// лежало в папке раньше, без спроса не трогается.
+    var automaticSince: Date?
+    var branches: [RuleBranch] = []
+    /// «ИНАЧЕ»: что делать с файлом, которому не подошла ни одна развилка. Nil — ничего.
+    var otherwise: RuleAction?
 
-    init(id: UUID = UUID(), name: String = "", isEnabled: Bool = true, matchAll: Bool = true,
-         includeFolders: Bool = false, conditions: [RuleCondition] = [],
-         action: RuleAction = RuleAction()) {
+    init(id: UUID = UUID(), name: String = "", isEnabled: Bool = true,
+         includeFolders: Bool = false, folder: String = "", isAutomatic: Bool = false,
+         automaticSince: Date? = nil, branches: [RuleBranch] = [], otherwise: RuleAction? = nil) {
         self.id = id
         self.name = name
         self.isEnabled = isEnabled
-        self.matchAll = matchAll
         self.includeFolders = includeFolders
-        self.conditions = conditions
-        self.action = action
+        self.folder = folder
+        self.isAutomatic = isAutomatic
+        self.automaticSince = automaticSince
+        self.branches = branches
+        self.otherwise = otherwise
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, isEnabled, includeFolders, folder, isAutomatic, automaticSince,
+             branches, otherwise
+        // Вид до развилок: условия и действие лежали прямо в правиле.
+        case matchAll, conditions, action
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        includeFolders = try c.decodeIfPresent(Bool.self, forKey: .includeFolders) ?? false
+        folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
+        isAutomatic = try c.decodeIfPresent(Bool.self, forKey: .isAutomatic) ?? false
+        automaticSince = try c.decodeIfPresent(Date.self, forKey: .automaticSince)
+        otherwise = try c.decodeIfPresent(RuleAction.self, forKey: .otherwise)
+        if let branches = try c.decodeIfPresent([RuleBranch].self, forKey: .branches) {
+            self.branches = branches
+        } else {
+            // Правило, записанное до развилок, становится одной развилкой — ничего не теряется.
+            branches = [RuleBranch(
+                matchAll: try c.decodeIfPresent(Bool.self, forKey: .matchAll) ?? true,
+                conditions: try c.decodeIfPresent([RuleCondition].self, forKey: .conditions) ?? [],
+                action: try c.decodeIfPresent(RuleAction.self, forKey: .action) ?? RuleAction())]
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(isEnabled, forKey: .isEnabled)
+        try c.encode(includeFolders, forKey: .includeFolders)
+        try c.encode(folder, forKey: .folder)
+        try c.encode(isAutomatic, forKey: .isAutomatic)
+        try c.encodeIfPresent(automaticSince, forKey: .automaticSince)
+        try c.encode(branches, forKey: .branches)
+        try c.encodeIfPresent(otherwise, forKey: .otherwise)
+    }
+
+    /// Применять ли правило к этой папке вручную. Без своей папки — к любой; со своей — только
+    /// к ней самой, не к вложенным.
+    func applies(toFolder path: String) -> Bool {
+        folder.isEmpty || Self.standardized(folder) == Self.standardized(path)
+    }
+
+    /// Почему «Автоматически» включить нельзя — ключ строки; nil — можно.
+    ///
+    /// Без папки следить не за чем. «На Полку» — действие для человека за экраном: в фоне,
+    /// когда Totum закрыт, полку некому показать.
+    var automaticBlocker: String? {
+        if folder.trimmingCharacters(in: .whitespaces).isEmpty { return "rules.auto.needsFolder" }
+        let actions = branches.map(\.action) + (otherwise.map { [$0] } ?? [])
+        if actions.contains(where: { $0.kind == .shelf }) { return "rules.auto.noShelf" }
+        return nil
+    }
+
+    static func standardized(_ path: String) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        let standard = (expanded as NSString).standardizingPath
+        return standard.count > 1 && standard.hasSuffix("/") ? String(standard.dropLast()) : standard
     }
 }
 
@@ -126,6 +304,10 @@ enum FolderRules {
     // MARK: Matching
 
     /// Does one file answer one condition?
+    ///
+    /// Условие, в котором ничего не выбрано или не вписано, не дописано — и отвечает «нет» на
+    /// обе проверки. Иначе «не из» и «не подходит под» подходили бы каждому файлу, и автоматическое
+    /// правило увезло бы всю папку.
     static func passes(_ item: FileItem, condition: RuleCondition, now: Date,
                        tags: [FinderTag]) -> Bool {
         switch condition.field {
@@ -133,8 +315,8 @@ enum FolderRules {
             // The panel's own mask language, so "*.jpg *.png" means here what it means in the
             // quick filter and in search.
             let expression = PanelViewModel.MaskExpression(condition.text)
-            let hit = condition.text.trimmingCharacters(in: .whitespaces).isEmpty
-                ? false : expression.matches(item.name, tags: tags)
+            guard !expression.isEmpty else { return false }
+            let hit = expression.matches(item.name, tags: tags)
             return condition.test == .matches ? hit : !hit
 
         case .ext:
@@ -142,19 +324,20 @@ enum FolderRules {
             // extension the way std::filesystem gives it — ".zip", dot included — while a person
             // writing a rule types "zip" as often as ".zip".
             let wanted = list(condition.text).map { $0.lowercased() }
+            guard !wanted.isEmpty else { return false }
             let hit = wanted.contains(bareExtension(item.fileExtension))
             return condition.test == .isOneOf ? hit : !hit
 
         case .kind:
-            let wanted = Set(list(condition.text).map { $0.lowercased() })
-            let kind = item.isDirectory ? "folder"
-                : String(describing: fileCategory(extension: item.fileExtension))
-            let hit = wanted.contains(kind.lowercased())
+            let wanted = RuleKind.listed(in: condition.text)
+            guard !wanted.isEmpty else { return false }
+            let hit = wanted.contains(RuleKind.of(item))
             return condition.test == .isOneOf ? hit : !hit
 
         case .tag:
-            let wanted = Set(list(condition.text).map { $0.lowercased() })
-            let hit = tags.contains { wanted.contains($0.rawValue.lowercased()) }
+            let wanted = FinderTag.listed(in: condition.text)
+            guard !wanted.isEmpty else { return false }
+            let hit = tags.contains { wanted.contains($0) }
             return condition.test == .isOneOf ? hit : !hit
 
         case .size:
@@ -169,17 +352,32 @@ enum FolderRules {
         }
     }
 
+    /// Does one file answer one fork?
+    static func matches(_ item: FileItem, branch: RuleBranch, now: Date,
+                        tags: [FinderTag] = []) -> Bool {
+        // A fork with no conditions matches nothing. The other reading — "matches everything" —
+        // turns a half-written rule into a folder-wide sweep.
+        guard !branch.conditions.isEmpty else { return false }
+        return branch.matchAll
+            ? branch.conditions.allSatisfy { passes(item, condition: $0, now: now, tags: tags) }
+            : branch.conditions.contains { passes(item, condition: $0, now: now, tags: tags) }
+    }
+
+    /// What a rule does to one file: the first fork that matches, else «ИНАЧЕ», else nothing.
+    static func decision(for item: FileItem, rule: FolderRule, now: Date,
+                         tags: [FinderTag] = []) -> RuleAction? {
+        guard rule.isEnabled, item.name != ".." else { return nil }
+        guard !item.isDirectory || rule.includeFolders else { return nil }
+        if let branch = rule.branches.first(where: { matches(item, branch: $0, now: now, tags: tags) }) {
+            return branch.action
+        }
+        return rule.otherwise
+    }
+
     /// Does one file answer a whole rule?
     static func matches(_ item: FileItem, rule: FolderRule, now: Date,
                         tags: [FinderTag] = []) -> Bool {
-        guard rule.isEnabled, item.name != ".." else { return false }
-        guard !item.isDirectory || rule.includeFolders else { return false }
-        // A rule with no conditions matches nothing. The other reading — "matches everything" —
-        // turns a half-written rule into a folder-wide sweep.
-        guard !rule.conditions.isEmpty else { return false }
-        return rule.matchAll
-            ? rule.conditions.allSatisfy { passes(item, condition: $0, now: now, tags: tags) }
-            : rule.conditions.contains { passes(item, condition: $0, now: now, tags: tags) }
+        decision(for: item, rule: rule, now: now, tags: tags) != nil
     }
 
     // MARK: Planning
@@ -195,16 +393,48 @@ enum FolderRules {
         var steps: [RuleStep] = []
         for item in items {
             guard item.name != ".." else { continue }
-            guard let rule = rules.first(where: {
-                matches(item, rule: $0, now: now, tags: tags[item.path] ?? [])
-            }) else { continue }
+            let fileTags = tags[item.path] ?? []
+            guard let (rule, action) = rules.lazy.compactMap({ rule in
+                decision(for: item, rule: rule, now: now, tags: fileTags).map { (rule, $0) }
+            }).first else { continue }
             steps.append(RuleStep(source: item.path,
                                   ruleName: rule.name,
-                                  action: rule.action,
-                                  target: target(for: item, action: rule.action,
-                                                 calendar: calendar)))
+                                  action: action,
+                                  target: target(for: item, action: action, calendar: calendar)))
         }
         return steps
+    }
+
+    /// Правила, которые только что стали следить за папкой: новые автоматические, снова
+    /// включённые или с новой папкой. Для них — предпросмотр того, что уже лежит, и с этой
+    /// минуты они берут только новые файлы.
+    static func newlyAutomatic(before: [FolderRule], after: [FolderRule]) -> [UUID] {
+        func watching(_ rule: FolderRule) -> Bool {
+            rule.isEnabled && rule.isAutomatic && rule.automaticBlocker == nil
+        }
+        let old = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return after.filter { rule in
+            guard watching(rule) else { return false }
+            guard let was = old[rule.id], watching(was) else { return true }
+            return FolderRule.standardized(was.folder) != FolderRule.standardized(rule.folder)
+        }.map(\.id)
+    }
+
+    /// Сдвинуть развилку вверх или вниз, не выходя за края списка.
+    static func moveBranch(_ branches: inout [RuleBranch], at index: Int, by offset: Int) {
+        let target = index + offset
+        guard branches.indices.contains(index), branches.indices.contains(target) else { return }
+        branches.swapAt(index, target)
+    }
+
+    /// Что уходит на сохранение: автоматика, которую нельзя включить (нет папки, есть «На
+    /// Полку»), записывается выключенной — переключатель и так показывал её выключенной.
+    static func sanitizedForSave(_ rules: [FolderRule]) -> [FolderRule] {
+        rules.map { rule in
+            var rule = rule
+            if rule.automaticBlocker != nil { rule.isAutomatic = false }
+            return rule
+        }
     }
 
     /// Where a file lands. Empty for the actions that leave it where it is.
@@ -282,8 +512,12 @@ enum FolderRules {
     static func tidied(_ rules: [FolderRule]) -> [FolderRule] {
         rules.map { rule in
             var rule = rule
-            for index in rule.conditions.indices where rule.conditions[index].field == .ext {
-                rule.conditions[index].text = normalizedExtensions(rule.conditions[index].text)
+            for b in rule.branches.indices {
+                for index in rule.branches[b].conditions.indices
+                where rule.branches[b].conditions[index].field == .ext {
+                    rule.branches[b].conditions[index].text =
+                        normalizedExtensions(rule.branches[b].conditions[index].text)
+                }
             }
             return rule
         }
@@ -320,6 +554,26 @@ enum FolderRules {
     }
 }
 
+// MARK: - Reading a folder
+
+/// Единственное место правил, которое читает диск: что лежит в папке и какие на нём метки.
+/// Только верхний уровень, без скрытого — как видит папку автоматика.
+enum FolderRuleDisk {
+    static func listing(of folder: String) -> (items: [FileItem], tags: [String: [FinderTag]]) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        var items: [FileItem] = []
+        var tags: [String: [FinderTag]] = [:]
+        for name in names.sorted() where !name.hasPrefix(".") {
+            let path = (folder as NSString).appendingPathComponent(name)
+            guard let item = FileItem.fromPath(path), !item.isHidden else { continue }
+            items.append(item)
+            let colors = FinderTagService.colorTags(at: path)
+            if !colors.isEmpty { tags[path] = colors }
+        }
+        return (items, tags)
+    }
+}
+
 // MARK: - Where the rules are kept
 
 /// The rules themselves, as JSON in the preferences.
@@ -328,7 +582,10 @@ enum FolderRules {
 /// list is kept exactly as it was arranged rather than sorted by name behind their back.
 final class FolderRuleStore {
     static let defaultsKey = "fcxl.folderRules"
-    static let shared = FolderRuleStore()
+    /// «Правила для папок работают в фоне» (Настройки ▸ Основные). Нет записи — включено.
+    static let backgroundKey = "fcxl.folderRules.background"
+    /// В настройках Totum: их же читает и программа выдвижной панели, которая следит за папками.
+    static let shared = FolderRuleStore(defaults: SharedDefaults.host)
 
     private let defaults: UserDefaults
 
@@ -336,8 +593,14 @@ final class FolderRuleStore {
 
     func all() -> [FolderRule] {
         guard let data = defaults.data(forKey: Self.defaultsKey),
-              let list = try? JSONDecoder().decode([FolderRule].self, from: data) else { return [] }
-        return list
+              let list = try? JSONDecoder().decode([Lenient].self, from: data) else { return [] }
+        // Правило, которое не читается, пропускается само — остальные остаются.
+        return list.compactMap(\.rule)
+    }
+
+    private struct Lenient: Decodable {
+        let rule: FolderRule?
+        init(from decoder: Decoder) throws { rule = try? FolderRule(from: decoder) }
     }
 
     func replaceAll(_ rules: [FolderRule]) {

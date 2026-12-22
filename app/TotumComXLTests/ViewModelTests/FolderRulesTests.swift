@@ -21,8 +21,135 @@ final class FolderRulesTests: XCTestCase {
     private func rule(_ name: String, _ conditions: [RuleCondition],
                       action: RuleAction = RuleAction(), matchAll: Bool = true,
                       includeFolders: Bool = false) -> FolderRule {
-        FolderRule(name: name, matchAll: matchAll, includeFolders: includeFolders,
-                   conditions: conditions, action: action)
+        FolderRule(name: name, includeFolders: includeFolders,
+                   branches: [RuleBranch(matchAll: matchAll, conditions: conditions, action: action)])
+    }
+
+    private func move(to folder: String) -> RuleAction {
+        var action = RuleAction(); action.kind = .move; action.destination = folder; return action
+    }
+
+    private func ext(_ text: String) -> RuleCondition {
+        RuleCondition(field: .ext, test: .isOneOf, text: text)
+    }
+
+    // MARK: - Развилки и «иначе»
+
+    /// Правило, записанное до развилок: matchAll/conditions/action на уровне правила. Оно
+    /// читается как одна развилка, и ничего из него не теряется.
+    func test_старыйJSONСтановитсяОднойРазвилкой() throws {
+        let json = """
+        [{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"старое","isEnabled":true,
+          "matchAll":false,"includeFolders":true,
+          "conditions":[{"id":"7F9619FF-8B86-D011-B42D-00C04FC964FF","field":"ext","test":"isOneOf",
+                         "text":".jpg","number":0}],
+          "action":{"kind":"trash","destination":"","subfolder":"","nameMask":"[N]",
+                    "extMask":"[E]","tag":"Red"}}]
+        """
+        let rules = try JSONDecoder().decode([FolderRule].self, from: Data(json.utf8))
+        let rule = try XCTUnwrap(rules.first)
+        XCTAssertEqual(rule.name, "старое")
+        XCTAssertEqual(rule.branches.count, 1)
+        XCTAssertEqual(rule.branches.first?.matchAll, false)
+        XCTAssertEqual(rule.branches.first?.conditions.first?.text, ".jpg")
+        XCTAssertEqual(rule.branches.first?.action.kind, .trash)
+        XCTAssertTrue(rule.includeFolders)
+        XCTAssertEqual(rule.folder, "")
+        XCTAssertFalse(rule.isAutomatic)
+        XCTAssertNil(rule.otherwise)
+    }
+
+    func test_перваяПодходящаяРазвилкаЗабираетФайл() {
+        let sorting = FolderRule(name: "загрузки", branches: [
+            RuleBranch(conditions: [ext("jpg")], action: move(to: "/дом/Картинки")),
+            RuleBranch(conditions: [ext("mp4")], action: move(to: "/дом/Видео")),
+        ])
+        let plan = FolderRules.plan(items: [file("снимок.jpg"), file("кино.mp4"), file("записка.txt")],
+                                    rules: [sorting], now: now)
+        XCTAssertEqual(plan.map(\.target), ["/дом/Картинки/снимок.jpg", "/дом/Видео/кино.mp4"])
+        XCTAssertEqual(plan.first?.ruleName, "загрузки")
+    }
+
+    func test_иначеЗабираетОстальное() {
+        var trash = RuleAction(); trash.kind = .trash
+        let sorting = FolderRule(name: "загрузки", branches: [
+            RuleBranch(conditions: [ext("jpg")], action: move(to: "/дом/Картинки")),
+        ], otherwise: trash)
+        let up = FileItem(path: "/дом", name: "..", fileExtension: "", size: 0,
+                          isDirectory: true, isHidden: false, isSymlink: false,
+                          permissions: "drwxr-xr-x", dateModified: now)
+        let plan = FolderRules.plan(items: [file("снимок.jpg"), file("записка.txt"),
+                                            file("Архив", isDirectory: true), up],
+                                    rules: [sorting], now: now)
+        XCTAssertEqual(plan.map(\.source), ["/дом/Загрузки/снимок.jpg", "/дом/Загрузки/записка.txt"],
+                       "папки без флажка и «..» «иначе» не забирает")
+        XCTAssertEqual(plan.last?.action.kind, .trash)
+    }
+
+    func test_выключенноеПравилоИначеНеСрабатывает() {
+        var trash = RuleAction(); trash.kind = .trash
+        var off = FolderRule(name: "выкл", branches: [], otherwise: trash)
+        off.isEnabled = false
+        XCTAssertTrue(FolderRules.plan(items: [file("записка.txt")], rules: [off], now: now).isEmpty)
+    }
+
+    func test_правилоСПапкойНеДляЧужойПапки() {
+        var rule = FolderRule(name: "загрузки")
+        rule.folder = "/дом/Загрузки"
+        XCTAssertTrue(rule.applies(toFolder: "/дом/Загрузки/"))
+        XCTAssertTrue(rule.applies(toFolder: "/дом/Загрузки"))
+        XCTAssertFalse(rule.applies(toFolder: "/дом/Документы"))
+        XCTAssertFalse(rule.applies(toFolder: "/дом/Загрузки/Старое"), "вложенные папки — не своя")
+        XCTAssertTrue(FolderRule(name: "везде").applies(toFolder: "/где/угодно"))
+    }
+
+    /// Какие правила только что стали автоматическими: для них — предпросмотр уже лежащих
+    /// файлов, и с этого мига они берут только новые.
+    func test_новаяАвтоматикаЗамечается() {
+        let manual = FolderRule(name: "ручное", folder: "/дом/Загрузки",
+                                branches: [RuleBranch(conditions: [ext("jpg")], action: move(to: "/дом/К"))])
+        var auto = manual
+        auto.isAutomatic = true
+        XCTAssertEqual(FolderRules.newlyAutomatic(before: [manual], after: [auto]), [manual.id])
+        XCTAssertEqual(FolderRules.newlyAutomatic(before: [auto], after: [auto]), [], "без изменений")
+        var moved = auto
+        moved.folder = "/дом/Рабочий стол"
+        XCTAssertEqual(FolderRules.newlyAutomatic(before: [auto], after: [moved]), [auto.id],
+                       "сменилась папка — новая папка снова с предпросмотром")
+        var off = auto
+        off.isEnabled = false
+        XCTAssertEqual(FolderRules.newlyAutomatic(before: [manual], after: [off]), [], "выключено")
+        XCTAssertEqual(FolderRules.newlyAutomatic(before: [off], after: [auto]), [auto.id],
+                       "снова включили — снова только новые")
+        XCTAssertEqual(FolderRules.newlyAutomatic(before: [], after: [auto]), [auto.id], "новое правило")
+        var noFolder = auto
+        noFolder.folder = ""
+        XCTAssertEqual(FolderRules.newlyAutomatic(before: [], after: [noFolder]), [], "без папки не следит")
+    }
+
+    func test_развилкаДвигаетсяВПределахСписка() {
+        let a = RuleBranch(), b = RuleBranch(), c = RuleBranch()
+        var list = [a, b, c]
+        FolderRules.moveBranch(&list, at: 0, by: -1)
+        XCTAssertEqual(list.map(\.id), [a, b, c].map(\.id))
+        FolderRules.moveBranch(&list, at: 0, by: 1)
+        XCTAssertEqual(list.map(\.id), [b, a, c].map(\.id))
+        FolderRules.moveBranch(&list, at: 2, by: 1)
+        XCTAssertEqual(list.map(\.id), [b, a, c].map(\.id))
+    }
+
+    func test_автоматикаБезПапкиИСПолкойНельзя() {
+        var rule = FolderRule(name: "загрузки",
+                              branches: [RuleBranch(conditions: [ext("jpg")], action: move(to: "/дом/К"))])
+        XCTAssertEqual(rule.automaticBlocker, "rules.auto.needsFolder")
+        rule.folder = "/дом/Загрузки"
+        XCTAssertNil(rule.automaticBlocker)
+        var shelf = RuleAction(); shelf.kind = .shelf
+        rule.otherwise = shelf
+        XCTAssertEqual(rule.automaticBlocker, "rules.auto.noShelf")
+        rule.otherwise = nil
+        rule.branches.append(RuleBranch(conditions: [ext("png")], action: shelf))
+        XCTAssertEqual(rule.automaticBlocker, "rules.auto.noShelf")
     }
 
     // MARK: - One condition at a time
@@ -56,8 +183,9 @@ final class FolderRulesTests: XCTestCase {
         let condition = RuleCondition(field: .ext, test: .isOneOf, text: "zip, 7z, rar")
         XCTAssertTrue(FolderRules.passes(asTheListingGivesIt, condition: condition,
                                          now: now, tags: []))
-        let unpack = FolderRule(name: "распаковать", matchAll: false, conditions: [condition],
-                                action: { var a = RuleAction(); a.kind = .unpack; return a }())
+        let unpack = rule("распаковать", [condition],
+                          action: { var a = RuleAction(); a.kind = .unpack; return a }(),
+                          matchAll: false)
         let plan = FolderRules.plan(items: [asTheListingGivesIt], rules: [unpack], now: now)
         XCTAssertEqual(plan.count, 1, "архив попадает в план")
         XCTAssertEqual(plan.first?.target, "/дом/Загрузки/Multiple files")
@@ -111,6 +239,95 @@ final class FolderRulesTests: XCTestCase {
                                          now: now, tags: []))
     }
 
+    /// «Архивы» — то, что Totum сам открывает как архив. Справка обещала слово archive, а
+    /// условие его не знало: архивы молча считались «остальным».
+    func testKindKnowsArchives() {
+        let archives = RuleCondition(field: .kind, test: .isOneOf, text: "archive")
+        for name in ["проект.zip", "ПРОЕКТ.RAR", "копия.7z", "исходники.tar.gz", "лог.gz"] {
+            XCTAssertTrue(FolderRules.passes(file(name), condition: archives, now: now, tags: []), name)
+        }
+        for name in ["книга.pdf", "снимок.jpg", "программа.pkg", "без расширения"] {
+            XCTAssertFalse(FolderRules.passes(file(name), condition: archives, now: now, tags: []), name)
+        }
+    }
+
+    /// «Книга.fb2.zip» — книга: Totum её читает, а не распаковывает.
+    func testZippedBookIsABookNotAnArchive() {
+        let books = RuleCondition(field: .kind, test: .isOneOf, text: "book")
+        let archives = RuleCondition(field: .kind, test: .isOneOf, text: "archive")
+        XCTAssertTrue(FolderRules.passes(file("Книга.fb2.zip"), condition: books, now: now, tags: []))
+        XCTAssertFalse(FolderRules.passes(file("Книга.fb2.zip"), condition: archives, now: now, tags: []))
+    }
+
+    /// Ничего не выбрано — условие не дописано. «Не из ничего» подходило каждому файлу, и
+    /// автоматическое правило вымело бы всю папку.
+    func testKindWithNothingChosenTakesNoFile() {
+        for text in ["", "  ", "картинки"] {
+            for test in [RuleCondition.Test.isOneOf, .isNotOneOf] {
+                let condition = RuleCondition(field: .kind, test: test, text: text)
+                XCTAssertFalse(FolderRules.passes(file("снимок.jpg"), condition: condition,
+                                                  now: now, tags: []), "\(test) «\(text)»")
+            }
+        }
+    }
+
+    /// Правила, где роды вписаны словами, читаются как прежде, а список пишет те же слова.
+    func testKindsReadOldWordsAndWriteThemBack() {
+        XCTAssertEqual(RuleKind.listed(in: "Image, VIDEO; officeDocument картинки"),
+                       [.image, .video, .officedocument])
+        XCTAssertEqual(RuleKind.text([.video, .image, .archive]), "image, video, archive")
+        for kind in RuleKind.allCases {
+            XCTAssertEqual(RuleKind.listed(in: RuleKind.text([kind])), [kind])
+        }
+    }
+
+    func testEveryKindHasAName() {
+        for kind in RuleKind.allCases {
+            XCTAssertFalse(kind.localizedName.hasPrefix("rules.kind."), kind.rawValue)
+        }
+        XCTAssertEqual(Set(RuleKind.allCases.map(\.localizedName)).count, RuleKind.allCases.count,
+                       "две одинаковые строки в списке не различить")
+    }
+
+    func testChangingTheFieldKeepsOnlyWhatStillMakesSense() {
+        var condition = RuleCondition(field: .name, test: .matches, text: "отчёт*")
+        condition.change(to: .kind)
+        XCTAssertEqual(condition.test, .isOneOf)
+        XCTAssertEqual(condition.text, "", "маска — не род файла")
+
+        condition.text = RuleKind.text([.officedocument])
+        condition.change(to: .name)
+        XCTAssertEqual(condition.test, .matches)
+        XCTAssertEqual(condition.text, "", "внутреннее слово маской не становится")
+
+        condition.text = "jpg jpeg"
+        condition.change(to: .ext)
+        XCTAssertEqual(condition.text, ".jpg, .jpeg")
+        condition.change(to: .ext)
+        XCTAssertEqual(condition.text, ".jpg, .jpeg", "тот же признак ничего не трогает")
+    }
+
+    /// Правила, где метки вписаны словами, читаются как прежде; список пишет те же слова.
+    func testTagsReadOldWordsAndWriteThemBack() {
+        XCTAssertEqual(FinderTag.listed(in: "blue, RED; Красный"), [.red, .blue])
+        XCTAssertEqual(FinderTag.text([.blue, .red]), "Red, Blue")
+        for tag in FinderTag.allCases {
+            XCTAssertEqual(FinderTag.listed(in: FinderTag.text([tag])), [tag])
+        }
+    }
+
+    /// Метки выбираются галочками, поэтому слова в условии — внутренние, как у родов файла.
+    func testChangingTheFieldToAndFromTags() {
+        var condition = RuleCondition(field: .name, test: .matches, text: "отчёт*")
+        condition.change(to: .tag)
+        XCTAssertEqual(condition.test, .isOneOf)
+        XCTAssertEqual(condition.text, "", "маска — не метка")
+
+        condition.text = "Red, Blue"
+        condition.change(to: .name)
+        XCTAssertEqual(condition.text, "", "имя метки маской не становится")
+    }
+
     func testSizeIsAskedInMegabytes() {
         let big = RuleCondition(field: .size, test: .isBigger, number: 10)
         XCTAssertTrue(FolderRules.passes(file("кино.mp4", size: 11 * 1024 * 1024),
@@ -144,6 +361,44 @@ final class FolderRulesTests: XCTestCase {
                                          now: now, tags: [.green]))
         XCTAssertFalse(FolderRules.passes(file("важное.txt"), condition: condition,
                                           now: now, tags: [.blue]))
+    }
+
+    /// Поле, в которое ничего не вписано, — недописанное условие. «Не из» и «не подходит под» с таким
+    /// полем подходили бы каждому файлу, и автоматическое правило увезло бы всю папку.
+    func testAnUnfinishedConditionTakesNoFile() {
+        let unfinished: [(RuleCondition.Field, [String])] = [
+            (.name, ["", "   ", ";", "!", " , "]),
+            (.ext, ["", "  ", ".", " , ."]),
+            (.tag, ["", "  ", ",", "нет такой метки"]),
+        ]
+        for (field, texts) in unfinished {
+            for text in texts {
+                for test in field.tests {
+                    let condition = RuleCondition(field: field, test: test, text: text)
+                    XCTAssertFalse(FolderRules.passes(file("снимок.jpg"), condition: condition,
+                                                      now: now, tags: [.red]),
+                                   "\(field) \(test) «\(text)»")
+                }
+            }
+        }
+    }
+
+    /// Дописанное «не из» работает как прежде, и файлы без расширения и без метки под него подходят.
+    func testAFinishedExclusionStillTakesTheRest() {
+        let notJpg = RuleCondition(field: .ext, test: .isNotOneOf, text: ".jpg")
+        XCTAssertTrue(FolderRules.passes(file("договор.pdf"), condition: notJpg, now: now, tags: []))
+        XCTAssertTrue(FolderRules.passes(file("README"), condition: notJpg, now: now, tags: []))
+        XCTAssertFalse(FolderRules.passes(file("снимок.jpg"), condition: notJpg, now: now, tags: []))
+
+        let notRed = RuleCondition(field: .tag, test: .isNotOneOf, text: "Red")
+        XCTAssertTrue(FolderRules.passes(file("а.txt"), condition: notRed, now: now, tags: []))
+        XCTAssertTrue(FolderRules.passes(file("а.txt"), condition: notRed, now: now, tags: [.blue]))
+        XCTAssertFalse(FolderRules.passes(file("а.txt"), condition: notRed, now: now, tags: [.red]))
+
+        // Одни исключения в маске — тоже дописанное условие.
+        let onlyExcludes = RuleCondition(field: .name, test: .matches, text: "!*.tmp")
+        XCTAssertTrue(FolderRules.passes(file("а.txt"), condition: onlyExcludes, now: now, tags: []))
+        XCTAssertFalse(FolderRules.passes(file("а.tmp"), condition: onlyExcludes, now: now, tags: []))
     }
 
     // MARK: - A whole rule
@@ -269,7 +524,8 @@ final class FolderRuleStoreTests: XCTestCase {
 
     private func rule(_ name: String, enabled: Bool = true) -> FolderRule {
         FolderRule(name: name, isEnabled: enabled,
-                   conditions: [RuleCondition(field: .ext, test: .isOneOf, text: "jpg")])
+                   branches: [RuleBranch(conditions: [RuleCondition(field: .ext, test: .isOneOf,
+                                                                    text: "jpg")])])
     }
 
     func testNothingSavedIsAnEmptyList() {
@@ -279,33 +535,65 @@ final class FolderRuleStoreTests: XCTestCase {
 
     func testRulesSurviveWritingAndReadingInTheSameOrder() {
         var second = rule("второе")
-        second.action.kind = .trash
-        second.matchAll = false
+        second.branches[0].action.kind = .trash
+        second.branches[0].matchAll = false
         second.includeFolders = true
         store.replaceAll([rule("первое"), second])
 
         let read = store.all()
         XCTAssertEqual(read.map(\.name), ["первое", "второе"], "порядок — это смысл, он сохраняется")
-        XCTAssertEqual(read.last?.action.kind, .trash)
-        XCTAssertFalse(read.last?.matchAll ?? true)
+        XCTAssertEqual(read.last?.branches.first?.action.kind, .trash)
+        XCTAssertFalse(read.last?.branches.first?.matchAll ?? true)
         XCTAssertTrue(read.last?.includeFolders ?? false)
-        XCTAssertEqual(read.first?.conditions.first?.text, ".jpg",
+        XCTAssertEqual(read.first?.branches.first?.conditions.first?.text, ".jpg",
                        "сохранение приводит список расширений в законченный вид")
     }
 
     /// The last extension typed never meets a separator, so it never gets its dot while typing.
     /// Saving is where the list is finished — nobody should have to type a trailing comma.
     func testSavingFinishesTheLastExtension() {
-        var rule = FolderRule(name: "картинки")
-        rule.conditions = [
+        let rule = FolderRule(name: "картинки", branches: [RuleBranch(conditions: [
             RuleCondition(field: .ext, test: .isOneOf, text: ".jpg, .jpeg, png"),
             RuleCondition(field: .name, test: .matches, text: "отчёт за май"),
-        ]
+        ])])
         store.replaceAll([rule])
         let read = store.all()
-        XCTAssertEqual(read.first?.conditions.first?.text, ".jpg, .jpeg, .png")
-        XCTAssertEqual(read.first?.conditions.last?.text, "отчёт за май",
+        XCTAssertEqual(read.first?.branches.first?.conditions.first?.text, ".jpg, .jpeg, .png")
+        XCTAssertEqual(read.first?.branches.first?.conditions.last?.text, "отчёт за май",
                        "маска имени — не список расширений, её трогать нельзя")
+    }
+
+    func test_сохранениеПриводитРасширенияВоВсехРазвилках() {
+        let rule = FolderRule(name: "две", branches: [
+            RuleBranch(conditions: [RuleCondition(field: .ext, test: .isOneOf, text: "jpg")]),
+            RuleBranch(conditions: [RuleCondition(field: .ext, test: .isOneOf, text: "mp4 mov")]),
+        ])
+        store.replaceAll([rule])
+        XCTAssertEqual(store.all().first?.branches.map { $0.conditions.first?.text },
+                       [".jpg", ".mp4, .mov"])
+    }
+
+    func test_развилкиИИначеПереживаютСохранение() {
+        var trash = RuleAction(); trash.kind = .trash
+        let since = Date(timeIntervalSince1970: 1_766_000_000)
+        let rule = FolderRule(name: "загрузки", folder: "/дом/Загрузки", isAutomatic: true,
+                              automaticSince: since, branches: [
+                                  RuleBranch(conditions: [RuleCondition(field: .ext, test: .isOneOf,
+                                                                        text: ".jpg")]),
+                                  RuleBranch(matchAll: false, conditions: [
+                                      RuleCondition(field: .size, test: .isBigger, number: 5)]),
+                              ], otherwise: trash)
+        store.replaceAll([rule])
+        XCTAssertEqual(store.all(), [rule])
+    }
+
+    /// Одно испорченное правило не уносит с собой весь список.
+    func test_нечитаемоеПравилоНеУноситОстальные() throws {
+        let good = try JSONEncoder().encode(rule("целое"))
+        let goodText = String(decoding: good, as: UTF8.self)
+        let list = "[{\"name\": 5}, \(goodText)]"
+        defaults.set(Data(list.utf8), forKey: FolderRuleStore.defaultsKey)
+        XCTAssertEqual(store.all().map(\.name), ["целое"])
     }
 
     func testOnlySwitchedOnRulesAreRun() {

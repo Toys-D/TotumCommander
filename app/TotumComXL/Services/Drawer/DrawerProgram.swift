@@ -47,6 +47,8 @@ enum DrawerProgram {
     /// разные, общей памяти у них нет.
     enum Command: String {
         case quit, showSettings, toggle
+        /// Правила для папок или выключатель фона изменились — перечитать (FolderRuleWatcher).
+        case rulesChanged
         /// Только ключом запуска: попросить «Универсальный доступ» сразу (TrackpadGestures).
         case requestAccess
 
@@ -90,10 +92,17 @@ enum DrawerProgram {
     static func setEnabled(_ enabled: Bool) {
         SharedDefaults.host.set(enabled, forKey: DrawerSettings.enabledKey)
         if enabled {
-            launch()
+            // Программа уже следит за папками без панели — ей сказать, а не запускать заново.
+            if isRunning { send(.rulesChanged) } else { launch() }
         } else {
-            send(.quit)
+            send(disableCommand(rulesNeeded: FolderRuleBackground.neededNow))
         }
+    }
+
+    /// Панель выключили. Нужна программа автоматическим правилам — она остаётся без панели и
+    /// значка; не нужна — выходит.
+    nonisolated static func disableCommand(rulesNeeded: Bool) -> Command {
+        rulesNeeded ? .rulesChanged : .quit
     }
 
     /// Выход программы панели отменили: в редакторе несохранённый текст, и человек ответил
@@ -110,7 +119,8 @@ enum DrawerProgram {
     /// программа, так и работала бы прежней версией из памяти.
     @MainActor
     static func startIfEnabled() {
-        guard DrawerSettings.isEnabled, isInstalled else { return }
+        // Нужна панели — или автоматическим правилам, которые следят за папками и без неё.
+        guard FolderRuleBackground.programShouldRunNow, isInstalled else { return }
         if !isRunning {
             launch()
         } else if isStale(recordedBuild: recordedBuild(), ownBuild: APP_BUILD) {
@@ -169,6 +179,8 @@ enum SharedDefaults {
     static let keys: Set<String> = [
         "fcxl.remoteConnections", FavoriteFolders.key, DrawerSettings.enabledKey,
         DrawerProgram.runningBuildKey,
+        // Правила для папок: следит за ними программа панели, и когда Totum закрыт.
+        FolderRuleStore.defaultsKey, FolderRuleStore.backgroundKey,
     ]
 
     nonisolated(unsafe) static let host: UserDefaults = {

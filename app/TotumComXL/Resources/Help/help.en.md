@@ -356,7 +356,10 @@ Cuts a file into parts of a given size (10 MB, 25 MB, 100 MB, CD, DVD or your ow
 Name and extension masks with tags: `[N]` name, `[N2-5]` a part, `[E]` extension, `[C]` counter (start, step, digits, letters), `[Y][M][D][h][m][s]` date and time, `[P][G][B0]` folder names, `[=tc.size]`, `[=tc.width]` metadata, `[U][L][F][f][n]` case, `[X]` clipboard. Find and replace (regex, case, first only, in extension), case of the result, `/` in the mask sorts into folders. A preview with conflict highlighting, editing a name by double-click, **Undo**, presets. The tag reference — a button in the window.
 
 ### 9.7. Rules… / Apply Rules to This Folder
-A rule: conditions (name by mask, extension, kind of file, size, age by date modified/created/added, tag) and an action (move, copy, rename by mask, to the Trash, set a tag, to the Shelf, unpack), with "Where to" and a subfolder by date (`yyyy/MM`). Rules are read top to bottom; a file takes the first that matches. Applying happens only on command over the current folder, with a "what will happen" list and a switch on every row. Everything can be undone with ⌘Z.
+A rule: conditions (name by mask, extension, kind of file, size, age by date modified/created/added, tag) and an action (move, copy, rename by mask, to the Trash, set a tag, to the Shelf, unpack), with "Where to" and a subfolder by date (`yyyy/MM`). One rule can hold several forks: "IF" with its own conditions and action, "+ If" adds another, "OTHERWISE" says what to do with the rest of the files. Rules and forks are read top to bottom; a file takes the first that matches. A condition with nothing typed or chosen matches no file.
+
+- **On command** — "Apply Rules to This Folder": first a "what will happen" list with a switch on every row. Everything can be undone with ⌘Z.
+- **Automatically** — a switch in the rule itself: new files in its folder are sorted by themselves, even when Totum is closed. What was done is in the "Log…" window, with a button to put it back. The "Put on the shelf" action does not work in an automatic rule. To stop them all at once — "Settings ▸ General ▸ Folder rules work in the background".
 
 ### 9.8. PDF
 **Make a PDF…** from pictures (page by picture size or A4 with margins, order with arrows), **Merge into one PDF…** (two or more), **Split the PDF…** (every page, every N pages, chosen ranges `1-3, 7, 12-`), **Rotate the pages…** (90° right/left, 180°, all or a range, copy or replace the original). The result lands next to the first file with a mark in the name; existing files are never overwritten.
@@ -454,7 +457,7 @@ In the network menu clouds are shown by account; an account is any sign-in to th
 ## 12. Shelf, Trash, Monitor, Disks
 
 ### 12.1. Shelf
-The toolbar button and "View ▸ Shelf". Put files from different folders on it ("Put on the shelf" in the context menu), then open the shelf in a panel and take everything at once with a single F5. The "From" column shows the source folder. "Take off the shelf", "Empty the shelf". With the setting "the file under the cursor takes part in operations" it goes on the shelf too. A folder rule can put files on the shelf too.
+The toolbar button and "View ▸ Shelf". Put files from different folders on it ("Put on the shelf" in the context menu), then open the shelf in a panel and take everything at once with a single F5. The "From" column shows the source folder. "Take off the shelf" and "Empty the shelf" are in a file's context menu; to empty it, right-clicking an empty spot works too: the files themselves stay where they are. With the setting "the file under the cursor takes part in operations" it goes on the shelf too. A folder rule can put files on the shelf too.
 
 ### 12.2. Trash
 The toolbar button and "View ▸ Trash". Inside: **Put Back** to the former place, **Erase forever**, **Empty Trash** (with count and volume). Columns "From" and "Date Deleted".
@@ -512,6 +515,7 @@ The colours of the interface, cursor and tabs, the file-colour rules and the fol
 - **Mouse** — double-click interval; selecting with a drag rectangle, as in Explorer; force click on the trackpad: nothing, open or view.
 - **Confirmation dialogs** — whether to ask before copying and moving (drag and drop too), deleting, creating an archive, unpacking.
 - **Operation queue ▸ Simultaneous operations** — how many operations the queue runs at once, network and disk alike. On different disks operations run together; on one external or network disk, one at a time: together they only get in each other's way there. On the internal disk they run together. At most as many connections to one server; if it refuses one, the program switches to one at a time by itself.
+- **Folder rules work in the background** — automatic rules sort new files even when Totum is closed (section 9.7). Off — rules run only on command.
 - **Breadcrumbs** — select all text when editing the path.
 
 ### Keys

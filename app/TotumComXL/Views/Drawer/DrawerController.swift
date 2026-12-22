@@ -119,7 +119,8 @@ final class DrawerController: NSObject, NSWindowDelegate {
         // «Отмене» панель остаётся как была — со значком и сочетанием, чтобы до правки можно
         // было добраться. Поэтому до ответа с неё ничего не снимаем; запись входа снимается
         // при самом выходе (AppDelegate.applicationWillTerminate).
-        if AppMode.isDrawer {
+        // Остаётся, если нужна автоматическим правилам: тогда без сочетания и значка, только слежение.
+        if AppMode.isDrawer, !FolderRuleBackground.neededNow {
             NSApp.terminate(nil)
             return
         }

@@ -2339,9 +2339,51 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     /// Write the rules. They are kept whole, in order — the order is what decides which rule
     /// gets a file when two of them want it.
     @objc func handleFolderRules(_ sender: Any?) {
-        guard let updated = DialogService.shared
-            .showFolderRulesEditor(rules: FolderRuleStore.shared.all()) else { return }
+        let before = FolderRuleStore.shared.all()
+        // «Показать» в журнале: панель идёт к файлу, когда редактор закроют, — сохранят его или нет.
+        var reveal: String?
+        let ops = splitVC.activePanelViewModel.operationsService
+        let edited = DialogService.shared.showFolderRulesEditor(rules: before, onJournal: {
+            if let path = DialogService.shared.showFolderRulesJournal(journal: .shared, ops: ops) {
+                reveal = path
+            }
+        })
+        defer { if let reveal { revealInActivePanel(reveal) } }
+        guard var updated = edited else { return }
+        // Только что включённая автоматика берёт лишь новые файлы — с этой минуты. Что уже лежит
+        // в папке, показывается ниже, и трогается только по слову человека.
+        let fresh = FolderRules.newlyAutomatic(before: before, after: updated)
+        let now = Date()
+        for index in updated.indices where fresh.contains(updated[index].id) {
+            updated[index].automaticSince = now
+        }
         FolderRuleStore.shared.replaceAll(updated)
+        FolderRuleBackground.rulesChanged()
+        let saved = updated
+        Task { @MainActor in
+            for rule in saved where fresh.contains(rule.id) {
+                await offerFilesAlreadyThere(for: rule)
+            }
+        }
+    }
+
+    /// Открыть папку файла в активной панели и встать курсором на него.
+    private func revealInActivePanel(_ path: String) {
+        let vm = splitVC.activePanelViewModel
+        if vm.insideRemote { vm.exitRemote() }
+        vm.loadDirectory(at: (path as NSString).deletingLastPathComponent, resetCursor: false,
+                         preferredCursorPath: path)
+    }
+
+    /// Автоматику включили: вот что правило сделало бы с тем, что уже лежит в его папке.
+    /// «Выполнить» — разложить, «Отмена» — не трогать; дальше правило берёт только новое.
+    private func offerFilesAlreadyThere(for rule: FolderRule) async {
+        let listing = FolderRuleDisk.listing(of: rule.folder)
+        let steps = FolderRules.plan(items: listing.items, rules: [rule], tags: listing.tags)
+        guard !steps.isEmpty,
+              let chosen = DialogService.shared.showFolderRulesApply(folder: rule.folder, steps: steps),
+              !chosen.isEmpty else { return }
+        await runRuleSteps(chosen)
     }
 
     /// Run the rules over the folder in front of the person — after showing what that would do.
@@ -2352,10 +2394,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                                           message: L("rules.apply.notHere"))
             return
         }
-        let rules = FolderRuleStore.shared.active()
-        guard !rules.isEmpty else {
+        let active = FolderRuleStore.shared.active()
+        guard !active.isEmpty else {
             DialogService.shared.showInfo(title: L("rules.apply.title"),
                                           message: L("rules.apply.noRules"))
+            return
+        }
+        // У правила со своей папкой — только своя папка; правила без папки — для любой.
+        let rules = active.filter { $0.applies(toFolder: vm.currentPath) }
+        guard !rules.isEmpty else {
+            DialogService.shared.showInfo(title: L("rules.apply.title"),
+                                          message: L("rules.apply.noRulesHere"))
             return
         }
         let steps = FolderRules.plan(items: vm.allItems, rules: rules, tags: vm.tagsByPath)
@@ -2375,64 +2424,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     /// person could not have done by hand, and undo knows about it either way.
     private func runRuleSteps(_ steps: [RuleStep]) async {
         let ops = splitVC.activePanelViewModel.operationsService
-        var failed: Error?
-
-        func items(_ steps: [RuleStep]) -> [FileItem] {
-            steps.compactMap { FileItem.fromPath($0.source) }
-        }
-
-        do {
-            // Moves and copies are grouped by destination: one operation with its progress and
-            // its conflict dialog, rather than one per file.
-            for kind in [RuleAction.Kind.move, .copy] {
-                let group = steps.filter { $0.action.kind == kind }
-                let byFolder = Dictionary(grouping: group) {
-                    ($0.target as NSString).deletingLastPathComponent
-                }
-                for (folder, group) in byFolder where !folder.isEmpty {
-                    // A date-stamped subfolder ("2024/09") usually does not exist yet.
-                    try FileManager.default.createDirectory(atPath: folder,
-                                                            withIntermediateDirectories: true)
-                    if kind == .move {
-                        try await ops.moveItems(items(group), to: folder)
-                    } else {
-                        try await ops.copyItems(items(group), to: folder)
-                    }
-                }
-            }
-
-            for step in steps where step.action.kind == .rename {
-                guard let item = FileItem.fromPath(step.source), !step.target.isEmpty else { continue }
-                try ops.renameItem(item, to: (step.target as NSString).lastPathComponent)
-            }
-
-            let toTrash = items(steps.filter { $0.action.kind == .trash })
-            if !toTrash.isEmpty { try await ops.trashItems(toTrash) }
-
-            for step in steps where step.action.kind == .tag {
-                _ = FinderTagService.setTags([step.action.tag], at: step.source)
-            }
-
-            let toShelf = steps.filter { $0.action.kind == .shelf }.map(\.source)
-            if !toShelf.isEmpty { _ = DropStackStore.add(toShelf) }
-
-            for step in steps where step.action.kind == .unpack {
-                // The program's own unpacker, with its own "into a folder named after the
-                // archive" rule — the same road as the panel's own unpack.
-                let archive = step.source
-                let folder = (archive as NSString).deletingLastPathComponent
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    ops.unpackArchive(at: archive, to: folder, createSubfolder: true,
-                                      overwriteExisting: false) { error in
-                        if let error { continuation.resume(throwing: error) }
-                        else { continuation.resume() }
-                    }
-                }
-            }
-        } catch {
-            failed = error
-        }
-
+        let failed = await FolderRuleRunner.run(steps, ops: ops, mode: .interactive).firstError
         splitVC.leftPanelVM.reloadKeepingCursor()
         splitVC.rightPanelVM.reloadKeepingCursor()
         if let failed {

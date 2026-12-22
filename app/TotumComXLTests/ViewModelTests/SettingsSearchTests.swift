@@ -25,6 +25,14 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(SettingsSearch.hits(for: "", index: index) { titles[$0] ?? $0 }.isEmpty)
     }
 
+    /// Выключатель фоновых правил ищется по словам из его подписи — и ведёт в «Основные».
+    func test_правилаВФонеНаходятсяВОсновных() {
+        let ru = ["settings.folderRulesBackground": "Правила для папок работают в фоне"]
+        let hits = SettingsSearch.hits(for: "фоне", index: SettingsSearchIndex.entries) { ru[$0] ?? $0 }
+        XCTAssertEqual(hits.first?.key, "settings.folderRulesBackground")
+        XCTAssertEqual(hits.first?.section, .general)
+    }
+
     func test_индексПокрываетВсеРазделыИОбаЯзыка() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()

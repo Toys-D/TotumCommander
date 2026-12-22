@@ -221,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // Панель выключили — её программа не возвращается при входе в систему. Желание
         // «запускать при входе» остаётся: включат снова — вернётся.
-        if AppMode.isDrawer, !DrawerSettings.isEnabled { DrawerLoginItem.suspend() }
+        if AppMode.isDrawer, !FolderRuleBackground.programShouldRunNow { DrawerLoginItem.suspend() }
         // The pasteboard outlives the app, but the "these were cut" mark is ours and in-memory.
         // Clear it explicitly so a paste after a restart can never be treated as a move.
         FileClipboard.clearCutMark()
@@ -267,7 +267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startDrawerProgram() {
         // Запущена, а панель выключена (устаревшая запись входа, запуск руками) — не жить
         // в фоне без спроса.
-        guard DrawerSettings.isEnabled else {
+        // Панель выключена и правилам следить не за чем — тоже не жить.
+        guard FolderRuleBackground.programShouldRunNow else {
             DrawerLoginItem.suspend()
             NSApp.terminate(nil)
             return
@@ -276,7 +277,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // По ней Totum узнаёт, что панель осталась от прежней версии (startIfEnabled).
         DrawerProgram.recordRunningBuild()
         DrawerController.shared.start()
+        FolderRuleWatcher.shared.reload()
         DrawerProgram.observe(.quit) { NSApp.terminate(nil) }
+        DrawerProgram.observe(.rulesChanged) { [weak self] in
+            FolderRuleWatcher.shared.reload()
+            // Панель включили или выключили — или правилам программа больше не нужна (выход).
+            DrawerController.shared.applySettings()
+            self?.askAboutLoginItemOnce()
+        }
         DrawerProgram.observe(.toggle) { DrawerController.shared.toggle() }
         DrawerProgram.observe(.showSettings) { [weak self] in self?.showSettings(section: .drawer) }
         if CommandLine.arguments.contains(DrawerProgram.Command.showSettings.argument) {
@@ -292,7 +300,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// слова человека её не делают.
     @MainActor
     private func askAboutLoginItemOnce() {
-        guard DrawerLoginItem.wanted == nil else { return }
+        // Про панель уже отказались — но теперь в фоне работают правила: им без запуска при
+        // входе не жить после перезагрузки. Спросить ещё раз, один, уже про правила.
+        let forRules = FolderRuleBackground.neededNow
+            && !UserDefaults.standard.bool(forKey: FolderRuleBackground.loginAskedKey)
+        guard DrawerLoginItem.wanted == nil || (DrawerLoginItem.wanted == false && forRules) else { return }
+        if forRules { UserDefaults.standard.set(true, forKey: FolderRuleBackground.loginAskedKey) }
         // Уже записана (человек сам добавил её в объекты входа) — спрашивать не о чем.
         guard DrawerLoginItem.state == .off else {
             UserDefaults.standard.set(true, forKey: DrawerLoginItem.wantedKey)
@@ -303,7 +316,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Вопрос всплывает сам, поверх того, чем человек занят: согласие — только щелчком,
             // Enter и Esc отвечают «Не сейчас» (showConsent).
             let yes = DialogService.shared.showConsent(
-                title: L("drawer.login.title"), message: L("drawer.login.message"),
+                title: L("drawer.login.title"),
+                message: L(forRules && !DrawerSettings.isEnabled ? "drawer.login.rules.message"
+                                                                 : "drawer.login.message"),
                 allowTitle: L("drawer.login.enable"), declineTitle: L("drawer.offer.later"))
             if let failure = DrawerLoginItem.choose(yes), yes {
                 DialogService.shared.showError(title: L("drawer.login.failed"), message: failure)

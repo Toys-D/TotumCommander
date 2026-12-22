@@ -969,6 +969,103 @@ struct FCXLDropdown<T: Hashable>: View {
     }
 }
 
+/// То же, но выбрать можно несколько: окошко с галочками, которое не закрывается после каждой.
+/// В строке — выбранное через запятую; пока пусто, серая подсказка.
+struct FCXLCheckDropdown<T: Hashable>: View {
+    @Binding var selection: Set<T>
+    let options: [(value: T, label: String)]
+    let placeholder: String
+    /// Пояснение внизу окошка, если есть что пояснить.
+    var note: String?
+    /// Цветная точка перед названием — для меток.
+    var dot: ((T) -> Color)?
+
+    @State private var isOpen = false
+
+    static func title(_ selection: Set<T>, _ options: [(value: T, label: String)]) -> String {
+        options.filter { selection.contains($0.value) }.map(\.label).joined(separator: ", ")
+    }
+
+    var body: some View {
+        let title = Self.title(selection, options)
+        Button { isOpen.toggle() } label: {
+            HStack(spacing: 5) {
+                Text(title.isEmpty ? placeholder : title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(title.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .focusEffectDisabled()
+        .help(title)
+        .fcxlPopover(isPresented: $isOpen, arrowEdge: .bottom) {
+            FCXLCheckList(selection: $selection, options: options, note: note, dot: dot)
+        }
+    }
+}
+
+/// Содержимое окошка с галочками — отдельно, чтобы его можно было снять на проверке.
+struct FCXLCheckList<T: Hashable>: View {
+    @Binding var selection: Set<T>
+    let options: [(value: T, label: String)]
+    var note: String?
+    var dot: ((T) -> Color)?
+
+    @State private var hovered: T?
+    @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
+    private var accent: Color {
+        PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(options, id: \.value) { option in
+                let isOn = selection.contains(option.value)
+                Button {
+                    if isOn { selection.remove(option.value) } else { selection.insert(option.value) }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 13))
+                            .foregroundStyle(isOn ? accent : Color.secondary)
+                            .frame(width: 16)
+                        if let dot {
+                            Circle().fill(dot(option.value)).frame(width: 10, height: 10)
+                        }
+                        Text(option.label).font(.system(size: 13)).lineLimit(1)
+                        Spacer(minLength: 12)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 23)
+                    .background(hovered == option.value ? Color.primary.opacity(0.08) : .clear,
+                                in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 ? option.value : (hovered == option.value ? nil : hovered) }
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+            if let note {
+                Text(note)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
+            }
+        }
+        .padding(8)
+        .frame(width: 230)
+    }
+}
+
 /// A flat pull-down menu button: a fixed title with a chevron on the right, like the Settings
 /// dropdowns; picking an item calls onSelect. `groups` render as disabled section headers with
 /// their items beneath. The list opens in the program's own menu window.

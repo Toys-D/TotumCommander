@@ -6,6 +6,8 @@ import SwiftUI
 /// rearranged and says as much, rather than sorting itself by name behind the person's back.
 struct FolderRulesEditorView: View {
     let session: FCXLDialogSession<[FolderRule]>
+    /// «Журнал…» — что правила сделали сами. Даёт Totum; без него кнопки нет.
+    var onJournal: (() -> Void)?
 
     @State private var rules: [FolderRule]
     @State private var selection: UUID?
@@ -14,8 +16,10 @@ struct FolderRulesEditorView: View {
         PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple)
     }
 
-    init(session: FCXLDialogSession<[FolderRule]>, rules: [FolderRule]) {
+    init(session: FCXLDialogSession<[FolderRule]>, rules: [FolderRule],
+         onJournal: (() -> Void)? = nil) {
         self.session = session
+        self.onJournal = onJournal
         _rules = State(initialValue: rules)
         _selection = State(initialValue: rules.first?.id)
     }
@@ -64,7 +68,7 @@ struct FolderRulesEditorView: View {
 
             FCXLDialogButtonBar(
                 primaryTitle: L("button.save"),
-                primaryAction: { session.finish(rules) },
+                primaryAction: { session.finish(FolderRules.sanitizedForSave(rules)) },
                 cancelAction: { session.cancel() })
         }
         .frame(minWidth: 760, minHeight: 560)
@@ -82,6 +86,9 @@ struct FolderRulesEditorView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 helpSection("rules.help.order.title", "rules.help.order.body")
                 helpSection("rules.help.head.title", "rules.help.head.body")
+                helpSection("rules.help.branches.title", "rules.help.branches.body")
+                helpSection("rules.help.auto.title", "rules.help.auto.body")
+                helpSection("rules.help.journal.title", "rules.help.journal.body")
                 helpSection("rules.help.conditions.title", "rules.help.conditions.body")
                 helpSection("rules.help.tests.title", "rules.help.tests.body")
                 helpSection("rules.help.actions.title", "rules.help.actions.body")
@@ -143,7 +150,7 @@ struct FolderRulesEditorView: View {
             HStack(spacing: 6) {
                 toolButton("plus", L("rules.editor.add")) {
                     var rule = FolderRule(name: L("rules.editor.untitled"))
-                    rule.conditions = [RuleCondition()]
+                    rule.branches = [RuleBranch(conditions: [RuleCondition()])]
                     rules.append(rule)
                     selection = rule.id
                 }
@@ -158,6 +165,15 @@ struct FolderRulesEditorView: View {
                     .disabled((chosenIndex ?? 0) == 0)
                 toolButton("chevron.down", L("rules.editor.down")) { move(by: 1) }
                     .disabled(chosenIndex == nil || chosenIndex == rules.count - 1)
+            }
+            if let onJournal {
+                Button(action: onJournal) {
+                    Label(L("rules.editor.journal"), systemImage: "list.bullet.rectangle")
+                        .font(.system(size: 12))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 3)
+                }
+                .buttonStyle(FCXLToolbarButtonStyle())
             }
         }
         .frame(width: 220)
@@ -185,102 +201,182 @@ struct FolderRulesEditorView: View {
 
     @ViewBuilder
     private func editor(for index: Int) -> some View {
+        let rule = rules[index]
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 FCXLFormCard {
                     FCXLFormRow(label: L("rules.editor.name")) {
                         FCXLDialogTextField(text: binding(index, \.name))
                     }
-                    FCXLFormRow(label: L("rules.editor.match")) {
-                        FCXLDropdown(
-                            selection: binding(index, \.matchAll),
-                            options: [(true, L("rules.editor.matchAll")),
-                                      (false, L("rules.editor.matchAny"))])
-                        Spacer()
+                    FCXLFormRow(label: L("rules.editor.folder")) {
+                        FCXLDialogTextField(text: binding(index, \.folder),
+                                            placeholder: L("rules.editor.folder.any"))
+                        Button(L("rules.editor.choose")) {
+                            if let picked = chooseFolder() { rules[index].folder = picked }
+                        }
+                        .buttonStyle(FCXLToolbarButtonStyle())
                     }
+                    automaticRow(index)
                     FCXLToggleRow(label: L("rules.editor.includeFolders"),
                                   isOn: binding(index, \.includeFolders),
                                   showDivider: false)
                 }
 
-                Text(L("rules.editor.conditions"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-
-                FCXLFormCard {
-                    ForEach(Array(rules[index].conditions.enumerated()), id: \.element.id) {
-                        position, condition in
-                        conditionRow(ruleIndex: index, position: position, condition: condition)
-                    }
-                    FCXLFormRow(showDivider: false) {
-                        Button(L("rules.editor.addCondition")) {
-                            rules[index].conditions.append(RuleCondition())
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(accent)
-                        .contentShape(Rectangle())
-                        Spacer()
-                    }
+                ForEach(Array(rule.branches.enumerated()), id: \.element.id) { position, branch in
+                    branchView(ruleIndex: index, position: position, branch: branch)
                 }
 
-                Text(L("rules.editor.action"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                Button(L("rules.editor.addBranch")) {
+                    rules[index].branches.append(RuleBranch(conditions: [RuleCondition()]))
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(accent)
+                .contentShape(Rectangle())
 
+                Text(L("rules.editor.otherwise"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
                 FCXLFormCard {
-                    FCXLFormRow(label: L("rules.editor.doThis")) {
+                    FCXLFormRow(label: L("rules.editor.doThis"),
+                                showDivider: rule.otherwise != nil) {
                         FCXLDropdown(
-                            selection: binding(index, \.action.kind),
-                            options: RuleAction.Kind.allCases.map {
-                                ($0, L("rules.action.\($0.rawValue)"))
-                            })
+                            selection: Binding<RuleAction.Kind?>(
+                                get: { rules[index].otherwise?.kind },
+                                set: { kind in
+                                    guard let kind else { rules[index].otherwise = nil; return }
+                                    var action = rules[index].otherwise ?? RuleAction()
+                                    action.kind = kind
+                                    rules[index].otherwise = action
+                                }),
+                            options: [(RuleAction.Kind?.none, L("rules.editor.otherwise.nothing"))]
+                                + offeredKinds(for: rule).map { (Optional($0), L("rules.action.\($0.rawValue)")) })
                         Spacer()
                     }
-                    actionFields(index)
+                    if rule.otherwise != nil {
+                        actionFields(Binding(
+                            get: { rules[index].otherwise ?? RuleAction() },
+                            set: { rules[index].otherwise = $0 }))
+                    }
                 }
             }
             .padding(.vertical, 8)
         }
     }
 
+    /// «Автоматически»: подпись говорит, что это значит, — или почему включить нельзя.
     @ViewBuilder
-    private func actionFields(_ index: Int) -> some View {
-        switch rules[index].action.kind {
+    private func automaticRow(_ index: Int) -> some View {
+        let blocker = rules[index].automaticBlocker
+        FCXLFormRow {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("rules.editor.automatic")).font(.system(size: 13))
+                Text(L(blocker ?? "rules.auto.caption"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 6)
+            Spacer()
+            FCXLSwitch(isOn: Binding(
+                get: { rules[index].isAutomatic && blocker == nil },
+                set: { rules[index].isAutomatic = $0 }))
+                .disabled(blocker != nil)
+        }
+    }
+
+    /// Виды действий на выбор. «На Полку» — для человека за экраном, в автоматике её нет.
+    private func offeredKinds(for rule: FolderRule) -> [RuleAction.Kind] {
+        RuleAction.Kind.allCases.filter { !(rule.isAutomatic && $0 == .shelf) }
+    }
+
+    @ViewBuilder
+    private func branchView(ruleIndex: Int, position: Int, branch: RuleBranch) -> some View {
+        let count = rules[ruleIndex].branches.count
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(L("rules.editor.if"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                FCXLDropdown(
+                    selection: branchBinding(ruleIndex, branch.id, \.matchAll, fallback: true),
+                    options: [(true, L("rules.editor.matchAll")),
+                              (false, L("rules.editor.matchAny"))])
+                Spacer()
+                toolButton("chevron.up", L("rules.editor.up")) {
+                    FolderRules.moveBranch(&rules[ruleIndex].branches, at: position, by: -1)
+                }
+                .disabled(position == 0)
+                toolButton("chevron.down", L("rules.editor.down")) {
+                    FolderRules.moveBranch(&rules[ruleIndex].branches, at: position, by: 1)
+                }
+                .disabled(position == count - 1)
+                toolButton("minus", L("rules.editor.removeBranch")) {
+                    rules[ruleIndex].branches.removeAll { $0.id == branch.id }
+                }
+            }
+
+            FCXLFormCard {
+                ForEach(branch.conditions) { condition in
+                    conditionRow(ruleIndex: ruleIndex, branchID: branch.id, condition: condition)
+                }
+                FCXLFormRow {
+                    Button(L("rules.editor.addCondition")) {
+                        mutateBranch(ruleIndex, branch.id) { $0.conditions.append(RuleCondition()) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(accent)
+                    .contentShape(Rectangle())
+                    Spacer()
+                }
+                FCXLFormRow(label: L("rules.editor.then"), showDivider: true) {
+                    FCXLDropdown(
+                        selection: branchBinding(ruleIndex, branch.id, \.action.kind, fallback: .move),
+                        options: offeredKinds(for: rules[ruleIndex]).map {
+                            ($0, L("rules.action.\($0.rawValue)"))
+                        })
+                    Spacer()
+                }
+                actionFields(branchBinding(ruleIndex, branch.id, \.action, fallback: RuleAction()))
+            }
+        }
+    }
+
+    /// Поля действия — одни и те же для развилки и для «ИНАЧЕ».
+    @ViewBuilder
+    private func actionFields(_ action: Binding<RuleAction>) -> some View {
+        switch action.wrappedValue.kind {
         case .move, .copy:
             FCXLFormRow(label: L("rules.editor.destination")) {
-                FCXLDialogTextField(text: binding(index, \.action.destination),
-                                    placeholder: "/Users/…")
+                FCXLDialogTextField(text: action.destination, placeholder: "/Users/…")
                 Button(L("rules.editor.choose")) {
-                    if let picked = chooseFolder() {
-                        rules[index].action.destination = picked
-                    }
+                    if let picked = chooseFolder() { action.wrappedValue.destination = picked }
                 }
                 .buttonStyle(FCXLToolbarButtonStyle())
             }
             FCXLFormRow(label: L("rules.editor.subfolder"), showDivider: false) {
-                FCXLDialogTextField(text: binding(index, \.action.subfolder),
-                                    placeholder: "yyyy/MM")
+                FCXLDialogTextField(text: action.subfolder, placeholder: "yyyy/MM")
                 Text(L("rules.editor.subfolder.hint"))
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         case .rename:
             FCXLFormRow(label: L("rules.editor.nameMask")) {
-                FCXLDialogTextField(text: binding(index, \.action.nameMask), placeholder: "[N]")
+                FCXLDialogTextField(text: action.nameMask, placeholder: "[N]")
             }
             FCXLFormRow(label: L("rules.editor.extMask"), showDivider: false) {
-                FCXLDialogTextField(text: binding(index, \.action.extMask), placeholder: "[E]")
+                FCXLDialogTextField(text: action.extMask, placeholder: "[E]")
             }
         case .tag:
             FCXLFormRow(label: L("rules.editor.tag"), showDivider: false) {
                 FCXLDropdown(
-                    selection: binding(index, \.action.tag),
+                    selection: action.tag,
                     options: FinderTag.allCases.map { ($0.rawValue, $0.localizedName) })
                 Spacer()
             }
         case .trash, .shelf, .unpack:
             FCXLFormRow(showDivider: false) {
-                Text(L("rules.action.\(rules[index].action.kind.rawValue).hint"))
+                Text(L("rules.action.\(action.wrappedValue.kind.rawValue).hint"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
             }
@@ -288,63 +384,65 @@ struct FolderRulesEditorView: View {
     }
 
     @ViewBuilder
-    private func conditionRow(ruleIndex: Int, position: Int,
+    private func conditionRow(ruleIndex: Int, branchID: UUID,
                               condition: RuleCondition) -> some View {
+        let field = conditionBinding(ruleIndex, branchID, condition.id, \.field, fallback: .name)
         FCXLFormRow(showDivider: true) {
             FCXLDropdown(
                 selection: Binding(
-                    get: { rules[ruleIndex].conditions[position].field },
-                    set: { field in
-                        rules[ruleIndex].conditions[position].field = field
-                        // The tests on offer change with the field; a leftover one from the
-                        // previous field would read as nonsense ("size matches *.jpg").
-                        if let first = field.tests.first,
-                           !field.tests.contains(rules[ruleIndex].conditions[position].test) {
-                            rules[ruleIndex].conditions[position].test = first
-                        }
-                        // Words typed BEFORE the switch were written under another meaning, so
-                        // they are put in order now — otherwise "jpg jpeg" stays dotless just
-                        // because the field was changed after the typing rather than before it.
-                        if field == .ext {
-                            let typed = rules[ruleIndex].conditions[position].text
-                            rules[ruleIndex].conditions[position].text =
-                                FolderRules.normalizedExtensions(typed)
-                        }
+                    get: { field.wrappedValue },
+                    set: { newField in
+                        mutateCondition(ruleIndex, branchID, condition.id) { $0.change(to: newField) }
                     }),
                 options: RuleCondition.Field.allCases.map { ($0, $0.localizedName) })
 
             FCXLDropdown(
-                selection: Binding(
-                    get: { rules[ruleIndex].conditions[position].test },
-                    set: { rules[ruleIndex].conditions[position].test = $0 }),
+                selection: conditionBinding(ruleIndex, branchID, condition.id, \.test, fallback: .matches),
                 options: condition.field.tests.map { ($0, $0.localizedName) })
 
             switch condition.field {
             case .size, .modified, .created, .added:
+                let number = conditionBinding(ruleIndex, branchID, condition.id, \.number, fallback: 0)
                 FCXLDialogTextField(
-                    text: Binding(
-                        get: { numberText(rules[ruleIndex].conditions[position].number) },
-                        set: { rules[ruleIndex].conditions[position].number = Double($0) ?? 0 }),
+                    text: Binding(get: { numberText(number.wrappedValue) },
+                                  set: { number.wrappedValue = Double($0) ?? 0 }),
                     placeholder: "0")
                 .frame(width: 70)
                 Text(condition.field == .size ? L("unit.megabytes") : L("unit.days"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
+            case .kind:
+                let text = conditionBinding(ruleIndex, branchID, condition.id, \.text, fallback: "")
+                FCXLCheckDropdown(
+                    selection: Binding(get: { RuleKind.listed(in: text.wrappedValue) },
+                                       set: { text.wrappedValue = RuleKind.text($0) }),
+                    options: RuleKind.allCases.map { ($0, $0.localizedName) },
+                    placeholder: L("rules.kind.choose"),
+                    note: rules.indices.contains(ruleIndex) && !rules[ruleIndex].includeFolders
+                        ? L("rules.kind.foldersNote") : nil)
+            case .tag:
+                let text = conditionBinding(ruleIndex, branchID, condition.id, \.text, fallback: "")
+                FCXLCheckDropdown(
+                    selection: Binding(get: { FinderTag.listed(in: text.wrappedValue) },
+                                       set: { text.wrappedValue = FinderTag.text($0) }),
+                    options: FinderTag.allCases.map { ($0, $0.localizedName) },
+                    placeholder: L("rules.kind.choose"),
+                    dot: { Color(nsColor: $0.color) })
             default:
+                let text = conditionBinding(ruleIndex, branchID, condition.id, \.text, fallback: "")
                 FCXLDialogTextField(
                     text: Binding(
-                        get: { rules[ruleIndex].conditions[position].text },
+                        get: { text.wrappedValue },
                         set: { typed in
                             // An extension list tidies itself as it is typed; everything else is
                             // taken exactly as written.
-                            rules[ruleIndex].conditions[position].text =
-                                condition.field == .ext ? FolderRules.tidiedExtensions(typed)
-                                                        : typed
+                            text.wrappedValue = condition.field == .ext
+                                ? FolderRules.tidiedExtensions(typed) : typed
                         }),
                     placeholder: placeholder(for: condition.field))
             }
 
             Button {
-                rules[ruleIndex].conditions.remove(at: position)
+                mutateBranch(ruleIndex, branchID) { $0.conditions.removeAll { $0.id == condition.id } }
             } label: {
                 Image(systemName: "minus").font(.system(size: 10, weight: .medium))
                     .frame(width: 20, height: 18)
@@ -357,8 +455,6 @@ struct FolderRulesEditorView: View {
         switch field {
         case .name: return "отчёт*"
         case .ext:  return ".jpg, .png"
-        case .kind: return "image, video"
-        case .tag:  return FinderTag.red.rawValue
         default:    return ""
         }
     }
@@ -369,6 +465,51 @@ struct FolderRulesEditorView: View {
 
     private func chooseFolder() -> String? {
         DialogService.shared.showFolderPicker(title: L("rules.editor.choose"), defaultPath: nil)
+    }
+
+    // MARK: - Branch and condition access by id
+
+    /// Развилки и условия находятся по id, не по месту: строка, которую убирают, ещё рисуется
+    /// мгновение после удаления, и обращение по старому номеру падало бы за край списка.
+    private func mutateBranch(_ ruleIndex: Int, _ branchID: UUID, _ change: (inout RuleBranch) -> Void) {
+        guard rules.indices.contains(ruleIndex),
+              let b = rules[ruleIndex].branches.firstIndex(where: { $0.id == branchID }) else { return }
+        change(&rules[ruleIndex].branches[b])
+    }
+
+    private func mutateCondition(_ ruleIndex: Int, _ branchID: UUID, _ conditionID: UUID,
+                                 _ change: (inout RuleCondition) -> Void) {
+        mutateBranch(ruleIndex, branchID) { branch in
+            guard let c = branch.conditions.firstIndex(where: { $0.id == conditionID }) else { return }
+            change(&branch.conditions[c])
+        }
+    }
+
+    private func branchBinding<Value>(_ ruleIndex: Int, _ branchID: UUID,
+                                      _ path: WritableKeyPath<RuleBranch, Value>,
+                                      fallback: Value) -> Binding<Value> {
+        Binding(
+            get: {
+                guard rules.indices.contains(ruleIndex),
+                      let branch = rules[ruleIndex].branches.first(where: { $0.id == branchID })
+                else { return fallback }
+                return branch[keyPath: path]
+            },
+            set: { value in mutateBranch(ruleIndex, branchID) { $0[keyPath: path] = value } })
+    }
+
+    private func conditionBinding<Value>(_ ruleIndex: Int, _ branchID: UUID, _ conditionID: UUID,
+                                         _ path: WritableKeyPath<RuleCondition, Value>,
+                                         fallback: Value) -> Binding<Value> {
+        Binding(
+            get: {
+                guard rules.indices.contains(ruleIndex),
+                      let branch = rules[ruleIndex].branches.first(where: { $0.id == branchID }),
+                      let condition = branch.conditions.first(where: { $0.id == conditionID })
+                else { return fallback }
+                return condition[keyPath: path]
+            },
+            set: { value in mutateCondition(ruleIndex, branchID, conditionID) { $0[keyPath: path] = value } })
     }
 
     // MARK: - Bindings

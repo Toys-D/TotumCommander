@@ -27,6 +27,9 @@ struct SettingsGeneralView: View {
     @AppStorage("fcxl.folderSizeLoadPercent") private var folderSizeLoadPercent: Int = 25
     @AppStorage("fcxl.saveViewModePerTab") private var saveViewModePerTab: Bool = true
     @AppStorage("fcxl.persistColumnWidths") private var persistColumnWidths: Bool = true
+    /// Общая с программой выдвижной панели: следит за папками она.
+    @AppStorage(FolderRuleStore.backgroundKey, store: SharedDefaults.host)
+    private var folderRulesBackground: Bool = true
     @AppStorage(DiskImageOpenMode.defaultsKey)
     private var diskImageOpen: String = DiskImageOpenMode.fallback.rawValue
 
@@ -96,6 +99,22 @@ struct SettingsGeneralView: View {
                         title: { L(DiskImageOpenMode(rawValue: $0)?.titleKey ?? $0) })
                 }
                 Text(L("settings.diskImageOpen.hint"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Section {
+                Toggle(L("settings.folderRulesBackground"), isOn: $folderRulesBackground)
+                    .settingAnchor("settings.folderRulesBackground")
+                    .onChange(of: folderRulesBackground) { on in
+                        // Включили снова — автоматика начинается с этой минуты: что пришло за
+                        // время паузы, без спроса не трогается.
+                        if on {
+                            FolderRuleStore.shared.replaceAll(
+                                FolderRuleBackground.restartedSince(FolderRuleStore.shared.all(), now: Date()))
+                        }
+                        FolderRuleBackground.rulesChanged()
+                    }
+                Text(L("settings.folderRulesBackground.hint"))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

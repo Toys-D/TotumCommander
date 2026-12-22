@@ -1398,7 +1398,6 @@ final class FileOperationsService {
         // Standard macOS trash
         _ = try preflightCheck(items: items, destinationPath: nil, requireWriteAccess: true)
 
-        let urls = items.map { URL(fileURLWithPath: $0.path) }
         let filesCount = items.reduce(0) { $0 + ($1.isDirectory ? 0 : 1) }
         let directoriesCount = items.count - filesCount
         let directBytes = items.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + Int64($1.size) }
@@ -1426,18 +1425,11 @@ final class FileOperationsService {
         }
 
         do {
-            let recycled = try await recycleWithWorkspace(urls)
+            let recycled = try await recycleAndRecord(items)
             let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000.0)
             Self.opsLog.info(
                 "trash.done elapsedMs=\(elapsedMs, privacy: .public) recycledCount=\(recycled.count, privacy: .public)"
             )
-            // Every original with the URL macOS gave it inside the bin — putting them back
-            // needs no guessing. Items macOS silently declined stay out of the record.
-            // Awaited, not fired off: when trashItems returns, Cmd+Z must already know.
-            let pairs = recycled.map { ($0.key.path, $0.value) }
-            if !pairs.isEmpty {
-                await MainActor.run { UndoJournal.shared.record(.trashed(pairs: pairs)) }
-            }
         } catch {
             let nsError = error as NSError
             let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000.0)
@@ -1448,6 +1440,46 @@ final class FileOperationsService {
             )
             throw error
         }
+    }
+
+    /// Сказать ли системным уведомлением, что перенос кончился. Тихий ход (правила в фоне) — нет.
+    nonisolated static func announcesCompletion(reporter: OperationProgressReporter?) -> Bool {
+        reporter?.announcesCompletion ?? true
+    }
+
+    /// В Корзину и запись для ⌘Z — одна дорога для обычного удаления и для тихого.
+    @MainActor
+    private func recycleAndRecord(_ items: [FileItem]) async throws -> [URL: URL] {
+        let recycled = try await recycleWithWorkspace(items.map { URL(fileURLWithPath: $0.path) })
+        // Every original with the URL macOS gave it inside the bin — putting them back
+        // needs no guessing. Items macOS silently declined stay out of the record.
+        // Awaited, not fired off: when the call returns, Cmd+Z must already know.
+        let pairs = recycled.map { ($0.key.path, $0.value) }
+        if !pairs.isEmpty {
+            await MainActor.run { UndoJournal.shared.record(.trashed(pairs: pairs)) }
+        }
+        return recycled
+    }
+
+    /// В Корзину без единого окна — для правил, которые работают в фоне. Где Корзины нет
+    /// (сетевая папка, NTFS только для чтения), ничего не стирается: это ошибка, решит человек.
+    /// Возвращает: исходный путь → путь в Корзине.
+    @MainActor
+    func trashItemsQuietly(_ items: [FileItem]) async throws -> [String: String] {
+        guard !items.isEmpty else { return [:] }
+        let noTrash = TrashAvailability.split(items).toErase
+        if !noTrash.isEmpty || items.contains(where: { isReadOnlyNTFS($0.path) }) {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError,
+                          userInfo: [NSLocalizedDescriptionKey: L("rules.error.noTrash")])
+        }
+        let recycled = try await recycleAndRecord(items)
+        return Dictionary(recycled.map { ($0.key.path, $0.value.path) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Том NTFS, на который macOS пишет только через вопрос человеку. Фону туда нельзя.
+    func isReadOnlyNTFS(_ path: String) -> Bool {
+        guard let volume = volumeInfo(for: path) else { return false }
+        return volume.fsType.lowercased() == "ntfs" && volume.isReadOnly
     }
 
     /// Perform a batch of already-planned rename steps (absolute from -> to paths, temp-name
@@ -1995,42 +2027,99 @@ final class FileOperationsService {
         destinationPath: String?,
         requireWriteAccess: Bool
     ) throws -> NtfsWriteInfo? {
-        let fm = FileManager.default
         var ntfsInfo: NtfsWriteInfo?
 
         // ── Destination check ───────────────────────────────────────────────
-        if let dest = destinationPath {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: dest, isDirectory: &isDir), isDir.boolValue else {
-                DialogService.shared.showError(
-                    title: L("preflight.errorTitle"),
-                    message: L("preflight.destNotFound", dest)
-                )
-                throw userCancelledError()
-            }
-
-            if !fm.isWritableFile(atPath: dest) {
-                if let vol = volumeInfo(for: dest),
-                   vol.fsType.lowercased() == "ntfs" && vol.isReadOnly {
-                    // NTFS volume is read-only — show info dialog and request permission
-                    let decision = handleNTFSReadOnly(vol)
-                    switch decision {
-                    case .useLibntfs(let devicePath, let mountPoint):
-                        ntfsInfo = NtfsWriteInfo(devicePath: devicePath, mountPoint: mountPoint)
-                    case .cancelled:
-                        throw userCancelledError()
-                    }
-                } else {
-                    DialogService.shared.showError(
-                        title: L("preflight.errorTitle"),
-                        message: L("preflight.destNotWritable", (dest as NSString).lastPathComponent)
-                    )
+        if let dest = destinationPath, let problem = destinationProblem(dest) {
+            switch problem {
+            case .ntfsReadOnly(let vol):
+                // NTFS volume is read-only — show info dialog and request permission
+                let decision = handleNTFSReadOnly(vol)
+                switch decision {
+                case .useLibntfs(let devicePath, let mountPoint):
+                    ntfsInfo = NtfsWriteInfo(devicePath: devicePath, mountPoint: mountPoint)
+                case .cancelled:
                     throw userCancelledError()
                 }
+            case .notFound, .notWritable:
+                DialogService.shared.showError(title: L("preflight.errorTitle"),
+                                               message: problem.message(dest))
+                throw userCancelledError()
             }
         }
 
         // ── Source items check ───────────────────────────────────────────────
+        let issues = itemIssues(items, requireWriteAccess: requireWriteAccess)
+        guard issues.isEmpty else {
+            DialogService.shared.showError(
+                title: L("preflight.errorTitle"),
+                message: Self.issuesText(issues)
+            )
+            throw userCancelledError()
+        }
+        return ntfsInfo
+    }
+
+    /// Что не так с папкой назначения — словами, без окна.
+    private enum DestinationProblem {
+        case notFound, notWritable
+        case ntfsReadOnly(VolumeInfo)
+
+        func message(_ dest: String) -> String {
+            switch self {
+            case .notFound:     return L("preflight.destNotFound", dest)
+            case .notWritable:  return L("preflight.destNotWritable", (dest as NSString).lastPathComponent)
+            case .ntfsReadOnly: return L("rules.error.noWrite")
+            }
+        }
+    }
+
+    private func destinationProblem(_ dest: String) -> DestinationProblem? {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dest, isDirectory: &isDir), isDir.boolValue else {
+            return .notFound
+        }
+        guard !FileManager.default.isWritableFile(atPath: dest) else { return nil }
+        if let vol = volumeInfo(for: dest), vol.fsType.lowercased() == "ntfs" && vol.isReadOnly {
+            return .ntfsReadOnly(vol)
+        }
+        return .notWritable
+    }
+
+    private static func issuesText(_ issues: [(name: String, reason: String)]) -> String {
+        issues.map { "• \($0.name): \($0.reason)" }.joined(separator: "\n")
+    }
+
+    /// Та же проверка, что перед переносом и копированием, только без единого окна: что
+    /// помешает — словами, nil — ничего. Для правил, которые работают в фоне: окно из фоновой
+    /// программы увидеть некому. NTFS только для чтения здесь — помеха: разрешение писать на
+    /// него спрашивается у человека.
+    func quietTransferProblem(_ items: [FileItem], to destination: String,
+                              requireWriteAccess: Bool) -> String? {
+        if let problem = destinationProblem(destination) { return problem.message(destination) }
+        let issues = itemIssues(items, requireWriteAccess: requireWriteAccess)
+        return issues.isEmpty ? nil : Self.issuesText(issues)
+    }
+
+    /// Всё, что перед переносом могло бы спросить человека, — спрошено заранее и молча; помеха —
+    /// ошибкой. После неё `moveItems`/`copyItems` не найдут, о чём спрашивать.
+    @MainActor
+    func checkBeforeQuietTransfer(_ items: [FileItem], to destination: String,
+                                  requireWriteAccess: Bool) async throws {
+        if let problem = quietTransferProblem(items, to: destination, requireWriteAccess: requireWriteAccess) {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError,
+                          userInfo: [NSLocalizedDescriptionKey: problem])
+        }
+        // Файл в облаке без программы облака: обычный перенос спросил бы «Установить?».
+        if let missing = await CloudAppStatus.prepare(paths: items.map(\.path)) {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError,
+                          userInfo: [NSLocalizedDescriptionKey: L("cloud.app.missing.title", missing.title)])
+        }
+    }
+
+    /// Что помешает взять сами файлы: нет, не читаются, не отпускаются (для переноса).
+    private func itemIssues(_ items: [FileItem], requireWriteAccess: Bool) -> [(name: String, reason: String)] {
+        let fm = FileManager.default
         var issues: [(name: String, reason: String)] = []
         for item in items {
             // attributesOfItem, never fileExists: fileExists FOLLOWS a symlink, so a link whose
@@ -2063,16 +2152,7 @@ final class FileOperationsService {
                 }
             }
         }
-
-        guard issues.isEmpty else {
-            let details = issues.map { "• \($0.name): \($0.reason)" }.joined(separator: "\n")
-            DialogService.shared.showError(
-                title: L("preflight.errorTitle"),
-                message: details
-            )
-            throw userCancelledError()
-        }
-        return ntfsInfo
+        return issues
     }
 
     func validateNotCopyingIntoSelf(items: [FileItem], destinationPath: String) throws {
@@ -3817,7 +3897,7 @@ final class FileOperationsService {
                             errorMessage: error?.localizedDescription,
                             duration: elapsed
                         )
-                        if error == nil {
+                        if error == nil, Self.announcesCompletion(reporter: externalReporter) {
                             NotificationService.shared.notifyCopyMoveCompleted(
                                 operationName: opName,
                                 itemCount: items.count,

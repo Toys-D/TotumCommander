@@ -4947,7 +4947,11 @@ final class PanelViewModel: ObservableObject {
 
     /// Архив, в который входит Enter. Пакет установки — не он: Enter его ставит, как в Finder,
     /// а войти в него — пункт «Открыть пакет» (см. `enterPackage`).
-    private func isArchivePath(_ path: String) -> Bool {
+    private func isArchivePath(_ path: String) -> Bool { Self.opensAsArchive(path) }
+
+    /// Открывает ли Totum этот файл как архив — по имени, на диск не заглядывая. Этим же
+    /// вопросом правила для папок узнают род «Архивы», чтобы двух списков не было.
+    nonisolated static func opensAsArchive(_ path: String) -> Bool {
         let format = archiveFormat(for: path)
         return format != .unknown && format != .xar
     }
@@ -4969,7 +4973,9 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    private func archiveFormat(for path: String) -> ArchiveFormat {
+    private func archiveFormat(for path: String) -> ArchiveFormat { Self.archiveFormat(for: path) }
+
+    private nonisolated static func archiveFormat(for path: String) -> ArchiveFormat {
         let lowercased = path.lowercased()
         if lowercased.hasSuffix(".tar.gz") { return .tarGz }
         if lowercased.hasSuffix(".tar.bz2") { return .tarBz2 }

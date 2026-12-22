@@ -75,6 +75,8 @@
 "settings.calculateFolderSizes" = "Auto-calculate folder sizes (⌘⇧↵ for manual)";
 "settings.saveViewModePerTab" = "Save view mode per tab";
 "settings.persistColumnWidths" = "Remember column widths across sessions";
+"settings.folderRulesBackground.hint" = "Automatic rules sort new files even when Totum is closed. Turn this off and rules run only when you choose “Apply Rules”.";
+"settings.folderRulesBackground" = "Folder rules work in the background";
 "settings.diskImageOpen" = "Opening disk images (.dmg)";
 "settings.diskImageOpen.finder" = "As in Finder";
 "settings.diskImageOpen.panel" = "In the panel";
@@ -152,6 +154,7 @@
 "settings.drawer.login.approve.hint" = "Registered, but macOS is waiting for approval: System Settings ▸ General ▸ Login Items.";
 "drawer.login.title" = "Launch the drawer at login?";
 "drawer.login.message" = "Then it is ready right after the Mac starts, even if you never open Totum. The entry appears in System Settings ▸ General ▸ Login Items; you can remove it there or in the drawer's settings.";
+"drawer.login.rules.message" = "Automatic folder rules work in the background, even when Totum is closed. To keep them working after the Mac restarts, Totum Drawer needs to open at login.";
 "drawer.login.enable" = "Launch";
 "drawer.login.failed" = "Could not add the drawer to login items";
 "settings.drawer.allSpaces" = "Stay when switching desktops";
@@ -2342,6 +2345,25 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "rules.field.created" = "Created";
 "rules.field.added" = "Added";
 "rules.field.tag" = "Tag";
+"rules.kind.choose" = "Choose…";
+"rules.kind.image" = "Pictures";
+"rules.kind.vectorimage" = "Layouts and vector";
+"rules.kind.video" = "Video";
+"rules.kind.audio" = "Audio";
+"rules.kind.officedocument" = "Documents and spreadsheets";
+"rules.kind.pdf" = "PDF";
+"rules.kind.book" = "Books";
+"rules.kind.djvu" = "DjVu";
+"rules.kind.text" = "Text and code";
+"rules.kind.markdown" = "Markdown";
+"rules.kind.archive" = "Archives";
+"rules.kind.drawing" = "Drawings";
+"rules.kind.model" = "3D models";
+"rules.kind.font" = "Fonts";
+"rules.kind.postscript" = "PostScript";
+"rules.kind.other" = "Everything else";
+"rules.kind.folder" = "Folders";
+"rules.kind.foldersNote" = "The rule takes folders only when “Act on folders too” is on.";
 "rules.test.matches" = "matches";
 "rules.test.notMatches" = "does not match";
 "rules.test.isOneOf" = "is one of";
@@ -2383,6 +2405,19 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "rules.editor.nameMask" = "Name mask";
 "rules.editor.extMask" = "Extension mask";
 "rules.editor.tag" = "Tag";
+"rules.editor.folder" = "Folder";
+"rules.editor.folder.any" = "any — the rule runs when you ask";
+"rules.editor.automatic" = "Automatically";
+"rules.auto.caption" = "Sorts new files by itself, even when Totum is closed";
+"rules.auto.needsFolder" = "Choose a folder for the rule to watch";
+"rules.auto.noShelf" = "“Put on the shelf” can’t run in the background — remove that action";
+"rules.editor.if" = "IF";
+"rules.editor.then" = "Then";
+"rules.editor.addBranch" = "+ If";
+"rules.editor.removeBranch" = "Remove this branch";
+"rules.editor.otherwise" = "OTHERWISE";
+"rules.editor.otherwise.nothing" = "do nothing";
+"rules.editor.journal" = "Log…";
 "rules.apply.title" = "Apply rules";
 "rules.apply.subtitle" = "Here is what would happen in “%@”. Switch off any line that should not.";
 "rules.apply.chosen" = "Chosen: %d of %d";
@@ -2392,6 +2427,17 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "rules.apply.none" = "None";
 "rules.apply.inPlace" = "stays where it is";
 "rules.apply.noRules" = "No rule is switched on. Write them in Tools ▸ Rules…";
+"rules.apply.noRulesHere" = "No rules for this folder: the rules that are on belong to other folders.";
+"rules.error.noTrash" = "There is no Trash here — a background rule never erases for good.";
+"rules.error.gone" = "The file is no longer there.";
+"rules.error.noWrite" = "A background rule can’t write to this folder.";
+"rules.journal.title" = "Rules log";
+"rules.journal.subtitle" = "What the automatic rules did by themselves. “Undo” reverses a move, rename, copy or move to Trash.";
+"rules.journal.empty" = "The automatic rules haven’t done anything yet.";
+"rules.journal.show" = "Show";
+"rules.journal.revert" = "Undo";
+"rules.journal.reverted" = "undone";
+"rules.journal.occupied" = "“%@” is already back in the old place — undoing would overwrite it.";
 "rules.apply.nothingMatched" = "Nothing in this folder matched the rules.";
 "rules.apply.notHere" = "Rules work in ordinary folders on disk — not in an archive and not on a remote connection.";
 "unit.megabytes" = "MB";
@@ -2402,13 +2448,19 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 
 /* Help: folder rules */
 "rules.help.button" = "How this works";
-"rules.help.intro" = "A rule is a habit written down once: “a file looks like THIS — do THAT with it”. You describe it here, and it runs on your command — Tools ▸ Apply Rules to This Folder — over the folder open in the active panel. Left alone, rules do nothing.";
+"rules.help.intro" = "A rule is a habit written down once: “a file looks like THIS — do THAT with it”. By hand it runs on Tools ▸ Apply Rules to This Folder, over the folder open in the active panel. A rule with its own folder and “Automatically” ticked works by itself: it sorts new files as they arrive, even when Totum is closed.";
 "rules.help.order.title" = "The order of the rules is the meaning";
 "rules.help.order.body" = "Rules are read top to bottom and a file is taken by the FIRST one that matches; the rest never see it. Two rules wanting the same file would otherwise pull it in different directions, and the second would act on a plan already out of date. Rearrange with the ⌃⌄ arrows under the list. The switch by a name turns a rule off without deleting it.";
-"rules.help.head.title" = "Name, “Runs”, “Act on folders too”";
-"rules.help.head.body" = "The name is for you — it appears in the apply list so you can see which rule took a file.\n\n“Runs when everything matches” means the file must pass every condition; “when anything matches” means one is enough.\n\n“Act on folders too” is off by default: a rule written for downloads should not also carry away the folder you just unpacked an archive into.";
+"rules.help.head.title" = "Name, “Folder”, “Act on folders too”";
+"rules.help.head.body" = "The name is for you — it appears in the apply list and in the log so you can see which rule took a file.\n\n“Folder” is the folder the rule watches. Empty means the rule fits any folder but runs only when you ask. With a folder, it applies to that folder only.\n\n“Act on folders too” is off by default: a rule written for downloads should not also carry away the folder you just unpacked an archive into.";
+"rules.help.branches.title" = "Branches: IF… OTHERWISE";
+"rules.help.branches.body" = "One rule can have several “IF” branches, each with its own conditions and action. A file goes through them top to bottom and is taken by the FIRST that fits: “IF a picture — to Pictures”, “IF a document — to Documents”. Each branch has its own choice: “when everything matches” or “when anything matches”. Reorder branches with the ↑↓ arrows in their header.\n\n“OTHERWISE” is what to do with a file no branch fits. “do nothing” leaves it where it is, for the next rule.";
+"rules.help.auto.title" = "Automatically";
+"rules.help.auto.body" = "“Automatically” can be ticked on a rule that has a folder. Such a rule watches its folder and sorts NEW files by itself, with no windows or questions — even when Totum is closed: the drawer program does the watching. A file is new if it arrived after the box was ticked. Partial downloads and hidden files are left alone, and a file still being written is taken once it has stayed unchanged for three seconds. Each file is handled once.\n\nWhen you tick it, Totum shows what the rule would do with the files already there — apply that or skip it.\n\nIn the background everything is careful: a name clash keeps both files, the second with a number; deleting goes only to the Trash; “Put on the shelf” is not available in an automatic rule. The switch for all automation is Settings ▸ General ▸ Folder rules work in the background.";
+"rules.help.journal.title" = "Log";
+"rules.help.journal.body" = "What the automatic rules did by themselves is in the log (the “Log…” button under the rule list): when, which rule, which file and where it went, and any errors. “Show” opens the file in a panel. “Undo” reverses a move, rename, copy or move to Trash, if the old place is free. The log keeps the last 30 days.";
 "rules.help.conditions.title" = "Conditions: what can be asked about a file";
-"rules.help.conditions.body" = "Name — compared against a mask.\nExtension — a comma-separated list: “jpg, png, heic”. The leading dot is optional, case does not matter.\nKind — the family rather than the format: image, video, audio, pdf, text, archive, folder.\nSize — in megabytes.\nModified, Created, Added — age in days by that date. If the filesystem gave no such date the condition answers no rather than “very old” — otherwise a dateless file would be swept into the Trash.\nTag — Finder's colour tags by name: Red, Green, Blue…";
+"rules.help.conditions.body" = "Name — compared against a mask.\nExtension — a comma-separated list: “jpg, png, heic”. The leading dot is optional, case does not matter.\nKind — what the file is rather than its extension: pictures, video, documents, archives… Tick one or several.\nSize — in megabytes.\nModified, Created, Added — age in days by that date. If the filesystem gave no such date the condition answers no rather than “very old” — otherwise a dateless file would be swept into the Trash.\nTag — Finder's colour tags: red, green, blue… Tick one or several.\nA condition with nothing typed or chosen matches no file, and that includes “is not one of” and “does not match”.";
 "rules.help.tests.title" = "Tests";
 "rules.help.tests.body" = "Each field offers only what suits it: a name gets “matches” and “does not match”, a list gets “is one of” and “is not one of”, a size gets “bigger” and “smaller”, a date gets “older” and “newer”. An empty mask does not mean “everything” — an unfinished rule takes no files at all.";
 "rules.help.actions.title" = "Actions";
@@ -2418,9 +2470,9 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "rules.help.masks.title" = "Name masks";
 "rules.help.masks.body" = "In the Name condition the mask is the panel's own: “*” for any part of a name, “?” for one character, a space separates several patterns — “счёт*”, “*report*”, “IMG_*”.\n\nIn the Rename action the masks are the group-rename language instead: [N] the name, [E] the extension, [C] a counter, [Y][M][D] year, month, day. “invoice-[N]” turns “2026.pdf” into “invoice-2026.pdf”.";
 "rules.help.apply.title" = "Running them";
-"rules.help.apply.body" = "Stand in the folder and choose Tools ▸ Apply Rules to This Folder. A list opens first: which file, which rule took it, what will happen and where it lands. Every line has a switch; below is a count, and separately how many files are going to the Trash. Only what stays ticked happens.";
+"rules.help.apply.body" = "Stand in the folder and choose Tools ▸ Apply Rules to This Folder. Rules without a folder and rules of this folder apply. A list opens first: which file, which rule took it, what will happen and where it lands. Every line has a switch; below is a count, and separately how many files are going to the Trash. Only what stays ticked happens.";
 "rules.help.safety.title" = "What cannot happen";
-"rules.help.safety.body" = "Nothing happens silently: without your “Apply” not one file moves. Every action goes down the road it already has in this program — the same copier with its own name-clash questions, the same Trash, the same unpacker — so moves and deletions undo with Cmd+Z. There is no permanent deletion among the actions at all. Rules run only in ordinary folders on disk: not in an archive, not on a remote connection, not in the Trash or on the shelf.";
+"rules.help.safety.body" = "By hand nothing happens silently: without your “Apply” not one file moves. Automatically — only new files in the rule’s folder, and every step goes into the log. Every action goes down the road it already has in this program — the same copier, the same Trash, the same unpacker. What you did by hand undoes with Cmd+Z; what was done in the background, with “Undo” in the log. There is no permanent deletion among the actions at all. Rules run only in ordinary folders on disk: not in an archive, not on a remote connection, not in the Trash or on the shelf.";
 
 /* Text inside pictures */
 "viewer.ocr.read" = "Read the text";

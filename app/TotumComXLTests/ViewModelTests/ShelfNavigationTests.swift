@@ -29,6 +29,43 @@ final class ShelfNavigationTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Меню пустого места — то, что открывается правым щелчком мимо файлов.
+    private func emptySpotMenu(_ model: PanelViewModel) -> (PanelViewController, NSMenu) {
+        let tabs = PanelTabsViewModel(panelKey: "tabs.полка.\(UUID().uuidString)", initialPath: folder)
+        let vc = PanelViewController(viewModel: model, tabsVM: tabs, side: .left)
+        vc.loadViewIfNeeded()
+        let menu = NSMenu()
+        vc.populateContextMenu(menu, for: nil)
+        return (vc, menu)
+    }
+
+    /// «Очистить полку» была только в меню файла; человек щёлкал по пустому месту полки и не
+    /// находил её.
+    func test_пустоеМестоПолкиПредлагаетОчистить() throws {
+        let model = panel()
+        model.loadDirectory(at: DropStackStore.stackRoot)
+        let (vc, menu) = emptySpotMenu(model)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.identifier?.rawValue == "stack.clear" },
+                                  "пункта нет: \(menu.items.map(\.title))")
+        XCTAssertEqual(menu.items[index].title, L("stack.clear"))
+
+        menu.performActionForItem(at: index)
+        XCTAssertTrue(DropStackStore.isEmpty, "полка очищена")
+        XCTAssertFalse(model.items.contains { $0.path == folder }, "панель показывает пустую полку")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder + "/файл.txt"), "сами файлы на месте")
+
+        vc.populateContextMenu(menu, for: nil)
+        XCTAssertFalse(menu.items.contains { $0.identifier?.rawValue == "stack.clear" },
+                       "на пустой полке очищать нечего")
+    }
+
+    func test_вОбычнойПапкеОчисткиПолкиНет() {
+        let model = panel()
+        model.loadDirectory(at: folder)
+        let (_, menu) = emptySpotMenu(model)
+        XCTAssertFalse(menu.items.contains { $0.identifier?.rawValue == "stack.clear" })
+    }
+
     private func panel() -> PanelViewModel {
         let id = UUID().uuidString
         return PanelViewModel(service: CoreBridgeService(),

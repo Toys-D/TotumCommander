@@ -588,9 +588,16 @@ final class DialogService {
     }
 
     /// The rules themselves. Nil on cancel; otherwise the whole list as it was left.
-    func showFolderRulesEditor(rules: [FolderRule]) -> [FolderRule]? {
+    func showFolderRulesEditor(rules: [FolderRule], onJournal: (() -> Void)? = nil) -> [FolderRule]? {
         FCXLDialog.runModal(size: NSSize(width: 800, height: 600)) { session in
-            FolderRulesEditorView(session: session, rules: rules)
+            FolderRulesEditorView(session: session, rules: rules, onJournal: onJournal)
+        }
+    }
+
+    /// Журнал автоматических правил. Путь — «Показать» этот файл в панели; nil — закрыли.
+    func showFolderRulesJournal(journal: FolderRuleJournal, ops: FileOperationsService) -> String? {
+        FCXLDialog.runModal(size: NSSize(width: 680, height: 500)) { session in
+            FolderRulesJournalView(session: session, journal: journal, ops: ops)
         }
     }
 

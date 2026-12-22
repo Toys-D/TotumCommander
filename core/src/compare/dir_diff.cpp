@@ -33,7 +33,10 @@ auto collect_relative_paths(const std::filesystem::path& root) -> common::Result
                                        "Directory traversal error: " + ec.message(),
                                        root.string());
         }
-        auto relative = std::filesystem::relative(it->path(), root);
+        // По строке, без диска: путь обхода всегда начинается с корня. relative() ходил на диск —
+        // разворачивал ярлыки (ярлык назывался путём того, на что указывает) и бросал исключение,
+        // если путь не разрешался (ярлык сам на себя, облако без ответа), и Totum падал.
+        auto relative = it->path().lexically_relative(root);
         // Два имени одной формы рядом (бывает только не на APFS) — остаются оба, второе под
         // своими байтами.
         if (!paths.emplace(search::to_composed_form(relative.string()), relative).second) {

@@ -36,6 +36,7 @@ enum SettingsDefaults {
             "fcxl.maxConcurrentTransfers", FileOperationsService.externalEditorKey,
             "fcxl.breadcrumbSelectAll", "fcxl.calculateFolderSizes", "fcxl.folderSizeLoadPercent",
             "fcxl.saveViewModePerTab", "fcxl.persistColumnWidths", DiskImageOpenMode.defaultsKey,
+            FolderRuleStore.backgroundKey,
             ToolbarLook.defaultsKey, ToolbarLook.separatorsKey, WindowLaunchMode.defaultsKey,
             // Остаётся нарочно: язык меняется с перезапуском и сам о нём спрашивает.
             // kept: AppLanguage.defaultsKey

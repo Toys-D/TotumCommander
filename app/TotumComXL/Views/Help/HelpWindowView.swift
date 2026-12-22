@@ -93,6 +93,9 @@ struct HelpTopic: Identifiable {
             sections: [
                 ("rules.help.order.title", "rules.help.order.body"),
                 ("rules.help.head.title", "rules.help.head.body"),
+                ("rules.help.branches.title", "rules.help.branches.body"),
+                ("rules.help.auto.title", "rules.help.auto.body"),
+                ("rules.help.journal.title", "rules.help.journal.body"),
                 ("rules.help.conditions.title", "rules.help.conditions.body"),
                 ("rules.help.tests.title", "rules.help.tests.body"),
                 ("rules.help.actions.title", "rules.help.actions.body"),

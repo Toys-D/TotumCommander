@@ -96,3 +96,31 @@ TEST_F(DirDiffTest, should_pair_one_name_written_in_two_unicode_forms) {
     ASSERT_NE(pdf, entries.end());
     EXPECT_EQ(pdf->status, compare::DirEntryStatus::Different) << "содержимое сверено с правым файлом";
 }
+
+// Ярлык сам на себя (или путь, который не разрешается: облако без ответа, нет прав) — сравнение
+// бросало filesystem_error из relative(), его никто не ловил, и Totum падал целиком.
+TEST_F(DirDiffTest, should_not_throw_on_a_symlink_pointing_to_itself) {
+    stdfs::create_symlink("loop", left_ / "loop");
+    write(right_ / "file.txt", "x");
+
+    std::vector<compare::DirDiffEntry> entries;
+    EXPECT_NO_THROW(entries = compare());
+    const auto loop = std::find_if(entries.begin(), entries.end(), [](const auto& entry) {
+        return entry.relative_path == stdfs::path("loop");
+    });
+    ASSERT_NE(loop, entries.end());
+    EXPECT_EQ(loop->status, compare::DirEntryStatus::LeftOnly);
+}
+
+// Ярлык внутри папки называется своим именем, а не путём того, на что указывает.
+TEST_F(DirDiffTest, should_name_a_symlink_by_its_own_name) {
+    stdfs::create_directories(root_ / "outside");
+    stdfs::create_directory_symlink(root_ / "outside", left_ / "link");
+    stdfs::create_directory_symlink(root_ / "outside", right_ / "link");
+
+    std::vector<compare::DirDiffEntry> entries;
+    EXPECT_NO_THROW(entries = compare());
+    ASSERT_EQ(entries.size(), 1U);
+    EXPECT_EQ(entries[0].relative_path, stdfs::path("link"));
+    EXPECT_EQ(entries[0].status, compare::DirEntryStatus::Same);
+}

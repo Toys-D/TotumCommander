@@ -22,9 +22,13 @@ protocol OperationProgressReporter: AnyObject {
     /// moving again IS the news that the trouble is over.
     @MainActor func setTrouble(_ text: String?)
     @MainActor func close()
+    /// Объявлять ли об окончании системным уведомлением, когда программа не впереди.
+    nonisolated var announcesCompletion: Bool { get }
 }
 
 extension OperationProgressReporter {
+    /// Default: да — человек ушёл в другую программу и ждёт, когда перенос кончится.
+    nonisolated var announcesCompletion: Bool { true }
     /// Default: no pause support — never blocks, just reports the cancel state.
     nonisolated func waitWhilePaused() -> Bool { isCancelled }
     /// Default: nowhere to show it.
