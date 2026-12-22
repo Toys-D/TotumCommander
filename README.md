@@ -81,7 +81,7 @@ Totum Commander is free and open source. I build it alone, in my spare time, bec
 
 ## Get in touch
 
-Bugs, questions, wishes: **[pixmap1981@gmail.com](mailto:pixmap1981@gmail.com?subject=Totum%20Commander)**, or open an [issue](https://github.com/Toys-D/TotumCommander/issues).
+Bugs, questions, wishes: **[pixmap1981@gmail.com](mailto:pixmap1981@gmail.com?subject=Totum%20Commander)**, or open an [issue](https://github.com/Toys-D/TotumCommander/issues). To ask something, suggest an idea or just talk, come to [Discussions](https://github.com/Toys-D/TotumCommander/discussions).
 
 ## License
 
@@ -119,6 +119,6 @@ GNU GPL v3, see [LICENSE](LICENSE). The app bundles third-party components: rclo
 
 **Поддержать.** Программа бесплатная и с открытым кодом, я делаю её один, в свободное время. Если она экономит вам время, **[поддержите через PayPal](https://www.paypal.com/cgi-bin/webscr?cmd=_xclick&business=pixmap1981%40gmail.com&item_name=Totum+Commander&currency_code=USD)**. Поддержка добровольная, ничего в программе от неё не зависит.
 
-**Связь.** Ошибки, вопросы, пожелания: **[pixmap1981@gmail.com](mailto:pixmap1981@gmail.com?subject=Totum%20Commander)** или [issue на GitHub](https://github.com/Toys-D/TotumCommander/issues).
+**Связь.** Ошибки, вопросы, пожелания: **[pixmap1981@gmail.com](mailto:pixmap1981@gmail.com?subject=Totum%20Commander)** или [issue на GitHub](https://github.com/Toys-D/TotumCommander/issues). Спросить, предложить идею или просто поговорить можно в [обсуждениях](https://github.com/Toys-D/TotumCommander/discussions).
 
 **Лицензия:** © 2026 Pixmap Labs, GNU GPL v3. Тексты лицензий встроенных компонентов лежат в `Contents/Resources/Licenses` внутри программы.
