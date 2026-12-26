@@ -176,12 +176,13 @@ enum DrawerProgram {
 /// включена». Лежат в наборе настроек Totum; выдвижная панель читает и пишет их там же.
 enum SharedDefaults {
     /// Ключи, которые у выдвижной панели не свои, а общие с Totum.
-    static let keys: Set<String> = [
+    static let keys: Set<String> = FKeyModeManager.sharedKeys.union([   // кнопка «Fn» одна на обе программы
         "fcxl.remoteConnections", FavoriteFolders.key, DrawerSettings.enabledKey,
         DrawerProgram.runningBuildKey,
         // Правила для папок: следит за ними программа панели, и когда Totum закрыт.
         FolderRuleStore.defaultsKey, FolderRuleStore.backgroundKey,
-    ]
+        ImageConvertMemory.key,
+    ])
 
     nonisolated(unsafe) static let host: UserDefaults = {
         guard AppMode.isDrawer else { return .standard }

@@ -1,7 +1,9 @@
 #import "FCXLSearchBridge.h"
 
 #include <chrono>
+#include <filesystem>
 #include <memory>
+#include <vector>
 
 #include <sys/stat.h>
 
@@ -27,6 +29,7 @@ static std::vector<std::string> excludeList(NSArray<NSString*>* patterns) {
     std::unique_ptr<fcxl::search::FileSearch> _fileSearch;
     std::unique_ptr<fcxl::search::ContentSearch> _contentSearch;
     std::unique_ptr<fcxl::search::DuplicateFinder> _duplicateFinder;
+    NSArray<NSString*>* _uncheckedPaths;
 }
 
 namespace {
@@ -125,6 +128,12 @@ private:
     std::chrono::steady_clock::time_point last_;
 };
 
+auto to_nsarray(const std::vector<std::filesystem::path>& paths) -> NSArray<NSString*>* {
+    NSMutableArray<NSString*>* converted = [NSMutableArray arrayWithCapacity:paths.size()];
+    for (const auto& path : paths) [converted addObject:safe_nsstring(path.string())];
+    return converted;
+}
+
 auto entry_to_dict(const fcxl::common::FileEntry& entry) -> NSDictionary<NSString*, id>* {
     return @{
         @"path" : safe_nsstring(entry.path.string()),
@@ -161,6 +170,7 @@ auto entry_to_dict(const fcxl::common::FileEntry& entry) -> NSDictionary<NSStrin
     filter.include_hidden = includeHidden;
 
     const auto result = _fileSearch->search(rootPath.UTF8String, filter);
+    _uncheckedPaths = to_nsarray(_fileSearch->unchecked());
     if (!result.has_value()) {
         if (error) *error = make_nserror(result.error());
         return nil;
@@ -219,6 +229,7 @@ auto entry_to_dict(const fcxl::common::FileEntry& entry) -> NSDictionary<NSStrin
         };
     }
     const auto result = _fileSearch->search(rootPath.UTF8String, filter, foundCb, scanCb);
+    _uncheckedPaths = to_nsarray(_fileSearch->unchecked());
     if (batcher) batcher->flush();
     if (!result.has_value()) {
         if (error) *error = make_nserror(result.error());
@@ -273,6 +284,7 @@ auto entry_to_dict(const fcxl::common::FileEntry& entry) -> NSDictionary<NSStrin
     }
     const auto result =
         _contentSearch->search(rootPath.UTF8String, pattern.UTF8String, options, foundCb, scanCb);
+    _uncheckedPaths = to_nsarray(_contentSearch->unchecked());
     if (batcher) batcher->flush();
     if (!result.has_value()) {
         if (error) *error = make_nserror(result.error());
@@ -315,6 +327,7 @@ auto entry_to_dict(const fcxl::common::FileEntry& entry) -> NSDictionary<NSStrin
     options.exclude_patterns = excludeList(excludePatterns);
     options.limits = make_limits(minSize, maxSize, dateFrom, dateTo);
     const auto result = _duplicateFinder->find(rootPath.UTF8String, options, nullptr, dupScanCb);
+    _uncheckedPaths = to_nsarray(_duplicateFinder->unchecked());
     if (!result.has_value()) {
         if (error) *error = make_nserror(result.error());
         return nil;
@@ -334,6 +347,8 @@ auto entry_to_dict(const fcxl::common::FileEntry& entry) -> NSDictionary<NSStrin
     }
     return converted;
 }
+
+- (NSArray<NSString*>*)uncheckedPaths { return _uncheckedPaths ?: @[]; }
 
 - (void)cancelSearch {
     if (_fileSearch) _fileSearch->cancel();

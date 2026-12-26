@@ -404,3 +404,91 @@ TEST_F(ContentSearchTest, should_keep_answering_per_line_unless_asked_otherwise)
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result.value().size(), static_cast<std::size_t>(2));
 }
+
+// ---------------------------------------------------------------------------
+// One bad folder, one bad line: the rest of the answer stays
+// ---------------------------------------------------------------------------
+
+TEST_F(ContentSearchTest, should_go_on_past_a_folder_that_vanishes) {
+    for (int index = 0; index < 8; ++index) {
+        const auto folder = test_dir_ / ("folder" + std::to_string(index));
+        stdfs::create_directories(folder);
+        write_text_file(folder / "note.txt", "договор\n");
+    }
+    std::string gone;
+    const auto result = content_search_.search(
+        test_dir_.string(), "договор", search::ContentOptions{}, nullptr,
+        [&gone](std::string_view folder) {
+            if (gone.empty()) {
+                gone = std::string(folder);
+                stdfs::remove_all(gone);
+            }
+        });
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result.value().size(), static_cast<std::size_t>(7));
+    EXPECT_EQ(content_search_.unchecked(), (std::vector<stdfs::path>{gone}));
+}
+
+TEST_F(ContentSearchTest, should_survive_a_regex_that_takes_forever) {
+    write_text_file(test_dir_ / "endless.txt", std::string(40, 'a') + "\n");
+    write_text_file(test_dir_ / "plain.txt", "aab\n");
+
+    const auto result = content_search_.search(test_dir_.string(), "^(a+)+b$", true);
+
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result.value().size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(result.value()[0].file, test_dir_ / "plain.txt");
+    EXPECT_EQ(content_search_.unchecked(),
+              (std::vector<stdfs::path>{test_dir_ / "endless.txt"}));
+}
+
+// A minified file is one line of hundreds of kilobytes; this one used to hold the search for
+// longer than anybody waits.
+TEST_F(ContentSearchTest, should_not_hang_on_a_very_long_line) {
+    std::string line;
+    line.reserve(400'000);
+    while (line.size() < 400'000) line += "xy";
+    write_text_file(test_dir_ / "min.js", line);
+    write_text_file(test_dir_ / "plain.txt", "xyz\n");
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = content_search_.search(test_dir_.string(), "(x|y)*z", true);
+    const auto spent = std::chrono::steady_clock::now() - started;
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result.value().size(), static_cast<std::size_t>(1));
+    EXPECT_LT(spent, std::chrono::seconds(5));
+    EXPECT_EQ(content_search_.unchecked(), (std::vector<stdfs::path>{test_dir_ / "min.js"}));
+}
+
+TEST_F(ContentSearchTest, should_understand_russian_letters_in_a_regex) {
+    write_text_file(test_dir_ / "a.txt", "memo 15\nДоговор 15 от мая\n");
+
+    const auto first_line = [this](const char* pattern, bool case_sensitive) -> uint64_t {
+        search::ContentOptions options;
+        options.use_regex = true;
+        options.case_sensitive = case_sensitive;
+        const auto result = content_search_.search(test_dir_.string(), pattern, options);
+        EXPECT_TRUE(result.has_value()) << pattern;
+        if (!result.has_value() || result.value().empty()) return 0;
+        return result.value()[0].line_number;
+    };
+    EXPECT_EQ(first_line(R"([а-я]+ \d+)", false), 2U);
+    EXPECT_EQ(first_line(R"(^\w{7} \d+)", false), 2U);
+    EXPECT_EQ(first_line(R"(^.{7} 15 от)", false), 2U);
+    EXPECT_EQ(first_line("^договор", true), 0U);
+    EXPECT_EQ(first_line("^Договор", true), 2U);
+}
+
+// "й" typed on the keyboard is one character, "й" written by a Mac program is often two.
+TEST_F(ContentSearchTest, should_match_both_unicode_forms_with_case_on) {
+    write_text_file(test_dir_ / "a.txt", "Йод: и\xCC\x86од\n");
+
+    search::ContentOptions options;
+    options.case_sensitive = true;
+    const auto result = content_search_.search(test_dir_.string(), "йод", options);
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result.value().size(), static_cast<std::size_t>(1));
+}

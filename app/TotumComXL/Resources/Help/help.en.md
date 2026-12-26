@@ -124,7 +124,7 @@ The default sorting (field and direction) is set in the "List view" settings. Th
 | Breadcrumbs | Click a segment to go there. Right-click: edit the path, copy the path, paste a path and go. Setting "Select all text when editing path". |
 | Refresh | ⌘R |
 
-**Branch view** (⌃B, View ▸ Branch) — the files of every subfolder as one list, as in Total Commander. While the tree is being read a counter sits at the bottom; ⎋ interrupts. ⌃B again returns the ordinary folder.
+**Branch view** (⌃B, View ▸ Branch) — the files of every subfolder as one list, as in Total Commander. While the tree is being read a counter sits at the bottom; ⎋ interrupts. ⌃B again returns the ordinary folder. Every view shows which subfolder a file is in: before the name in the detailed and brief views (in a narrow column it is the subfolder that gets shortened, not the name), on the line under it in thumbnails.
 
 **Hidden files** — ⇧⌘. or the toolbar button.
 
@@ -149,7 +149,7 @@ Bubble buttons: **Select** what is shown, **Deselect**, **Invert**, **Delete** w
 
 Left to right: every mounted disk, the clouds you are signed in to through their own apps (iCloud Drive, Google Drive, OneDrive, Dropbox, Box, pCloud, Yandex Disk — with their logos), the network button. Click a disk to go to its root. The **⏏** button ejects a disk; if the disk is busy in other programs or in the program itself (operations running, unsaved files) you are told and offered a forced eject. After an eject — by the button, from Finder or by disconnecting a computer on the network — a tab goes back to where it came to the disk from, with the cursor on the same file, and a tab opened for the disk closes in favour of the one it was opened from. On a cloud the same button disconnects nothing: it moves the button from the bar into the network menu, where one click brings it back. Right-click — **Disk information**: interface, file system, total, free. From the disk's interface the program picks its working mode (full speed for internal SSDs and Thunderbolt, economy for USB and network).
 
-The network button opens a menu: **Local network** (browse computers and shares), **Connect network drive** (smb://, afp://, nfs://), **FTP Disk / Clouds…** (the connection manager: servers and clouds, including one more account of a cloud; section 11.1), and below them the clouds: one with a single account opens with a click, one with several shows a list behind an arrow, one without accounts says "connect…"; **turn on in System Settings** means iCloud Drive is off. Details in section 11.4.
+The network button opens a menu: **Local network** (browse computers and shares), **Connect network drive** (smb://, afp://, nfs://), **FTP Disk / Clouds…** (the connection manager: servers and clouds, including one more account of a cloud; section 11.1), and below them the clouds: one with a single account opens with a click, one with several shows a list behind an arrow, one without accounts says "connect…"; **turn on in System Settings** means iCloud Drive is off. Clouds added through "Another Cloud…" (Mega, Koofr and the rest) come last. Details in section 11.4.
 
 ---
 
@@ -305,11 +305,11 @@ The form reads top to bottom: **how** to search (the tabs), **what** to look for
 
 **Tabs**: **By name**, **By content** (text inside files), **Spotlight** (from the macOS index, instant, looks inside PDF, Pages, Word; no regular expressions and no hidden files; can search the whole Mac), **Duplicates** (exact copies, same name, same size). The list keeps the finds of the last search until a new one starts — the tab can be switched while preparing the next query.
 
-**What to look for**: by name — a mask, one or several separated by ";" (`*.jpg;*.png`), a word with no wildcards is looked for as a piece of a name; by content — the text, with the **Match case** and **Regex** buttons beside it and **search in pictures too** below (text recognition in pictures, scans and PDFs, with a cap on the number of files per search).
+**What to look for**: by name — a mask, one or several separated by ";" (`*.jpg;*.png`), a word with no wildcards is looked for as a piece of a name, square brackets are just brackets; with **Regex** — a regular expression, which knows letters of any alphabet and ignores case in names; by content — the text, with the **Match case** and **Regex** buttons beside it and **search in pictures too** below (text recognition in pictures, scans and PDFs, with a cap on the number of files per search).
 
-**Where**: the active panel's folder when the window opens. The clock button next to the field offers quick places: the active panel, the other panel, the home folder and the places searched recently. Below — **In subfolders** and **Hidden files** (Spotlight has **Whole Mac** instead).
+**Where**: the active panel's folder when the window opens. The search goes over the disks of this Mac: when the active panel is on a server, the field gets the other panel's folder, with a reminder under it. **Go to** then opens the find in a local tab, and the server's tab stays. The clock button next to the field offers quick places: the active panel, the other panel, the home folder and the places searched recently. Below — **In subfolders** and **Hidden files** (Spotlight has **Whole Mac** instead).
 
-**Filters** — the same for every tab: **mask** (where it is not the main field: in "By content" it decides which files are opened, in "Duplicates" which groups are shown), **skip** (exclusion masks, remembered), **size** from–to (units as in the panel, by the thousand; "1.5" is fine), **type** (all, files, folders — where folders can be an answer), **date** (today, past week, past month, past year or a custom range; whole days). The folded block shows what is set inside; **Reset** clears this search's conditions and keeps "skip".
+**Filters** — the same for every tab: **mask** (where it is not the main field: in "By content" it decides which files are opened, in "Duplicates" which groups are shown), **skip** (exclusion masks, remembered), **size** from–to (units as in the panel, by the thousand; "1.5" is fine; size is a condition for files, so such an answer has no folders), **type** (all, files, folders — where folders can be an answer), **date** (today, past week, past month, past year or a custom range; whole days). The folded block shows what is set inside; **Reset** clears this search's conditions and keeps "skip".
 
 **Hidden files** off means neither dot-files nor the ones the system hides (like `~/Library`) are shown, and hidden folders are not entered at all — in every mode.
 
@@ -318,6 +318,8 @@ The form reads top to bottom: **how** to search (the tabs), **what** to look for
 **Duplicates**: only separate files count as copies — a link to a file and a second name of the same file (a hard link) are left out. The groups wasting the most space come first. **Select spares** under the list marks every copy but one in each group — the newest, the oldest or the first by path; next to it stands how much space would be freed, and a warning when every copy of some group is selected.
 
 **The list of finds** is a table: name, folder (counted from where the search started), size, date modified. A click on a column header sets the order, another click reverses it; the order is remembered. Finds appear while the search is still running.
+
+**Places not checked** — an orange line under the list: some folders would not open (macOS gave no access, or the folder vanished during the search), or a regular expression took too long on a line of a file. Everything else was checked to the end; the tooltip names the places. "Full Disk Access" in System Settings opens the closed folders.
 
 **What to do with finds** — by button, key or right click:
 
@@ -341,7 +343,7 @@ While the search window is in front, the F-keys are about the finds, not about t
 The list of every command of the program with search by substring and initials ("cf" finds "Compare folders"). ↑↓ choose, ↩ run, ⎋ close. Commands unavailable right now are grey. The plus next to a row (or ⌘↩) adds the command as a button to the tunnel; a check mark — it is already there.
 
 ### 9.2. Compare folders…
-The folder of the left panel against the folder of the right, with all subfolders. Filter "Differences / All", a mask, an exclusion mask (`.DS_Store;*.tmp`), "Compare by content", "Ignore date". Every file has an arrow — what will happen to it: → and ← copy, move (with a little bin), to the Trash, leave alone; clicking the row cycles the options, the right button picks one directly. A summary of the plan at the bottom; the **Synchronize** button shows the total and only after confirmation does anything. Deletions always go to the Trash. Detailed help — in the window ("How it works") and in ⇧⌘?.
+The folder of the left panel against the folder of the right, with all subfolders. Filter "Differences / All", a mask, an exclusion mask (`.DS_Store;*.tmp`), "Compare by content", "Ignore date". Every file has an arrow — what will happen to it: → and ← copy, move (with a little bin), to the Trash, leave alone; clicking the row cycles the options, the right button picks one directly. A folder that would not open on one side is not compared and is not in the list — an orange line above the list says so. A summary of the plan at the bottom; the **Synchronize** button shows the total and only after confirmation does anything. Deletions always go to the Trash. Detailed help — in the window ("How it works") and in ⇧⌘?.
 
 ### 9.3. Compare Files…
 Two files (two selected in one panel or under the cursor in each panel) line by line: differences highlighted, "Only differences", line wrap, ⌥↓ / ⌥↑ — next and previous difference. Binary files are compared byte by byte.
@@ -365,7 +367,15 @@ A rule: conditions (name by mask, extension, kind of file, size, age by date mod
 **Make a PDF…** from pictures (page by picture size or A4 with margins, order with arrows), **Merge into one PDF…** (two or more), **Split the PDF…** (every page, every N pages, chosen ranges `1-3, 7, 12-`), **Rotate the pages…** (90° right/left, 180°, all or a range, copy or replace the original). The result lands next to the first file with a mark in the name; existing files are never overwritten.
 
 ### 9.9. Convert the images…
-Format (JPEG, PNG, HEIC, TIFF or keep), quality, keep photo info, size (fit into a side, fraction of the original, allow upscaling), where (next to the original with a suffix, into a subfolder, replace the original). At the bottom — the plan for every file.
+One picture or a whole pile. At the bottom of the window is the plan: what will come out of every file.
+- **Format**: JPEG, PNG, HEIC, TIFF or keep; quality for JPEG and HEIC.
+- **Colour**: as in the original, 16 or 8 bits per channel, 256 colours, greyscale. Only what the chosen format can hold is offered: 256 colours is for PNG alone, JPEG has greyscale only.
+- **Size**: fit within a side, a share of the original, or an exact width and height. Leave one field empty and it follows the proportions. With both filled in and other proportions — crop the edges, add margins or stretch.
+- **DPI** (for printing): a note of how large the picture is on paper. The pixels stay.
+- **Turn** and mirror; **shooting information** — keep or drop.
+- **Where to**: beside the original with a suffix, into a subfolder, into the other panel, into another folder, or over the original. A file with the same name is never overwritten — the new one gets a number.
+
+The window remembers the last settings, except the turn and “Replace the original”.
 
 ### 9.10. Read the text…
 The macOS system recogniser, no internet: pictures, scans, PDF (page by page, honouring the document's own text layer). The text can be selected, copied whole or saved as `.txt` next to the file.
@@ -402,7 +412,7 @@ The command "Tools ▸ Uninstall the program…" or F8 on a single `.app` (or th
 
 ## 10. Terminal — ⌘`
 
-The footer button and "View ▸ Terminal". Where it opens — by setting: **ask**, **at the bottom of the window**, **in the active panel**, **in the left** or **in the right** (as a panel tab). With "ask" a menu appears, and the choice can be remembered. ⌘` again and the terminal button, by the setting in "Settings ▸ Terminal", either **hide** the terminal — what runs in it keeps running, and the next press brings it back exactly as it was — or **close** it and stop everything running in it. The terminal takes your shell from the $SHELL variable (zsh by default) and starts in the panel's current folder. While the terminal has focus, the F-keys and the ⌃ menu shortcuts do not leak into file operations.
+The footer button (in the drawer, at the bottom of the tunnel) and "View ▸ Terminal". Where it opens — by setting: **ask**, **at the bottom of the window**, **in the active panel**, **in the left** or **in the right** (as a panel tab). With "ask" a menu appears, and the choice can be remembered. ⌘` again and the terminal button, by the setting in "Settings ▸ Terminal", either **hide** the terminal — what runs in it keeps running, and the next press brings it back exactly as it was — or **close** it and stop everything running in it. The terminal takes your shell from the $SHELL variable (zsh by default) and starts in the panel's current folder. While the terminal has focus, the F-keys and the ⌃ menu shortcuts do not leak into file operations.
 
 **Several terminals.** As many terminal tabs as you like, in either panel: "New terminal" in the tab menu or a right-click on "+" in the tab bar. From a terminal, ⌘] and ⌘[ go to the next and previous terminal of the window in a circle — in the left panel, the right one, at the bottom, through every part of split ones; the panel you land in becomes active. A click into a terminal makes its panel active too.
 
@@ -505,7 +515,7 @@ The colours of the interface, cursor and tabs, the file-colour rules and the fol
 ### General
 - **Language** — system, English or Russian; it changes after a restart.
 - **Show hidden files** — the same as ⇧⌘. and the toolbar button.
-- **Auto-calculate folder sizes** — subfolder sizes are computed by themselves. **Background calculation load** — from 10 % (a couple of quiet threads, sizes appear gradually) to 100 % (all cores). A manual recount with ⇧⌘↩ always runs at full speed.
+- **Auto-calculate folder sizes** — subfolder sizes are computed by themselves. **Background calculation load** — from 10 % (a couple of quiet threads, sizes appear gradually) to 100 % (all cores). When something changes inside, the size updates by itself; the bigger the folder, the less often it is recounted. A manual recount with ⇧⌘↩ always runs at once and at full speed.
 - **Save view mode per tab** — every tab remembers detailed, brief or thumbnails.
 - **Remember column widths across sessions.**
 - **Opening disk images (.dmg)** — as in Finder (the installation window) or in the panel (the volume is mounted and the panel goes inside). ⇧↩ always opens the other way.
@@ -538,9 +548,9 @@ The colours of the interface, cursor and tabs, the file-colour rules and the fol
 - **Two panels** — the button in the drawer's title bar does the same.
 - **To the other side** — the arrows button in the drawer's title bar moves it to the opposite edge: left to right and back, top to bottom. Only for this showing: hide it, and next time it slides in at the edge from settings again. A second press brings it straight back; a tunnel "facing the middle of the screen" moves over with the drawer.
 - **Viewing** (F3 with "viewer in panel") opens a small window next to the drawer, on the side facing the middle of the screen: the list and the tunnel stay in place. The arrows move the cursor and the window shows the file under it; Esc, F3 or a click on the list close it. Editing (F4) with one panel opens in its own window.
-- **Tunnel** — the strip of folders and operations, as between the main window's panels (section 13), but with a set of its own: what you add or remove with a right-click in the drawer's tunnel does not touch the main window's tunnel, and the other way round. With one panel the tunnel sits on the chosen side ("Tunnel with one panel": facing the middle of the screen, left or right), without swapping or proportions; with two it is between them. The palette's "to the tunnel" plus (⌘P) puts a command into the tunnel of the window the palette was opened from.
+- **Tunnel** — the strip of folders and operations, as between the main window's panels (section 13), but with a set of its own: what you add or remove with a right-click in the drawer's tunnel does not touch the main window's tunnel, and the other way round. With one panel the tunnel sits on the chosen side ("Tunnel with one panel": facing the middle of the screen, left or right), without swapping or proportions; with two it is between them. The palette's "to the tunnel" plus (⌘P) puts a command into the tunnel of the window the palette was opened from. Two buttons always stand at the bottom of this tunnel: **F-keys** — the Fn mode, the same one as the **Fn** button of the main window: turned on in one place, it is on in the other (section 15) — and **Terminal** (section 10).
 - **Esc** hides the drawer when nothing else takes it: it first closes the quick filter, a rename, the preview window or the monitor; in the terminal Esc goes to the shell. The selection stays until next time.
-- **F-key buttons at the bottom** — the F2–F9 and Terminal strip under the list. It is off by default: the operations are in the tunnel, and the F keys work without it. The drawer has no Fn switch — the main window looks after the F-key mode.
+- **F-key buttons at the bottom** — the F2–F9 and Terminal strip under the list. It is off by default: the operations are in the tunnel, and the F keys work without it.
 - **Hide when clicking outside the drawer** — a click in another app or in the main Totum window slides the drawer away. Dragging files into it from Finder still works: a drag is not a click. Dialogs opened from the drawer do not hide it.
 - **Stay when switching desktops** — off: the drawer hides when you move to another desktop. On: it comes with you to any desktop.
 - **Trackpad gesture: two fingers from the left edge** — slide two fingers from the case onto the trackpad, left to right, and the drawer slides in (or hides, or Totum opens — whatever is chosen under Trackpad gestures; by default the gesture does nothing). It works from any app, even when Totum is closed. Ordinary swipes inside the trackpad are unchanged: Back in the browser works as before. To keep the browser from going back on the gesture itself, the drawer needs “Totum Drawer” allowed in System Settings ▸ Privacy & Security ▸ Accessibility (the Allow… button in the drawer settings). After a Totum update you may have to turn that permission off and on again. If there is no trackpad, the settings say so.
@@ -662,9 +672,11 @@ Version and build, developer, company, licence, repository, contact, an "All rel
 | ⎋ | Clear selection, close the filter, view, monitor, palette; interrupt the branch read |
 | Any letter or digit | Quick filter |
 
-The **Fn** button in the footer toggles the F-key mode: with it F1–F12 reach the program without the fn key. If some F-keys are captured by another program (often Parallels — F6), you are told.
+The **Fn** button in the footer (in the drawer, "F-keys" at the bottom of the tunnel) toggles the F-key mode: with it F1–F12 reach the program without the fn key. The mode is one for the main window and the drawer, and works while either of them is in front. If some F-keys are captured by another program (often Parallels — F6), you are told.
 
 **When another program holds an F-key** — a Launchpad replacement for macOS 27 on F4, say, or Parallels on F6 — the system hands the press to it, and it never reaches Totum Commander. The setting "Take F-keys from other programs" (Settings ▸ Keys ▸ F-keys, on by default) brings them back: while Totum Commander is in front, its F-keys are its own; in other programs they work as before. Only keys assigned to commands are taken, and only without ⌘ and ⌃ — system shortcuts such as ⌘F5 stay with the system. It needs the Accessibility permission; when keys are taken, the program offers to grant it. Launchpad replacements that know the `UsesFunctionKeys` Info.plist convention let go of F4 themselves while Totum Commander is in front — then no permission is needed.
+
+**⌘1, ⌘2 and ⌘3 switch desktops instead of the list view?** Then macOS has "Switch to Desktop" on them. Turn **Fn** on: while Totum Commander is in front, these shortcuts are its own — the detailed, brief and thumbnail views. The setting and the permission are the same as for the F-keys; the drawer has a permission of its own, "Totum Drawer". They still switch desktops from other programs, or with **Fn** off.
 
 The mode switches the whole keyboard at once — it cannot be set per key — and F10–F12 stop being sound keys. The program does their work itself: **F10** mutes, **F11** turns it down, **F12** turns it up, in the same steps macOS uses. No system volume badge appears. It does not matter who put the keyboard in that mode — the **Fn** button or your own macOS setting: once the key reaches the program, it no longer controls the sound, so the program does it instead.
 

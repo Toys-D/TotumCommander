@@ -1,5 +1,6 @@
 #pragma once
 /// @file file_search.h
+#include <filesystem>
 #include <functional>
 #include <string_view>
 #include <vector>
@@ -15,7 +16,12 @@ public:
     [[nodiscard]] auto search(std::string_view root_path, const common::SearchFilter& filter, SearchResultCallback on_found = nullptr, ScanProgressCallback on_scan_dir = nullptr) -> common::Result<std::vector<common::FileEntry>>;
     void cancel();
     [[nodiscard]] auto is_searching() const -> bool;
+    /// What the last search passed by without an answer: folders that would not open and names
+    /// the expression ran out of time on. The search goes on past them, so the list of finds is
+    /// complete for everything else — and this says what "everything else" leaves out.
+    [[nodiscard]] auto unchecked() const -> const std::vector<std::filesystem::path>& { return unchecked_; }
 private:
     bool cancelled_ = false;
+    std::vector<std::filesystem::path> unchecked_;
 };
 } // namespace fcxl::search

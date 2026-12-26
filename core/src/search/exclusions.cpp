@@ -1,6 +1,7 @@
 #include "fcxl/search/exclusions.h"
 
-#include <fnmatch.h>
+#include "fcxl/search/name_match.h"
+
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -46,9 +47,8 @@ auto is_excluded(std::string_view name, const std::vector<std::string>& patterns
     if (patterns.empty()) {
         return false;
     }
-    const std::string subject(name);
-    return std::any_of(patterns.begin(), patterns.end(), [&subject](const std::string& pattern) {
-        return ::fnmatch(pattern.c_str(), subject.c_str(), FNM_CASEFOLD) == 0;
+    return std::any_of(patterns.begin(), patterns.end(), [name](const std::string& pattern) {
+        return NameMask(pattern).matches(name);
     });
 }
 

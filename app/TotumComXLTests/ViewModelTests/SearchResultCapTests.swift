@@ -133,6 +133,22 @@ final class SearchExclusionTests: XCTestCase {
                                                               patterns: ["node_modules"]))
     }
 
+    /// Имя с диска приходит в разложенном виде («й» — два знака), а маска с клавиатуры — в
+    /// составном; и заглавные русские буквы побайтное сравнение не узнавало.
+    func test_русскиеИмена_вЛюбомРегистреИВиде() {
+        XCTAssertTrue(AdvancedSearchViewModel.pathIsExcluded("/x/Черновики/f", patterns: ["черновики"]))
+        XCTAssertTrue(AdvancedSearchViewModel.pathIsExcluded(
+            "/x/йод.txt".decomposedStringWithCanonicalMapping, patterns: ["йод*"]))
+        XCTAssertFalse(AdvancedSearchViewModel.pathIsExcluded("/x/ёлка/f", patterns: ["елка"]),
+                       "«е» и «ё» — разные буквы, как и при обходе диска")
+    }
+
+    /// Скобки — просто скобки, как в маске имени.
+    func test_скобки_буквально() {
+        XCTAssertTrue(AdvancedSearchViewModel.pathIsExcluded("/x/[old]/f", patterns: ["[old]"]))
+        XCTAssertFalse(AdvancedSearchViewModel.pathIsExcluded("/x/d/f", patterns: ["[old]"]))
+    }
+
     func test_noPatterns_excludeNothing() {
         XCTAssertFalse(AdvancedSearchViewModel.pathIsExcluded("/x/node_modules/f", patterns: []))
     }

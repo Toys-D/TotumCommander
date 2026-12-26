@@ -9,6 +9,8 @@
 #include <system_error>
 #include <vector>
 
+#include <unistd.h>
+
 #include "fcxl/compare/dir_diff.h"
 
 using namespace fcxl;
@@ -123,4 +125,41 @@ TEST_F(DirDiffTest, should_name_a_symlink_by_its_own_name) {
     ASSERT_EQ(entries.size(), 1U);
     EXPECT_EQ(entries[0].relative_path, stdfs::path("link"));
     EXPECT_EQ(entries[0].status, compare::DirEntryStatus::Same);
+}
+
+// Two equal trees, one folder of the left one closed. The walk used to end there, and everything
+// after it was reported as "only on the right" — a sync would have copied it all over the left.
+TEST_F(DirDiffTest, should_not_call_the_unseen_missing) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root opens everything";
+    for (int index = 0; index < 10; ++index) {
+        const auto name = "folder" + std::to_string(index);
+        for (const auto& side : {left_, right_}) {
+            stdfs::create_directories(side / name);
+            write(side / name / "file.txt", "same");
+        }
+    }
+    const auto closed = left_ / "folder4";
+    stdfs::permissions(closed, stdfs::perms::none);
+    compare::DirDiff diff;
+    const auto result = diff.compare(left_.string(), right_.string());
+    stdfs::permissions(closed, stdfs::perms::owner_all);
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result.value().size(), static_cast<std::size_t>(18));   // nine folders, nine files
+    for (const auto& entry : result.value()) {
+        EXPECT_EQ(entry.status, compare::DirEntryStatus::Same) << entry.relative_path;
+        EXPECT_NE(entry.relative_path.begin()->string(), "folder4");
+    }
+    EXPECT_EQ(diff.unread_folders(), (std::vector<stdfs::path>{"folder4"}));
+}
+
+TEST_F(DirDiffTest, should_fail_when_one_of_the_two_folders_will_not_open) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root opens everything";
+    write(right_ / "file.txt", "x");
+    stdfs::permissions(left_, stdfs::perms::none);
+    compare::DirDiff diff;
+    const auto result = diff.compare(left_.string(), right_.string());
+    stdfs::permissions(left_, stdfs::perms::owner_all);
+
+    EXPECT_FALSE(result.has_value());
 }

@@ -69,8 +69,11 @@ enum CloudAppStatus {
     static func isDataless(_ path: String) -> Bool {
         var info = stat()
         guard lstat(path, &info) == 0 else { return false }
-        return info.st_flags & dataless != 0
+        return isDataless(flags: info.st_flags)
     }
+
+    /// То же по уже прочитанным сведениям о файле.
+    static func isDataless(flags: UInt32) -> Bool { flags & dataless != 0 }
 
     /// SF_DATALESS из <sys/stat.h>: «содержимое не на этом диске».
     private static let dataless: UInt32 = 0x4000_0000

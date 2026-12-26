@@ -171,3 +171,34 @@ TEST_F(DuplicateFinderTest, should_leave_out_files_changed_outside_the_dates) {
     EXPECT_EQ(groups[0].files,
               (std::vector<stdfs::path>{test_dir_ / "new-1.bin", test_dir_ / "new-2.bin"}));
 }
+
+TEST_F(DuplicateFinderTest, should_go_on_past_a_folder_that_vanishes) {
+    for (int index = 0; index < 8; ++index) {
+        write_file(test_dir_ / ("folder" + std::to_string(index)) / "copy.bin", "same-content");
+    }
+    std::string gone;
+    const auto result = finder_.find(
+        test_dir_.string(), search::DuplicateOptions{}, nullptr, [&gone](std::string_view folder) {
+            if (gone.empty()) {
+                gone = std::string(folder);
+                stdfs::remove_all(gone);
+            }
+        });
+
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result.value().size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(result.value()[0].files.size(), static_cast<std::size_t>(7));
+    EXPECT_EQ(finder_.unchecked(), (std::vector<stdfs::path>{gone}));
+}
+
+TEST_F(DuplicateFinderTest, should_say_so_when_the_folder_to_search_will_not_open) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root opens everything";
+    const auto closed = test_dir_ / "closed";
+    stdfs::create_directories(closed);
+    stdfs::permissions(closed, stdfs::perms::none);
+    const auto result = finder_.find(closed.string(), search::DuplicateOptions{});
+    stdfs::permissions(closed, stdfs::perms::owner_all);
+
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, common::ErrorCode::PermissionDenied);
+}

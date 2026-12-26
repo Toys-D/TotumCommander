@@ -1004,6 +1004,11 @@
 "search.spot.needQuery" = "Введите имя или текст для поиска — Spotlight не умеет выдавать весь диск.";
 "search.spot.noIndex" = "Spotlight не индексирует этот том — ищите по имени.";
 "search.spot.truncated" = "показаны первые %d";
+"search.unchecked" = "не проверено мест: %d";
+"search.unchecked.tip" = "Папки не открылись, или на строке файла выражение оказалось слишком долгим:";
+"search.unchecked.more" = "…и ещё %d";
+"search.where.server" = "Активная панель — на сервере. Поиск идёт по дискам этого Mac.";
+"search.size.noFolders" = "Размер — условие для файлов: папок в ответе не будет.";
 "search.caseSensitive" = "Учитывать регистр";
 "search.name" = "Имя:";
 "search.name.placeholder" = "*.jpg; отчёт";
@@ -1849,6 +1854,7 @@
 "compare.title" = "Сравнение папок";
 "compare.scanning" = "Сравнение…";
 "compare.failed" = "Не удалось сравнить папки.";
+"compare.unread" = "Не открылись папки: %d. Они не сравнивались, и в списке их нет.";
 "compare.identical" = "Для этого фильтра ничего нет.";
 "compare.byContent" = "Сравнивать по содержимому";
 "compare.byContent.hint" = "Читает каждый файл до последнего байта. Медленнее, но только так найдётся правка, при которой не изменились ни размер, ни дата.";
@@ -2288,7 +2294,7 @@ Totum Commander может забирать свои F-клавиши, пока 
 "fkeys.later" = "Не сейчас";
 "settings.keys.fkeys" = "F-клавиши";
 "settings.captureFKeys" = "Забирать F-клавиши у других программ, пока Totum Commander впереди";
-"settings.captureFKeys.hint" = "Если другая программа держит F-клавишу глобально — заменитель Launchpad на F4, Parallels на F6, — нажатие уходит ей, а не сюда. С этим переключателем Totum Commander забирает свои F-клавиши (без ⌘ и ⌃), пока он на переднем плане; в остальных программах они работают как раньше. Нужно разрешение «Универсальный доступ»; после обновления программы macOS может попросить его снова.";
+"settings.captureFKeys.hint" = "Если другая программа держит F-клавишу глобально — заменитель Launchpad на F4, Parallels на F6, — нажатие уходит ей, а не сюда. С этим переключателем Totum Commander забирает свои F-клавиши (без ⌘ и ⌃), пока он на переднем плане; в остальных программах они работают как раньше. Когда включён режим Fn (кнопка внизу окна), так же забираются ⌘1, ⌘2 и ⌘3 — виды списка, даже если в macOS на них переключение рабочих столов. Нужно разрешение «Универсальный доступ»; после обновления программы macOS может попросить его снова.";
 "settings.captureFKeys.granted" = "Разрешение «Универсальный доступ» выдано.";
 "settings.captureFKeys.notGranted" = "Разрешения «Универсальный доступ» нет — без него клавиши не забираются.";
 "pack.password.section" = "Пароль";
@@ -2691,8 +2697,27 @@ Totum Commander может забирать свои F-клавиши, пока 
 "convert.resize.none" = "Не менять размер";
 "convert.resize.fit" = "Вписать в сторону";
 "convert.resize.percent" = "Доля от исходного";
+"convert.resize.exact" = "Точный размер";
+"convert.exact" = "Стороны";
+"convert.exact.auto" = "авто";
+"convert.exact.note" = "Ширина и высота; пустое — по пропорциям";
+"convert.mismatch" = "Пропорции";
+"convert.mismatch.crop" = "Обрезать лишнее";
+"convert.mismatch.pad" = "Добавить поля";
+"convert.mismatch.stretch" = "Растянуть";
+"convert.dpi" = "DPI";
+"convert.dpi.keep" = "как было";
+"convert.dpi.note" = "Для печати: пиксели не меняются";
+"convert.depth" = "Цвет";
+"convert.depth.same" = "Как в исходнике";
+"convert.depth.sixteen" = "16 бит на канал";
+"convert.depth.eight" = "8 бит на канал";
+"convert.depth.palette" = "256 цветов";
+"convert.depth.gray" = "Оттенки серого";
 "convert.where.beside" = "Рядом с оригиналом";
 "convert.where.subfolder" = "В подпапку";
+"convert.where.otherPanel" = "В соседнюю панель";
+"convert.where.folder" = "В другую папку…";
 "convert.where.replace" = "Заменить оригинал";
 "convert.suffix.default" = " (изм.)";
 "convert.subfolder.default" = "Преобразованные";
@@ -2712,12 +2737,13 @@ Totum Commander может забирать свои F-клавиши, пока 
 "convert.turn.mirror" = "Отразить слева направо";
 "convert.turn.upsideDown" = "Отразить сверху вниз";
 "convert.size" = "Размер";
-"convert.side" = "Длинная сторона";
+"convert.side" = "Сторона";
+"convert.side.note" = "Длинная; вторая — по пропорциям";
 "convert.pixels" = "px";
 "convert.percent" = "Доля";
 "convert.allowUpscale" = "Разрешить увеличивать";
 "convert.where" = "Куда";
-"convert.suffix" = "Приписка к имени";
+"convert.suffix" = "Приписка";
 "convert.subfolder" = "Папка";
 "convert.where.replace.note" = "Оригиналы будут перезаписаны. Cmd+Z этого не вернёт.";
 "convert.plan" = "ЧТО ПОЛУЧИТСЯ";
@@ -3118,6 +3144,8 @@ Totum Commander может забирать свои F-клавиши, пока 
 "settings.includeCursorInOps.hint" = "Выключено — как в Total Commander: если что-то выделено, F5, F6, F8 и остальные операции берут только выделенное, а файл под курсором не трогают. Включено — файл под курсором добавляется к выделенным: удобно после ⇧+стрелок, когда курсор уже стоит на следующей строке.";
 
 "tunnel.more" = "Ещё";
+"tunnel.fn" = "Клавиши F";
+"tunnel.short.terminal" = "Терм.";
 
 "context.more" = "Ещё";
 

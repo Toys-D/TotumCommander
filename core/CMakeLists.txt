@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 set(FCXL_CORE_SOURCES
     src/filesystem/navigator.cpp
+    src/filesystem/tree_walk.cpp
     src/filesystem/operations.cpp
     src/filesystem/watcher.cpp
     src/filesystem/attributes.cpp
@@ -10,6 +11,7 @@ set(FCXL_CORE_SOURCES
     src/search/exclusions.cpp
     src/search/file_search.cpp
     src/search/name_match.cpp
+    src/search/text_regex.cpp
     src/search/content_search.cpp
     src/search/duplicate_finder.cpp
     src/search/spotlight.cpp
@@ -123,12 +125,15 @@ find_library(CORE_SERVICES_FRAMEWORK CoreServices)
 find_library(CORE_FOUNDATION_FRAMEWORK CoreFoundation)
 find_library(SECURITY_FRAMEWORK Security)
 find_library(ZLIB_SYSTEM_LIBRARY z)
+# The system ICU: the regular expressions of the search (search/text_regex.cpp).
+find_library(ICU_SYSTEM_LIBRARY icucore)
 target_link_libraries(fcxl_core PUBLIC
     ${CORE_SERVICES_FRAMEWORK}
     ${CORE_FOUNDATION_FRAMEWORK}
     ${SECURITY_FRAMEWORK}
     ${LIBARCHIVE_LIBRARIES}
     ${ZLIB_SYSTEM_LIBRARY}
+    ${ICU_SYSTEM_LIBRARY}
     ${LIBSSH2_LIBRARY}
     ${CURL_LIBRARY}
 )

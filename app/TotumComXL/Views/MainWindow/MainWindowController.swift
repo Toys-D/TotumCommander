@@ -96,7 +96,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         splitVC = MainSplitViewController(
             leftPanel: leftVM, rightPanel: rightVM,
             leftTabs: leftTabsVM, rightTabs: rightTabsVM,
-            tunnelStore: role.tunnelStore
+            tunnelStore: role.tunnelStore,
+            tunnelHasBottomButtons: role.tunnelHasBottomButtons
         )
 
         // Window
@@ -157,11 +158,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                 onDelete: { [weak self] in self?.handleDelete() },
                 onSearch: { [weak self] in self?.handleSearch() },
                 onTerminal: { [weak self] in self?.handleTerminal() },
-                onTerminalBottom: { [weak self] in self?.handleTerminalBottom() },
-                onTerminalActive: { [weak self] in self?.handleTerminalActive() },
-                onTerminalLeft: { [weak self] in self?.handleTerminalInPanel(.left) },
-                onTerminalRight: { [weak self] in self?.handleTerminalInPanel(.right) },
-                showsFnToggle: FooterBar.fnToggleShown(for: role)
+                onTerminalPlacement: { [weak self] in self?.handleTerminal(at: $0) },
+                isSinglePanel: { [weak self] in self?.splitVC.isSinglePanel ?? false }
             )
         )
         // Operation queue in center divider — MUST be set BEFORE contentViewController
@@ -200,6 +198,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         splitVC.onDividerMkdir = { [weak self] in self?.handleMkdir() }
         splitVC.onDividerView = { [weak self] in self?.handleView() }
         splitVC.onDividerEdit = { [weak self] in self?.handleEdit() }
+        splitVC.onDividerTerminal = { [weak self] in self?.handleTerminal() }
+        splitVC.onDividerTerminalPlacement = { [weak self] in self?.handleTerminal(at: $0) }
         splitVC.onViewerEdit = { [weak self] vm in self?.editFromViewer(vm: vm) }
         splitVC.onDividerNetwork = { [weak self] in self?.handleNetwork()
         }
@@ -1487,6 +1487,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             return !cursor.isDirectory && cursor.name != ".."
         case #selector(handleChecksum(_:)):
             return isLocalPanel(vm) && vm.operationTargets.contains { !$0.isDirectory }
+        case #selector(handleConvertImages(_:)):
+            return isLocalPanel(vm)
         case #selector(handleCompareFiles(_:)):
             return comparablePair() != nil
         case #selector(handleCompareDirectories(_:)):
@@ -2070,10 +2072,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             return
         }
         fcxlPresentModal { [weak self] in
-            guard let options = DialogService.shared.showImageConvert(paths: targets) else {
-                return
-            }
-            self?.runConversion(targets, options: options)
+            guard let self else { return }
+            let other = viewModel === splitVC.leftPanelVM ? splitVC.rightPanelVM : splitVC.leftPanelVM
+            let shown = !splitVC.isSinglePanel && isLocalPanel(other)
+            guard let options = DialogService.shared.showImageConvert(
+                paths: targets, otherPanel: shown ? other.localFolder : nil) else { return }
+            runConversion(targets, options: options)
         }
     }
 
@@ -2094,7 +2098,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                                     filesDone: index, filesTotal: steps.count)
                 }
                 do {
-                    _ = try ImageConversionService.convert(step, options: options)
+                    // Decoded pictures are let go one by one, not all together at the end.
+                    try autoreleasepool { _ = try ImageConversionService.convert(step, options: options) }
                     done += 1
                 } catch {
                     failure = error
@@ -3095,6 +3100,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     /// окно — вперёд, клавиатура — списку. Свёрнутое окно разворачивается, спрятанная программа
     /// показывается: человек просил увидеть файл.
     func showFromSystem(_ target: FileViewerRequest.Target) {
+        splitVC.activePanelVC.stepAsideFromServer(for: target.folder)
         FileViewerRequest.show(target, in: splitVC.activePanelViewModel)
         NSApp.unhide(nil)
         if let window {
@@ -3117,13 +3123,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         let ops = operationsService
 
         AdvancedSearchPanelController.shared.show(
-            rootPath: vm.currentPath,
-            otherPanelPath: dstVM.currentPath,
+            panelFolder: vm.localFolder,
+            otherPanelFolder: dstVM.localFolder,
+            panelIsOnServer: vm.insideRemote,
             onNavigate: { [weak self] path in
                 // Show the found item: open its folder in the active panel AND put
                 // the cursor right on it (the search window closes so it's visible).
+                guard let self else { return }
                 let dirPath = (path as NSString).deletingLastPathComponent
-                self?.splitVC.activePanelViewModel.loadDirectory(
+                self.splitVC.activePanelVC.stepAsideFromServer(for: dirPath)
+                self.splitVC.activePanelViewModel.loadDirectory(
                     at: dirPath, preferredCursorPath: path)
             },
             onTransfer: { [weak self] paths, isCopy in
@@ -3134,7 +3143,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                 let items = paths.compactMap { FileItem.fromPath($0) }
                 guard let self, !items.isEmpty else { return }
                 self.performTransfer(items: items, sourceVM: self.splitVC.activePanelViewModel,
-                                     isCopy: isCopy)
+                                     isCopy: isCopy, itemsAreOnDisk: true)
             },
             onEdit: { [weak self] path in
                 guard let self, let item = FileItem.fromPath(path), !item.isDirectory else { return }
@@ -3194,6 +3203,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                 && (vm.currentPath as NSString).standardizingPath == target
         }
         if !arrived() {
+            splitVC.activePanelVC.stepAsideFromServer(for: target)
             vm.loadDirectory(at: target)
         }
         if arrived() {
@@ -3459,18 +3469,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     }
 
     private func openTerminalByPlacement() {
-        switch UserDefaults.standard.string(forKey: "terminalPlacement") ?? "ask" {
-        case "bottom":
-            containerVC?.showBottomTerminal(directory: splitVC.activePanelViewModel.currentPath)
-        case "activePanel":
-            openNewTerminalTab(in: splitVC.activePanel)
-        case "leftPanel":
-            openNewTerminalTab(in: .left)
-        case "rightPanel":
-            openNewTerminalTab(in: .right)
-        default:
+        guard let place = UserDefaults.standard.string(forKey: TerminalPlacement.defaultsKey)
+            .flatMap(TerminalPlacement.init(rawValue:)) else {
             // "ask" — показать меню выбора размещения
             showTerminalPlacementMenu()
+            return
+        }
+        if let side = place.side(active: splitVC.activePanel, singlePanel: splitVC.isSinglePanel) {
+            openNewTerminalTab(in: side)
+        } else {
+            containerVC?.showBottomTerminal(directory: splitVC.activePanelViewModel.currentPath)
         }
     }
 
@@ -3482,9 +3490,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         side == .left ? .left(id) : .right(id)
     }
 
-    /// Панели в порядке важности: активная, потом другая.
+    /// Панели в порядке важности: активная, потом другая. Спрятанной (панель одна) нет: терминал
+    /// в ней не виден, и прятать или возвращать его незачем.
     private var panelSidesByPriority: [MainSplitViewController.PanelSide] {
-        splitVC.activePanel == .left ? [.left, .right] : [.right, .left]
+        if splitVC.isSinglePanel { return [.left] }
+        return splitVC.activePanel == .left ? [.left, .right] : [.right, .left]
     }
 
     /// Показанные терминалы; первым — тот, где клавиатура.
@@ -3549,16 +3559,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     }
 
     private func showTerminalPlacementMenu() {
-        let menu = NSMenu()
-        menu.addItem(withTitle: L("settings.terminalPlacement.bottom"),
-                     action: #selector(terminalMenuBottom), keyEquivalent: "")
-        menu.addItem(withTitle: L("settings.terminalPlacement.activePanel"),
-                     action: #selector(terminalMenuActive), keyEquivalent: "")
-        menu.addItem(withTitle: L("settings.terminalPlacement.leftPanel"),
-                     action: #selector(terminalMenuLeft), keyEquivalent: "")
-        menu.addItem(withTitle: L("settings.terminalPlacement.rightPanel"),
-                     action: #selector(terminalMenuRight), keyEquivalent: "")
-        for item in menu.items { item.target = self }
+        let menu = TerminalPlacement.menu(singlePanel: splitVC.isSinglePanel) { [weak self] in
+            self?.handleTerminal(at: $0)
+        }
 
         // At the mouse, in the program's own menu window like every other menu.
         let pos = window?.mouseLocationOutsideOfEventStream ?? .zero
@@ -3566,10 +3569,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         ContextPopupMenuController.shared.show(menu, at: screenPoint)
     }
 
-    @objc private func terminalMenuBottom()  { handleTerminalBottom() }
-    @objc private func terminalMenuActive() { handleTerminalActive() }
-    @objc private func terminalMenuLeft()   { handleTerminalInPanel(.left) }
-    @objc private func terminalMenuRight()  { handleTerminalInPanel(.right) }
+    /// Место выбрано в меню — кнопки в нижней полосе, кнопки в туннеле или ⌘`.
+    private func handleTerminal(at place: TerminalPlacement) {
+        if let side = place.side(active: splitVC.activePanel, singlePanel: splitVC.isSinglePanel) {
+            handleTerminalInPanel(side)
+        } else {
+            handleTerminalBottom()
+        }
+    }
 
     /// Нижний терминал из меню размещения: видимый — спрятать или закрыть по настройке,
     /// спрятанный — вернуть, нет — открыть.
@@ -3583,10 +3590,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     }
 
     func handleTerminalShortcut() { handleTerminal() }
-
-    private func handleTerminalActive() {
-        handleTerminalInPanel(splitVC.activePanel)
-    }
 
     /// Терминал в панели из меню размещения: показанный — спрятать или закрыть по настройке;
     /// спрятанный в этой панели — вернуть (последний спрятанный первым); нет — открыть новый.
@@ -3626,9 +3629,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     /// `skipConfirmation` is for Paste: the destination was already chosen by standing in the
     /// folder, so asking "where to?" is a pointless extra click. Conflicts still prompt —
     /// that dialog lives further down, in the transfer itself.
+    ///
+    /// `itemsAreOnDisk` — the items are files of this Mac whatever the source panel shows: the
+    /// finds of a search. Started over a server or an archive, their copy used to ask the server
+    /// (or the archive) for them.
     private func performTransfer(items: [FileItem],
                                  sourceVM: PanelViewModel,
                                  isCopy: Bool,
+                                 itemsAreOnDisk: Bool = false,
                                  destination: String? = nil,
                                  destinationVM: PanelViewModel? = nil,
                                  skipConfirmation: Bool = false) {
@@ -3639,6 +3647,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         // the queue free — the same reason the drag&drop path defers this way.
         RunLoop.main.perform { [weak self] in
             self?.performTransferNow(items: items, sourceVM: sourceVM, isCopy: isCopy,
+                                     itemsAreOnDisk: itemsAreOnDisk,
                                      destination: destination, destinationVM: destinationVM,
                                      skipConfirmation: skipConfirmation)
         }
@@ -3647,6 +3656,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     private func performTransferNow(items: [FileItem],
                                     sourceVM: PanelViewModel,
                                     isCopy: Bool,
+                                    itemsAreOnDisk: Bool,
                                     destination: String?,
                                     destinationVM: PanelViewModel?,
                                     skipConfirmation: Bool = false) {
@@ -3658,6 +3668,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             server: dstVM.insideRemote ? (dstVM.remoteSession?.connection.label ?? "") : nil,
             archive: dstVM.insideArchive
                 ? ((dstVM.archivePath ?? dstVM.currentPath) as NSString).lastPathComponent : nil)
+        let srcRemote = sourceVM.insideRemote && !itemsAreOnDisk
+        let srcInArchive = sourceVM.insideArchive && !itemsAreOnDisk
         let srcIsPlainLocal = !sourceVM.insideRemote && !sourceVM.insideArchive
         let ask = TransferDestination.ask(
             explicit: destination,
@@ -3710,7 +3722,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             TransferDestination.remember(resolvedDestination)
         }
 
-        cplog("[COPY] resolvedDestination=\(resolvedDestination) srcRemote=\(sourceVM.insideRemote) dstRemote=\(dstVM.insideRemote) srcArchive=\(sourceVM.insideArchive)")
+        cplog("[COPY] resolvedDestination=\(resolvedDestination) srcRemote=\(srcRemote) dstRemote=\(dstVM.insideRemote) srcArchive=\(srcInArchive)")
 
         // Clear the SOURCE panel's selection after moving/copying out of it — but not when the
         // source and destination are the same panel (a local paste into its own folder), where
@@ -3721,7 +3733,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         // path that no longer holds it. A copy leaves the original in place, so it stays valid.
         if !isCopy { FileClipboard.invalidate(paths: items.map(\.path)) }
 
-        let srcRemote = sourceVM.insideRemote
         let dstRemote = dstVM.insideRemote
         let srcSession = sourceVM.remoteSession
         let dstSession = dstVM.remoteSession
@@ -3740,7 +3751,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
 
         let remoteDirectToQueue = UserDefaults.standard.object(forKey: "fcxl.remoteDirectToQueue") as? Bool ?? true
 
-        if sourceVM.insideArchive, let archivePath = sourceVM.archivePath {
+        if srcInArchive, let archivePath = sourceVM.archivePath {
             // Moving OUT of a nested archive would delete entries from the temp copy — the
             // extraction half is fine, so the honest offer is: copy yes, move no.
             if !isCopy, sourceVM.isNestedArchive {
@@ -4065,7 +4076,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             // LOCAL → ARCHIVE: add files into the existing archive.
             // Source must be plain local files — adding from inside another
             // archive or from a remote session isn't supported.
-            guard !sourceVM.insideArchive, !srcRemote else {
+            guard !srcInArchive, !srcRemote else {
                 DialogService.shared.showError(
                     title: isCopy ? L("copy.errorTitle") : L("move.errorTitle"),
                     message: L("archive.add.unsupportedSource")

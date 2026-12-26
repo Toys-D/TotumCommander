@@ -497,6 +497,10 @@ final class CoreBridgeService {
         return rawItems.compactMap(Self.contentHit)
     }
 
+    /// Мимо чего прошёл последний поиск этой службы: папки, которые не открылись, и файлы, на
+    /// которых выражению не хватило времени. Спрашивать на том же потоке, где искали.
+    var uncheckedPaths: [String] { searchBridge.uncheckedPaths }
+
     func cancelSearch() {
         searchBridge.cancelSearch()
     }

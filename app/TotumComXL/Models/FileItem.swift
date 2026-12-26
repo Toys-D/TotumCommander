@@ -41,6 +41,15 @@ struct FileItem: Identifiable, Hashable {
     /// both carry `size == 0`, and only this one may be shown as a size.
     var isEmptyDirectory: Bool { isDirectory && entryCount == 0 }
 
+    /// Подпапка файла в «Ветви» и в списке находок — «договоры/2026»; nil — файл лежит в самой
+    /// папке или список обычный. Подробный вид показывает `branchPath`, а краткому и
+    /// значкам папка нужна отдельно от имени: имя там своей строкой или разделено с расширением.
+    var branchFolder: String? {
+        guard let branchPath, let slash = branchPath.lastIndex(of: "/"), slash != branchPath.startIndex
+        else { return nil }
+        return String(branchPath[..<slash])
+    }
+
     /// File has more than one hard link (not a directory, not a symlink)
     var isHardlink: Bool { !isDirectory && !isSymlink && hardlinkCount > 1 }
 

@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -99,40 +98,6 @@ void to_match_form(std::string_view text, std::u32string& folded) {
     CFRelease(prepared);
 }
 
-/// One bracket expression — `[abc]`, `[a-z]`, `[!abc]` or `[^abc]` — starting at @p position,
-/// which points at the `[`. Tells whether @p character is in the set and moves @p position past
-/// the closing `]`. A `]` straight after the opening bracket is a member of the set rather than
-/// its end, the way POSIX reads it.
-///
-/// An unterminated `[` is no set at all: nothing is returned and the caller treats the bracket
-/// as an ordinary character, which is what `fnmatch` did with it.
-auto match_bracket(const std::u32string& mask, std::size_t& position, char32_t character)
-    -> std::optional<bool> {
-    std::size_t index = position + 1;
-    bool negated = false;
-    if (index < mask.size() && (mask[index] == U'!' || mask[index] == U'^')) {
-        negated = true;
-        ++index;
-    }
-
-    bool found = false;
-    for (bool first = true; index < mask.size(); ++index, first = false) {
-        if (mask[index] == U']' && !first) {
-            position = index + 1;
-            return found != negated;
-        }
-        const bool is_range = index + 2 < mask.size() && mask[index + 1] == U'-' &&
-                              mask[index + 2] != U']';
-        if (is_range) {
-            found = found || (character >= mask[index] && character <= mask[index + 2]);
-            index += 2;
-        } else {
-            found = found || character == mask[index];
-        }
-    }
-    return std::nullopt;
-}
-
 /// Wildcard matching over characters. `*` is resolved by remembering where it stood and
 /// retrying one character further along whenever the rest of the mask runs aground, so the
 /// walk stays linear in the usual case instead of branching.
@@ -156,15 +121,6 @@ auto matches_folded(const std::u32string& mask, const std::u32string& name) -> b
             if (token == U'?') {
                 consumed = true;
                 next_mask_index = mask_index + 1;
-            } else if (token == U'[') {
-                std::size_t after_bracket = mask_index;
-                if (const auto in_set = match_bracket(mask, after_bracket, name[name_index])) {
-                    consumed = *in_set;
-                    next_mask_index = after_bracket;
-                } else {
-                    consumed = name[name_index] == U'[';
-                    next_mask_index = mask_index + 1;
-                }
             } else if (token == U'\\' && mask_index + 1 < mask.size()) {
                 consumed = name[name_index] == mask[mask_index + 1];
                 next_mask_index = mask_index + 2;

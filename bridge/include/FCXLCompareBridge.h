@@ -23,5 +23,9 @@ NS_ASSUME_NONNULL_BEGIN
                                                                   byContent:(BOOL)byContent
                                                                       error:(NSError**)error;
 
+/// Folders (relative paths) of the last directory comparison that would not open on one side or
+/// the other. They and their contents are NOT in its answer: what was not seen is not "missing".
+@property (nonatomic, readonly, copy) NSArray<NSString*> *unreadFolders;
+
 @end
 NS_ASSUME_NONNULL_END

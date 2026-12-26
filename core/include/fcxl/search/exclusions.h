@@ -15,8 +15,9 @@ namespace fcxl::search {
 /// descent, which is where the time is saved — filtering the results afterwards would still
 /// have read every one of those directories.
 [[nodiscard]] auto parse_exclusions(std::string_view spec) -> std::vector<std::string>;
-/// Case-insensitive fnmatch against every pattern; a pattern without a wildcard must match the
-/// whole name, so "build" never swallows "rebuild.log".
+/// Every pattern is a `NameMask`, so a Russian name is skipped whatever its case and Unicode form.
+/// Unlike in the search field, a pattern without a wildcard must match the whole name: "build"
+/// never swallows "rebuild.log".
 [[nodiscard]] auto is_excluded(std::string_view name, const std::vector<std::string>& patterns) -> bool;
 
 /// A name that starts with a dot.

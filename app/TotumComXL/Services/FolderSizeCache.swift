@@ -17,6 +17,10 @@ final class FolderSizeCache: @unchecked Sendable {
     private struct Entry: Codable {
         var size: UInt64
         var verifiedAt: Date
+        /// Секунды процессора на обход. В файлах прежних версий их нет.
+        var cost: TimeInterval?
+        /// Внутри что-то менялось после обхода.
+        var changedAt: Date?
     }
 
     /// Plenty for years of browsing, small enough that the file stays in single-digit megabytes.
@@ -32,8 +36,11 @@ final class FolderSizeCache: @unchecked Sendable {
     private let saveQueue = DispatchQueue(label: "com.fcxl.foldersize-cache", qos: .utility)
 
     private let fileURL: URL
+    /// Меньше этого папка не отдыхает, как бы дёшев ни был её обход.
+    private let minimumRest: TimeInterval
 
-    init(fileURL: URL? = nil) {
+    init(fileURL: URL? = nil, minimumRest: TimeInterval = 3) {
+        self.minimumRest = minimumRest
         self.fileURL = fileURL ?? FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("TotumCommander", isDirectory: true)
@@ -50,30 +57,59 @@ final class FolderSizeCache: @unchecked Sendable {
         return entries[path]?.size
     }
 
+    // MARK: - Когда пересчитывать
+
     /// Сколько подтверждённый размер считается свежим и не пересчитывается при перечитках.
     /// Перечитка бывает на каждую активацию окна и на каждое событие в папке, а обход дерева
     /// подпапок стоит секунды и несколько ядер (измерено: 4 потока, 140 % ЦП на папке в
-    /// 24 тысячи файлов). Изменения внутри подпапки ловит наблюдатель и сбрасывает её запись.
+    /// 24 тысячи файлов). Изменения внутри подпапки ловит наблюдатель и помечает её запись.
     static let verifyInterval: TimeInterval = 5 * 60
 
-    /// Свежа ли запись: подтверждена не раньше, чем `interval` назад.
-    func isFresh(path: String, within interval: TimeInterval = verifyInterval, now: Date = Date()) -> Bool {
+    /// Отдых папки — во столько раз дольше её обхода. Внутри что-то менялось — тридцать обходов
+    /// (около 3 % одного ядра, как бы часто туда ни писали), не менялось — триста.
+    static let restAfterChange: Double = 30
+    static let restUnchanged: Double = 300
+
+    /// Когда запись пора проверить снова.
+    private func dueLocked(_ entry: Entry) -> Date {
+        let cost = entry.cost ?? 0
+        let rest = entry.changedAt != nil
+            ? max(minimumRest, cost * Self.restAfterChange)
+            : max(Self.verifyInterval, cost * Self.restUnchanged)
+        return entry.verifiedAt.addingTimeInterval(rest)
+    }
+
+    /// Свежа ли запись: пересчитывать её ещё рано.
+    func isFresh(path: String, now: Date = Date()) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeededLocked()
         guard let entry = entries[path] else { return false }
-        return now.timeIntervalSince(entry.verifiedAt) < interval
+        return now < dueLocked(entry)
     }
 
-    /// Что-то изменилось по этому пути: размеры всех папок, внутри которых он лежит, больше
-    /// не верны — их записи снимаются, и следующий обход пересчитает именно их.
-    func invalidate(containing changedPath: String) {
+    /// Что-то изменилось по этому пути: размеры всех папок, внутри которых он лежит, больше не
+    /// точны. Число остаётся — его покажут, пока обход не принесёт новое. Проверяются только
+    /// сама папка и её предки: событий бывают десятки в секунду, а записей — десятки тысяч.
+    /// Ответ — нашлась ли хоть одна запомненная папка.
+    @discardableResult
+    func noteChange(inside changedPath: String, now: Date = Date()) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeededLocked()
-        entries = entries.filter { key, _ in
-            !(changedPath == key || changedPath.hasPrefix(key + "/"))
+        var found = false
+        var path = Substring(changedPath)
+        while path.count > 1, path.hasSuffix("/") { path = path.dropLast() }
+        while !path.isEmpty {
+            let key = String(path)
+            if entries[key] != nil {
+                entries[key]?.changedAt = now
+                found = true
+            }
+            guard let slash = path.lastIndex(of: "/") else { break }
+            path = path[..<slash]
         }
+        return found
     }
 
     /// Какие папки обходить: по просьбе человека — все, иначе только те, чей размер
@@ -83,13 +119,29 @@ final class FolderSizeCache: @unchecked Sendable {
         return paths.filter { !isFresh(path: $0, now: now) }
     }
 
+    /// Когда первая из изменившихся папок отдохнёт. nil — ни одна не менялась: нового события
+    /// может и не быть, поэтому панель ставит будильник на это время.
+    func nextCheck(for paths: [String]) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        loadIfNeededLocked()
+        return paths.compactMap { path in
+            guard let entry = entries[path], entry.changedAt != nil else { return nil }
+            return dueLocked(entry)
+        }.min()
+    }
+
     // MARK: - Writing
 
     /// Called by the walker after a REAL computation — this is what "verified" means.
-    func store(size: UInt64, for path: String) {
+    /// `cost` — сколько секунд процессора стоил обход, `startedAt` — когда он начался:
+    /// записанное позже обход мог не увидеть, и папка остаётся изменённой.
+    func store(size: UInt64, for path: String, cost: TimeInterval = 0,
+               startedAt: Date = Date(), now: Date = Date()) {
         lock.lock()
         loadIfNeededLocked()
-        entries[path] = Entry(size: size, verifiedAt: Date())
+        let missed = entries[path]?.changedAt.flatMap { $0 > startedAt ? $0 : nil }
+        entries[path] = Entry(size: size, verifiedAt: now, cost: cost, changedAt: missed)
         evictIfNeededLocked()
         let shouldSchedule = !savePending
         savePending = true

@@ -1776,7 +1776,12 @@ final class BriefItemView: NSView, DropRingCell {
             newsView.isHidden = false
             // Перенос строки в имени — пробелом, как в подробном виде.
             let parts = BriefNameLayout.parts(for: OneLineText.of(item.name), isDirectory: item.isDirectory)
-            displayedBaseName = parts.baseName
+            // «Ветвь» и находки в панели: подпапка перед именем, как в подробном виде. Файлы там
+            // из разных папок, и два одинаковых имени иначе не различить.
+            let folder = item.branchFolder.map { OneLineText.of($0) + "/" } ?? ""
+            let shownName = folder + parts.baseName
+            nameLabel.folderLength = (folder as NSString).length
+            displayedBaseName = shownName
             displayedVaultUnlocked = (item.name != ".." && VaultService.isVault(item.path))
                 ? VaultService.isMountedFast(item.path) : nil
             // Configured list font, enlarged by the cursor wave — full under the cursor,
@@ -1785,14 +1790,14 @@ final class BriefItemView: NSView, DropRingCell {
             extensionLabel.font = baseFont
             if item.isSymlink {
                 let italicFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask)
-                nameLabel.attributedStringValue = PanelViewController.symlinkAttributedName(parts.baseName, font: italicFont, color: nameLabel.textColor)
+                nameLabel.attributedStringValue = PanelViewController.symlinkAttributedName(shownName, font: italicFont, color: nameLabel.textColor)
             } else if item.isAlias {
-                nameLabel.attributedStringValue = PanelViewController.aliasAttributedName(parts.baseName, font: baseFont, color: nameLabel.textColor)
+                nameLabel.attributedStringValue = PanelViewController.aliasAttributedName(shownName, font: baseFont, color: nameLabel.textColor)
             } else if item.isHardlink {
-                nameLabel.attributedStringValue = PanelViewController.hardlinkAttributedName(parts.baseName, font: baseFont, color: nameLabel.textColor)
+                nameLabel.attributedStringValue = PanelViewController.hardlinkAttributedName(shownName, font: baseFont, color: nameLabel.textColor)
             } else {
                 nameLabel.font = baseFont
-                nameLabel.stringValue = parts.baseName
+                nameLabel.stringValue = shownName
             }
             displayedExtensionText = parts.extensionName.isEmpty ? "" : ".\(parts.extensionName)"
             extensionLabel.isHidden = displayedExtensionText.isEmpty

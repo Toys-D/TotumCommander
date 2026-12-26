@@ -124,4 +124,11 @@ auto dirStatusString(fcxl::compare::DirEntryStatus s) -> NSString* {
     return arr;
 }
 
+- (NSArray<NSString*>*)unreadFolders {
+    const auto& folders = _dirDiff->unread_folders();
+    NSMutableArray<NSString*>* converted = [NSMutableArray arrayWithCapacity:folders.size()];
+    for (const auto& folder : folders) [converted addObject:safeString(folder.string())];
+    return converted;
+}
+
 @end

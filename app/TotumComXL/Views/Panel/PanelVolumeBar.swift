@@ -167,6 +167,13 @@ struct PanelVolumeBar: View {
         }
     }
 
+    /// Облако со входом в браузере или из «Другого облака…» — подключение из списка: открыть
+    /// в этой панели.
+    private func openConnection(_ id: RemoteConnection.ID) {
+        guard let connection = ConnectionManagerService.shared.connections.first(where: { $0.id == id }) else { return }
+        onOpenForeignRemote?(connection)
+    }
+
     /// Спросить систему по-настоящему и поправить чип, если дешёвая примета обманула.
     @MainActor
     private func refineCloudAvailability() async {
@@ -203,6 +210,8 @@ struct PanelVolumeBar: View {
                     onFTPDisk: onNetwork,
                     clouds: CloudPlaces.menu(icloudAvailable: icloudAvailable,
                                              connections: ConnectionManagerService.shared.connections),
+                    otherClouds: CloudPlaces.otherClouds(
+                        connections: ConnectionManagerService.shared.connections),
                     onCloud: { provider, action in
                         switch action {
                         case .open(let account):
@@ -222,17 +231,16 @@ struct PanelVolumeBar: View {
                                     viewModel.navigateToLocal(path)
                                 }
                             case .connection(let id):
-                                // Вход в браузере — подключение из списка: открыть в этой панели.
-                                if let connection = ConnectionManagerService.shared.connections
-                                    .first(where: { $0.id == id }) {
-                                    onOpenForeignRemote?(connection)
-                                }
+                                openConnection(id)
                             }
                         case .connect:
                             onAddCloudAccount?(provider)
                         case .systemSettings:
                             CloudPlaces.activate(provider, placement: .menuSystemSettings)
                         }
+                    },
+                    onOtherCloud: { account in
+                        if case .connection(let id) = account.source { openConnection(id) }
                     })
                 ContextPopupMenuController.shared.show(menu, anchoredTo: networkAnchor.view, edge: .minY)
             } label: {

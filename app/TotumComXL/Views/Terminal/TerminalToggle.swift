@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Где стоит терминал: нижняя полоса или вкладка левой либо правой панели.
 enum TerminalSpot: Equatable {
@@ -59,5 +59,49 @@ enum TerminalToggle {
     static func hiddenOrder(all: [TerminalSpot], lastHidden: TerminalSpot?) -> [TerminalSpot] {
         guard let lastHidden, all.contains(lastHidden) else { return all }
         return [lastHidden] + all.filter { $0 != lastHidden }
+    }
+}
+
+/// Куда открыть терминал — настройка «Открывать терминал» и меню кнопки, когда там «Спрашивать».
+enum TerminalPlacement: String, CaseIterable {
+    case bottom, activePanel, leftPanel, rightPanel
+
+    static let defaultsKey = "terminalPlacement"
+
+    var title: String { L("settings.terminalPlacement.\(rawValue)") }
+
+    var symbolName: String {
+        switch self {
+        case .bottom: return "rectangle.bottomhalf.inset.filled"
+        case .activePanel: return "rectangle.inset.filled"
+        case .leftPanel: return "rectangle.lefthalf.inset.filled"
+        case .rightPanel: return "rectangle.righthalf.inset.filled"
+        }
+    }
+
+    /// Из чего выбирать: у одной панели (выдвижной) нет левой и правой.
+    static func offered(singlePanel: Bool) -> [TerminalPlacement] {
+        singlePanel ? [.bottom, .activePanel] : allCases
+    }
+
+    /// Панель для этого места; nil — нижняя полоса. Панель одна — терминал всегда в ней: в
+    /// спрятанной правой его никто бы не увидел.
+    func side(active: MainSplitViewController.PanelSide, singlePanel: Bool) -> MainSplitViewController.PanelSide? {
+        switch self {
+        case .bottom: return nil
+        case .activePanel: return singlePanel ? .left : active
+        case .leftPanel: return .left
+        case .rightPanel: return singlePanel ? .left : .right
+        }
+    }
+
+    /// Меню выбора места — одно на кнопку в нижней полосе, кнопку в туннеле и ⌘`.
+    @MainActor
+    static func menu(singlePanel: Bool, pick: @escaping (TerminalPlacement) -> Void) -> NSMenu {
+        let menu = NSMenu()
+        for place in offered(singlePanel: singlePanel) {
+            menu.addStyledItem(title: place.title, symbolName: place.symbolName) { pick(place) }
+        }
+        return menu
     }
 }

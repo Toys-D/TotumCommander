@@ -188,6 +188,8 @@ final class FileListBriefViewTests: XCTestCase {
         }
 
         XCTAssertNil(try chipTooltip(), "пока нового нет — счётчика нет")
+        // Панель спрашивает о новом и сама; её настоящий ответ «ничего нет» стёр бы подставленный.
+        vm.folderNewsQuery?.onUpdate = { _, _ in }
         vm.applyFolderNews([root.appendingPathComponent("Проект").path: FolderNews.Inside(count: 12, newest: Date())],
                            in: vm.currentPath)
         probe.settle()

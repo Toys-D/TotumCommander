@@ -390,13 +390,21 @@ final class DrawerController: NSObject, NSWindowDelegate {
         // Подключения общие с Totum: пока панель была спрятана, их могли изменить там.
         ConnectionManagerService.shared.reloadIfChangedElsewhere()
         // Клавиатура — сразу списку: стрелки и F-клавиши работают без щелчка.
-        DispatchQueue.main.async { controller.focusActivePanelList() }
+        DispatchQueue.main.async {
+            controller.focusActivePanelList()
+            // Программа могла остаться впереди и без панели — тогда уведомления об этом не будет.
+            guard NSApp.isActive else { return }
+            FKeyModeManager.shared.focusGained()
+            FKeyCapture.shared.refresh()
+        }
     }
 
     func hide(animated: Bool, spaceChanged: Bool = false) {
         guard isShown, let window = windowController?.window else { return }
         isShown = false
         giveFocusBack(spaceChanged: spaceChanged)
+        // Клавиши F — обратно системе, даже если программа осталась впереди без окон.
+        if !BorrowedFocus.shared.isHeld { FKeyModeManager.shared.focusLost() }
         // Окошко просмотра уходит вместе с панелью, а не висит без неё. Окошко с правкой
         // прячется, но правка остаётся открытой: несохранённое дождётся возвращения панели.
         windowController?.splitVC.closeEmbeddedViewer()

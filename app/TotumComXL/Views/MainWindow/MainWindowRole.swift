@@ -17,6 +17,10 @@ enum MainWindowRole {
     /// Папки и операции туннеля этого окна.
     @MainActor var tunnelStore: TunnelStore { self == .main ? .shared : .drawer }
 
+    /// «Fn» и «Терминал» внизу туннеля. У главного окна они в нижней полосе, а у выдвижной
+    /// панели эта полоса по умолчанию спрятана.
+    var tunnelHasBottomButtons: Bool { self == .drawer }
+
     var keys: Keys {
         switch self {
         case .main:

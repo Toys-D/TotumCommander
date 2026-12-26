@@ -320,11 +320,21 @@ final class FileOperationsServiceTests: XCTestCase {
         XCTAssertEqual(sum, 35)
     }
 
-    func test_directoryTotalSize_recursive() throws {
-        try ops.createDirectory(at: tmp, name: "tree")
-        let tree = path("tree")
-        FileManager.default.createFile(atPath: (tree as NSString).appendingPathComponent("x"), contents: Data(count: 200))
-        XCTAssertEqual(ops.directoryTotalSize(at: tree), 200)
+    /// Итог для хода копирования — вместе с содержимым программ внутри папки: копируется-то оно
+    /// всё, и без него полоса добегала до конца раньше самого копирования.
+    func test_totalSize_папкаСПрограммойВнутри() throws {
+        let root = NSTemporaryDirectory() + "totalsize-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let inside = root + "/папка/Прога.app/Contents/MacOS"
+        try FileManager.default.createDirectory(atPath: inside, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: inside + "/Прога", contents: Data(count: 5000))
+        FileManager.default.createFile(atPath: root + "/папка/файл.txt", contents: Data(count: 70))
+        func item(_ path: String) -> FileItem {
+            FileItem(path: path, name: (path as NSString).lastPathComponent, fileExtension: "", size: 0,
+                     isDirectory: true, isHidden: false, isSymlink: false, permissions: "", dateModified: Date())
+        }
+        XCTAssertEqual(ops.totalSize(for: [item(root + "/папка")]), 5070)
+        XCTAssertEqual(ops.totalSize(for: [item(root + "/папка/Прога.app")]), 5000)
     }
 
     // MARK: - unique copy name

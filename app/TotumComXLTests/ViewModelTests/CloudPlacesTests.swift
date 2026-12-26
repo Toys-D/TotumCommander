@@ -93,6 +93,58 @@ final class CloudPlacesTests: XCTestCase {
                              "dropbox:\(CloudMenuAction.connect)", "box:\(CloudMenuAction.open(browser))"])
     }
 
+    // MARK: - «Другое облако…»: Mega, Koofr и всё, чего нет среди известных
+
+    private func other(_ label: String, _ type: String) -> RemoteConnection {
+        RemoteConnection(label: label, proto: .rclone, rcloneRemote: label, cloudService: type)
+    }
+
+    private func others(_ connections: [RemoteConnection]) -> [OtherCloudEntry] {
+        CloudPlaces.otherClouds(connections: connections) { ["mega": "Mega", "koofr": "Koofr"][$0] }
+    }
+
+    func test_другиеОблака_строкаНаСлужбу() {
+        let mega = other("Моё", "mega"), koofr = other("Koofr", "koofr"), work = other("Работа", "mega")
+        let list = others([mega, koofr, work])
+        XCTAssertEqual(list.map(\.title), ["Mega", "Koofr"], "по службам, в порядке подключений")
+        XCTAssertEqual(list.first?.accounts, [CloudAccount(title: "Моё", source: .connection(id: mega.id)),
+                                              CloudAccount(title: "Работа", source: .connection(id: work.id))])
+        XCTAssertEqual(list.last?.accounts, [CloudAccount(title: "Koofr", source: .connection(id: koofr.id))])
+        XCTAssertEqual(list.first?.icon, mega.kindIcon, "значок — как в «Подключениях»")
+    }
+
+    /// Известное облако со входом в браузере уже стоит своей строкой, сервер — не облако.
+    func test_другиеОблака_безИзвестныхИСерверов() {
+        XCTAssertTrue(others([oneDrive("OneDrive 2"), RemoteConnection(label: "Сервер", proto: .sftp, host: "server.test")]).isEmpty)
+    }
+
+    /// Службу не назвать (список хранилищ ещё не читали или запись старая) — имя подключения;
+    /// две безымянные — две строки: одно ли это облако, неизвестно.
+    func test_другиеОблака_службаНеизвестна_имяПодключения() {
+        XCTAssertEqual(others([other("Архив", "b2")]).map(\.title), ["Архив"])
+        XCTAssertEqual(others([other("Первое", ""), other("Второе", "")]).map(\.title), ["Первое", "Второе"])
+    }
+
+    func test_другиеОблака_вМенюПослеИзвестных() {
+        let one = CloudAccount(title: "Koofr", source: .connection(id: UUID()))
+        let mine = CloudAccount(title: "Моё", source: .connection(id: UUID()))
+        let work = CloudAccount(title: "Работа", source: .connection(id: UUID()))
+        var got: [CloudAccount] = []
+        let menu = NetworkMenu.build(
+            onLocalNetwork: nil, onConnectNetworkDrive: nil, onFTPDisk: nil,
+            clouds: [(.dropbox, .connect)],
+            otherClouds: [OtherCloudEntry(title: "Koofr", icon: "cloud.fill", accounts: [one]),
+                          OtherCloudEntry(title: "Mega", icon: "cloud.fill", accounts: [mine, work])],
+            onOtherCloud: { got.append($0) })
+        XCTAssertEqual(menu.items.dropFirst(4).map(\.title), ["Dropbox — " + L("cloud.menu.connect"), "Koofr", "Mega"])
+        guard menu.items.count == 7, let list = menu.items[6].submenu else { return XCTFail("нет строк других облаков") }
+        XCTAssertEqual(list.items.map(\.title), ["Моё", "Работа"])
+        XCTAssertNotNil(menu.items[5].image)
+        XCTAssertNotNil(menu.items[6].image)
+        for item in [menu.items[5], list.items[1]] { _ = item.target?.perform(item.action, with: item) }
+        XCTAssertEqual(got, [one, work])
+    }
+
     func test_папкиCloudStorageУзнаются() {
         XCTAssertEqual(CloudProvider.match(folder: "GoogleDrive-me@gmail.com"), .googleDrive)
         XCTAssertEqual(CloudProvider.match(folder: "OneDrive-Personal"), .oneDrive)

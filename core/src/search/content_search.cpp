@@ -1,7 +1,9 @@
 #include "fcxl/search/content_search.h"
 
+#include "fcxl/filesystem/tree_walk.h"
 #include "fcxl/search/exclusions.h"
 #include "fcxl/search/name_match.h"
+#include "fcxl/search/text_regex.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 
@@ -10,7 +12,6 @@
 #include <chrono>
 #include <fstream>
 #include <optional>
-#include <regex>
 #include <string>
 #include <system_error>
 
@@ -30,6 +31,7 @@ auto map_error_code(const std::error_code& ec,
             code = common::ErrorCode::NotFound;
             break;
         case std::errc::permission_denied:
+        case std::errc::operation_not_permitted:   // macOS privacy protection says it this way
             code = common::ErrorCode::PermissionDenied;
             break;
         case std::errc::file_exists:
@@ -180,31 +182,6 @@ auto sniff_file(const std::filesystem::path& path) -> FileKind {
     return FileKind::Lines;
 }
 
-/// A regular expression brought to one case, with its escapes left as they were: "\S" and
-/// "\D" mean the opposite of "\s" and "\d", so only what stands outside an escape is folded.
-auto fold_regex_pattern(std::string_view pattern) -> std::string {
-    std::string folded;
-    std::string run;
-    const auto flush = [&folded, &run] {
-        folded += to_folded_text(run);
-        run.clear();
-    };
-    for (std::size_t index = 0; index < pattern.size(); ++index) {
-        if (pattern[index] != '\\' || index + 1 >= pattern.size()) {
-            run.push_back(pattern[index]);
-            continue;
-        }
-        flush();
-        folded.push_back(pattern[index]);
-        folded.push_back(pattern[++index]);
-        while (index + 1 < pattern.size() && is_continuation(pattern[index + 1])) {
-            folded.push_back(pattern[++index]);
-        }
-    }
-    flush();
-    return folded;
-}
-
 /// The question asked of every line.
 class LineMatcher {
 public:
@@ -214,54 +191,61 @@ public:
         LineMatcher matcher;
         matcher.case_sensitive_ = case_sensitive;
         if (use_regex) {
-            const std::string source = case_sensitive ? std::string(pattern)
-                                                      : fold_regex_pattern(pattern);
-            try {
-                matcher.regex_.emplace(source, std::regex::ECMAScript);
-            } catch (const std::regex_error&) {
+            matcher.regex_ = TextRegex::compile(to_composed_form(pattern), case_sensitive);
+            if (!matcher.regex_) {
                 return std::nullopt;
             }
-            matcher.needle_is_ascii_ = is_ascii(source);
         } else {
-            matcher.needle_ = case_sensitive ? std::string(pattern) : to_folded_text(pattern);
+            matcher.needle_ = case_sensitive ? to_composed_form(pattern) : to_folded_text(pattern);
             matcher.needle_is_ascii_ = is_ascii(matcher.needle_);
         }
         return matcher;
     }
 
-    /// Where in @p line the match starts, or npos.
-    [[nodiscard]] auto find(const std::string& line) -> std::size_t {
-        const std::string* subject = &line;
-        if (!case_sensitive_) {
-            const bool line_is_ascii = is_ascii(line);
-            if (!needle_is_ascii_ && line_is_ascii && !regex_) {
-                return std::string::npos;   // letters outside ASCII cannot be in an ASCII line
-            }
-            if (needle_is_ascii_ || line_is_ascii) {
-                // What is being looked for is ASCII, so only ASCII can match it: the rest of
-                // the line needs no folding, and no trip through the Unicode tables.
-                scratch_ = line;
-                fold_ascii(scratch_);
-            } else {
-                scratch_ = to_folded_text(line);
-            }
-            subject = &scratch_;
-        }
+    /// The first match in @p line. `GaveUp` — the expression ran out of time on it.
+    [[nodiscard]] auto find(const std::string& line, const bool& cancelled) -> TextRegex::Answer {
         if (regex_) {
-            std::smatch match;
-            if (!std::regex_search(*subject, match, *regex_)) {
-                return std::string::npos;
+            // Capitals are the expression's own business; the Unicode form is not something it
+            // knows about, so the line is brought to the one the pattern is in.
+            if (is_ascii(line)) {
+                return regex_->find(line, &cancelled);
             }
-            return static_cast<std::size_t>(match.position());
+            scratch_ = to_composed_form(line);
+            return regex_->find(scratch_, &cancelled);
         }
-        return subject->find(needle_);
+        const std::size_t position = find_text(line);
+        if (position == std::string::npos) {
+            return {};
+        }
+        return {TextRegex::Outcome::Found, position};
     }
 
 private:
+    [[nodiscard]] auto find_text(const std::string& line) -> std::size_t {
+        const bool line_is_ascii = is_ascii(line);
+        if (!needle_is_ascii_ && line_is_ascii) {
+            return std::string::npos;   // letters outside ASCII cannot be in an ASCII line
+        }
+        if (case_sensitive_) {
+            if (needle_is_ascii_) {
+                return line.find(needle_);
+            }
+            scratch_ = to_composed_form(line);
+        } else if (needle_is_ascii_) {
+            // What is being looked for is ASCII, so only ASCII can match it: the rest of the
+            // line needs no folding, and no trip through the Unicode tables.
+            scratch_ = line;
+            fold_ascii(scratch_);
+        } else {
+            scratch_ = to_folded_text(line);
+        }
+        return scratch_.find(needle_);
+    }
+
     bool case_sensitive_ = false;
     bool needle_is_ascii_ = true;
     std::string needle_;
-    std::optional<std::regex> regex_;
+    std::optional<TextRegex> regex_;
     std::string scratch_;
 };
 
@@ -350,9 +334,14 @@ auto ContentSearch::search(std::string_view root_path,
     const NameMaskSet name_masks(options.name_mask);
 
     cancelled_ = false;
+    unchecked_.clear();
     std::vector<ContentMatch> results;
     // Where the matches of the file being read begin — for answering once per file.
     std::size_t file_start = 0;
+
+    // The expression ran out of time on a line of the file being read. The file is left there:
+    // a file with one such line usually has thousands, and each would take its time again.
+    bool gave_up = false;
 
     // One line of one file. The line arrives as the file holds it and leaves as UTF-8.
     const auto take_line = [&](const std::filesystem::path& file, std::string& line,
@@ -365,10 +354,12 @@ auto ContentSearch::search(std::string_view root_path,
                 line = std::move(*decoded);
             }
         }
-        const std::size_t position = matcher->find(line);
-        if (position == std::string::npos) {
+        const auto answer = matcher->find(line, cancelled_);
+        gave_up = answer.outcome == TextRegex::Outcome::GaveUp;
+        if (answer.outcome != TextRegex::Outcome::Found) {
             return;
         }
+        const std::size_t position = answer.position;
         if (options.one_per_file && results.size() > file_start) {
             ++results.back().match_count;   // the file is already in the answer
             return;
@@ -411,7 +402,7 @@ auto ContentSearch::search(std::string_view root_path,
             uint64_t line_number = 0;
             std::size_t start = 0;
             std::string line;
-            while (!cancelled_ && start <= text->size()) {
+            while (!cancelled_ && !gave_up && start <= text->size()) {
                 const std::size_t hit = text->find('\n', start);
                 const std::size_t end = hit == std::string::npos ? text->size() : hit;
                 if (hit == std::string::npos && end == start) {
@@ -436,60 +427,53 @@ auto ContentSearch::search(std::string_view root_path,
         }
         std::string line;
         uint64_t line_number = 0;
-        while (!cancelled_ && std::getline(ifs, line)) {
+        while (!cancelled_ && !gave_up && std::getline(ifs, line)) {
             take_line(file, line, ++line_number);
         }
     };
 
     const auto search_file = [&](const std::filesystem::path& file) {
         file_start = results.size();
+        gave_up = false;
         read_file(file);
+        if (gave_up && !cancelled_) {
+            unchecked_.push_back(file);
+        }
         // Once per file: told only now, when the count of matching lines is final.
         if (options.one_per_file && on_found && results.size() > file_start) {
             on_found(results.back());
         }
     };
 
-    std::filesystem::recursive_directory_iterator iterator(
-        root, std::filesystem::directory_options::skip_permission_denied, ec);
+    fs::TreeWalk walk(root, ec);
     if (ec) {
         return map_error_code(ec, "Failed to iterate root path", root);
     }
 
-    // One entry that cannot be looked at must not cost the whole answer: it is stepped over,
-    // the way the name search steps over it.
-    const auto advance = [&iterator] {
-        std::error_code step_ec;
-        iterator.increment(step_ec);
-    };
-
-    const std::filesystem::recursive_directory_iterator end;
-    while (iterator != end) {
+    for (; !walk.at_end(); walk.next()) {
         if (cancelled_) {
             break;
         }
 
-        const std::filesystem::directory_entry& dir_entry = *iterator;
+        const std::filesystem::directory_entry& dir_entry = walk.entry();
         const std::filesystem::path entry_path = dir_entry.path();
         const std::string name = entry_path.filename().string();
 
         std::error_code entry_ec;
         const bool is_dir = dir_entry.is_directory(entry_ec);
         if (entry_ec) {
-            advance();
             continue;
         }
         if (is_dir && !options.recursive) {
-            iterator.disable_recursion_pending();
+            walk.skip_children();
         }
 
         // Excluded names are never opened, and excluded directories are never entered — the
         // same rule the name search follows, so both modes answer about the same tree.
         if (is_excluded(name, options.exclude_patterns)) {
             if (is_dir) {
-                iterator.disable_recursion_pending();
+                walk.skip_children();
             }
-            advance();
             continue;
         }
 
@@ -497,9 +481,8 @@ auto ContentSearch::search(std::string_view root_path,
         if (!options.include_hidden &&
             (is_hidden_name(name) || (is_dir && has_hidden_flag(entry_path)))) {
             if (is_dir) {
-                iterator.disable_recursion_pending();
+                walk.skip_children();
             }
-            advance();
             continue;
         }
 
@@ -508,7 +491,6 @@ auto ContentSearch::search(std::string_view root_path,
             if (on_scan_dir) {
                 on_scan_dir(entry_path.string());
             }
-            advance();
             continue;
         }
 
@@ -516,13 +498,12 @@ auto ContentSearch::search(std::string_view root_path,
         if (entry_ec || !regular_file || !name_masks.matches(name) ||
             (!options.include_hidden && has_hidden_flag(entry_path)) ||
             !options.limits.allows(entry_path)) {
-            advance();
             continue;
         }
 
         search_file(entry_path);
-        advance();
     }
+    unchecked_.insert(unchecked_.end(), walk.unread().begin(), walk.unread().end());
 
     return results;
 }

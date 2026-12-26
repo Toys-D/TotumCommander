@@ -4,7 +4,8 @@ import XCTest
 @testable import TotumComXLApp
 
 /// F-клавиши — этой программе, пока она впереди, даже если их держит другая (заменитель
-/// Launchpad на F4). Только назначенные командам и только без ⌘ и ⌃.
+/// Launchpad на F4). Только назначенные командам и только без ⌘ и ⌃. А в режиме Fn — ещё и
+/// ⌘ с цифрой (виды списка ⌘1…⌘3): у многих на них переключение рабочих столов macOS.
 @MainActor
 final class FKeyCaptureTests: XCTestCase {
 
@@ -38,6 +39,42 @@ final class FKeyCaptureTests: XCTestCase {
         edit.keyEquivalent = AppDelegate.fkey(10)
         let bound = FKeyCapture.boundFunctionCombos(in: menu)
         XCTAssertTrue(bound.contains(KeyCombo.function(10)), "правку отдали F10 — F10 и забираем")
+    }
+
+    // MARK: - ⌘ с цифрой: виды списка против рабочих столов macOS
+
+    private let one: Int64 = 18, two: Int64 = 19, three: Int64 = 20, four: Int64 = 21
+
+    func test_видыСпискаЗабираютсяТолькоВРежимеFn() {
+        let menu = AppDelegate.buildMainMenu()
+        for code in [one, two, three] {
+            XCTAssertTrue(FKeyCapture.isBoundDigit(code: code, flags: .maskCommand, fnMode: true, menu: menu), "код \(code)")
+            XCTAssertFalse(FKeyCapture.isBoundDigit(code: code, flags: .maskCommand, fnMode: false, menu: menu),
+                           "Fn выключен — ⌘ с цифрой остаётся рабочим столам")
+        }
+    }
+
+    func test_цифраНиНаЧёмИлиСДругимиКлавишамиНеНаша() {
+        let menu = AppDelegate.buildMainMenu()
+        func taken(_ code: Int64, _ flags: CGEventFlags) -> Bool {
+            FKeyCapture.isBoundDigit(code: code, flags: flags, fnMode: true, menu: menu)
+        }
+        XCTAssertFalse(taken(four, .maskCommand), "⌘4 ни на чём — рабочий стол 4 работает как раньше")
+        XCTAssertFalse(taken(one, []), "голая цифра — набор имени")
+        XCTAssertFalse(taken(one, .maskControl), "⌃1 — тоже рабочий стол, но у нас не назначено")
+        XCTAssertFalse(taken(one, [.maskCommand, .maskControl]))
+        XCTAssertFalse(taken(three, [.maskCommand, .maskShift]), "⇧⌘3 — снимок экрана")
+        XCTAssertFalse(taken(12, .maskCommand), "⌘Q — не цифра")
+        XCTAssertTrue(taken(one, [.maskCommand, .maskAlphaShift]), "Caps Lock сочетание не меняет")
+    }
+
+    /// Команду перенесли на другую цифру (Настройки ▸ Клавиши) — забирается новая, прежняя свободна.
+    func test_переназначеннаяЦифраИдётЗаМеню() throws {
+        let menu = AppDelegate.buildMainMenu()
+        let brief = try XCTUnwrap(item(in: menu) { KeyCombo(item: $0) == KeyCombo(key: "2", modifiers: .command) })
+        brief.keyEquivalent = "4"
+        XCTAssertTrue(FKeyCapture.isBoundDigit(code: four, flags: .maskCommand, fnMode: true, menu: menu))
+        XCTAssertFalse(FKeyCapture.isBoundDigit(code: two, flags: .maskCommand, fnMode: true, menu: menu))
     }
 
     // MARK: - Настоящий перехват

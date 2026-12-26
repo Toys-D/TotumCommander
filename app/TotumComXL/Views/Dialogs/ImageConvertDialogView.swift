@@ -10,11 +10,36 @@ struct ImageConvertDialogView: View {
     let session: FCXLDialogSession<ImageConversionService.Options>
     let paths: [String]
 
-    @State private var options = ImageConversionService.Options()
+    @State private var options: ImageConversionService.Options
     @State private var steps: [ImageConversionService.Step] = []
+    /// Read from the files once, when the window opens: the plan is made anew at every
+    /// keystroke, and a thousand pictures must not be opened for each of them.
+    @State private var sizes: [String: CGSize] = [:]
+    @State private var types: Set<String> = []
+    /// Where to go back to when the folder picker is closed without a choice.
+    @State private var lastDestination: ImageConversionService.Destination
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
     private var accent: Color {
         PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple)
+    }
+
+    /// `options` — what the window opens with (see `ImageConvertMemory.opening`).
+    init(session: FCXLDialogSession<ImageConversionService.Options>, paths: [String],
+         options: ImageConversionService.Options) {
+        self.session = session
+        self.paths = paths
+        _options = State(initialValue: options)
+        _lastDestination = State(initialValue: options.destination)
+    }
+
+    private var depths: [ImageConversionService.Depth] {
+        ImageConversionService.Depth.available(for: options.format, sourceTypes: types)
+    }
+
+    private var destinations: [ImageConversionService.Destination] {
+        ImageConversionService.Destination.allCases.filter {
+            $0 != .otherPanel || options.otherPanelFolder != nil
+        }
     }
 
     private var changes: Bool {
@@ -53,6 +78,14 @@ struct ImageConvertDialogView: View {
                                     .frame(width: 40, alignment: .trailing)
                             }
                         }
+                        if depths.count > 1 {
+                            FCXLFormRow(label: L("convert.depth")) {
+                                FCXLDropdown(selection: $options.depth,
+                                             options: depths.map { ($0, $0.localizedName) },
+                                             onChange: rebuild)
+                                Spacer()
+                            }
+                        }
                         FCXLToggleRow(label: L("convert.keepMetadata"),
                                       isOn: $options.keepsMetadata, showDivider: false)
                     }
@@ -81,7 +114,7 @@ struct ImageConvertDialogView: View {
                                 number($options.side, placeholder: "2000")
                                 Text(L("convert.pixels")).font(.system(size: 11))
                                     .foregroundStyle(.secondary)
-                                Spacer()
+                                note("convert.side.note")
                             }
                         }
                         if options.resize == .percent {
@@ -91,10 +124,35 @@ struct ImageConvertDialogView: View {
                                 Spacer()
                             }
                         }
-                        if options.resize != .none {
+                        if options.resize == .exact {
+                            FCXLFormRow(label: L("convert.exact")) {
+                                number($options.width, placeholder: L("convert.exact.auto"), zeroIsEmpty: true)
+                                Text("×").font(.system(size: 12)).foregroundStyle(.secondary)
+                                number($options.height, placeholder: L("convert.exact.auto"), zeroIsEmpty: true)
+                                Text(L("convert.pixels")).font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                note("convert.exact.note")
+                            }
+                            if options.width > 0, options.height > 0 {
+                                FCXLFormRow(label: L("convert.mismatch")) {
+                                    FCXLDropdown(
+                                        selection: $options.mismatch,
+                                        options: ImageConversionService.Mismatch.allCases.map {
+                                            ($0, $0.localizedName)
+                                        },
+                                        onChange: rebuild)
+                                    Spacer()
+                                }
+                            }
+                        }
+                        if options.resize == .fit || options.resize == .percent {
                             FCXLToggleRow(label: L("convert.allowUpscale"),
-                                          isOn: $options.allowsUpscale, showDivider: false)
+                                          isOn: $options.allowsUpscale)
                                 .onChange(of: options.allowsUpscale) { _ in rebuild() }
+                        }
+                        FCXLFormRow(label: L("convert.dpi"), showDivider: false) {
+                            number($options.dpi, placeholder: L("convert.dpi.keep"), zeroIsEmpty: true)
+                            note("convert.dpi.note")
                         }
                     }
 
@@ -102,10 +160,8 @@ struct ImageConvertDialogView: View {
                         FCXLFormRow(label: L("convert.where")) {
                             FCXLDropdown(
                                 selection: $options.destination,
-                                options: ImageConversionService.Destination.allCases.map {
-                                    ($0, $0.localizedName)
-                                },
-                                onChange: rebuild)
+                                options: destinations.map { ($0, $0.localizedName) },
+                                onChange: destinationChanged)
                             Spacer()
                         }
                         if options.destination == .beside {
@@ -123,6 +179,18 @@ struct ImageConvertDialogView: View {
                                                     onSubmit: rebuild, keepsOneLine: true)
                             }
                             .onChange(of: options.subfolderName) { _ in rebuild() }
+                        }
+                        if options.destination == .otherPanel {
+                            FCXLFormRow(label: L("convert.subfolder"), showDivider: false) {
+                                place(options.otherPanelFolder ?? "")
+                            }
+                        }
+                        if options.destination == .folder {
+                            FCXLFormRow(label: L("convert.subfolder"), showDivider: false) {
+                                place(options.folder)
+                                Button("\(L("button.select"))…") { chooseFolder() }
+                                    .buttonStyle(FCXLChipButtonStyle(compact: true))
+                            }
                         }
                         if options.destination == .replace {
                             FCXLFormRow(showDivider: false) {
@@ -164,13 +232,20 @@ struct ImageConvertDialogView: View {
 
             FCXLDialogButtonBar(
                 primaryTitle: L("convert.confirm"),
-                primaryEnabled: changes && !steps.isEmpty,
+                primaryEnabled: changes && !steps.isEmpty
+                    && (options.destination != .folder || !options.folder.isEmpty),
                 primaryAction: { session.finish(options) },
                 destructive: options.destination == .replace,
                 cancelAction: { session.cancel() })
         }
         .frame(minWidth: 620, minHeight: 560)
-        .onAppear(perform: rebuild)
+        .onAppear {
+            for path in paths {
+                sizes[path] = ImageConversionService.pixelSize(of: path)
+                if let type = ImageConversionService.type(of: path) { types.insert(type) }
+            }
+            rebuild()
+        }
     }
 
     /// "1200 × 600 → 600 × 300" — or just the size, when it is left alone. A quarter turn
@@ -184,9 +259,9 @@ struct ImageConvertDialogView: View {
         return "\(original) → \(Int(new.width)) × \(Int(new.height))"
     }
 
-    private func number(_ value: Binding<Int>, placeholder: String) -> some View {
+    private func number(_ value: Binding<Int>, placeholder: String, zeroIsEmpty: Bool = false) -> some View {
         FCXLDialogTextField(
-            text: Binding(get: { String(value.wrappedValue) },
+            text: Binding(get: { zeroIsEmpty && value.wrappedValue == 0 ? "" : String(value.wrappedValue) },
                           set: {
                               value.wrappedValue = Int($0.filter(\.isNumber)) ?? 0
                               rebuild()
@@ -195,9 +270,50 @@ struct ImageConvertDialogView: View {
         .frame(width: 80)
     }
 
+    private func note(_ key: String) -> some View {
+        Text(L(key))
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func place(_ path: String) -> some View {
+        Text((path as NSString).abbreviatingWithTildeInPath)
+            .font(.system(size: 12)).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(path)
+    }
+
+    private func destinationChanged() {
+        if options.destination == .folder, options.folder.isEmpty {
+            chooseFolder()
+        } else {
+            lastDestination = options.destination
+            rebuild()
+        }
+    }
+
+    private func chooseFolder() {
+        fcxlPresentModal {
+            if let picked = DialogService.shared.showFolderPicker(
+                title: L("copy.selectFolder"),
+                defaultPath: options.folder.isEmpty
+                    ? paths.first.map { ($0 as NSString).deletingLastPathComponent } : options.folder) {
+                options.folder = picked
+            } else if options.folder.isEmpty {
+                options.destination = lastDestination
+            }
+            lastDestination = options.destination
+            rebuild()
+        }
+    }
+
     /// The plan follows every change of the settings — otherwise the list at the bottom would
     /// describe a batch nobody asked for any more.
     private func rebuild() {
-        steps = ImageConversionService.plan(paths: paths, options: options)
+        // The format changed and cannot hold these colours: back to the original's.
+        if !depths.contains(options.depth) { options.depth = .same }
+        steps = ImageConversionService.plan(paths: paths, options: options, sizeOf: { sizes[$0] })
     }
 }

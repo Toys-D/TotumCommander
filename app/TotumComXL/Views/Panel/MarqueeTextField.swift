@@ -57,6 +57,12 @@ final class MarqueeTextField: NSView {
         didSet { needsDisplay = true }
     }
 
+    /// Сколько знаков (UTF-16) в начале текста — подпапка файла («договоры/2026/»), а не имя.
+    /// Не влезает — первой, с начала, укорачивается она: имя важнее.
+    var folderLength = 0 {
+        didSet { if folderLength != oldValue { needsDisplay = true } }
+    }
+
     /// Kept for API compatibility with NSTextField call sites that read it.
     var lineBreakMode: NSLineBreakMode = .byTruncatingTail
 
@@ -138,7 +144,7 @@ final class MarqueeTextField: NSView {
             // would do because we're a plain NSView now.
             let drawRect = NSRect(x: 0, y: yCenter,
                                   width: bounds.width, height: ceil(textSize.height))
-            let truncated = Self.truncatedToFit(attr, width: bounds.width)
+            let truncated = Self.truncatedToFit(attr, width: bounds.width, folderLength: folderLength)
             truncated.draw(in: drawRect)
         } else {
             // Fits — draw normally aligned to the leading edge.
@@ -319,8 +325,43 @@ final class MarqueeTextField: NSView {
     ///
     /// The ellipsis takes the text's own font, colour and spacing — the first run's, which is the
     /// name itself — so it matches the text at whatever size the growth is drawing it in.
-    static func truncatedToFit(_ source: NSAttributedString, width: CGFloat) -> NSAttributedString {
+    ///
+    /// Первые `folderLength` знаков — подпапка: сначала укорачивается она, с начала
+    /// («…2026/отчёт»), и только когда её не осталось, а имя всё ещё не влезает, — конец имени.
+    static func truncatedToFit(_ source: NSAttributedString, width: CGFloat,
+                               folderLength: Int = 0) -> NSAttributedString {
         guard source.size().width > width, source.length > 0 else { return source }
+        if folderLength > 0, folderLength < source.length {
+            let ellipsis = NSAttributedString(string: "…", attributes: source.attributes(at: 0, effectiveRange: nil))
+            let room = width - ellipsis.size().width
+            let text = source.string as NSString
+            // Места, где папку можно обрезать. Косая черта перед именем остаётся: «…/отчёт» —
+            // видно, что файл не в самой папке.
+            var starts: [Int] = []
+            var next = 0
+            while next < folderLength - 1 {
+                next = NSMaxRange(text.rangeOfComposedCharacterSequence(at: next))
+                starts.append(next)
+            }
+            func rest(_ start: Int) -> NSAttributedString {
+                source.attributedSubstring(from: NSRange(location: start, length: source.length - start))
+            }
+            // Делением пополам: в «Ветви» пути длинные, и подбор по знаку стоил бы измерения
+            // строки на каждый знак — у каждого файла на экране.
+            var low = 0, high = starts.count
+            while low < high {
+                let middle = (low + high) / 2
+                if rest(starts[middle]).size().width <= room { high = middle } else { low = middle + 1 }
+            }
+            if low < starts.count {
+                let result = NSMutableAttributedString(attributedString: ellipsis)
+                result.append(rest(starts[low]))
+                return result
+            }
+            let name = source.attributedSubstring(from: NSRange(location: folderLength,
+                                                                length: source.length - folderLength))
+            return truncatedToFit(name, width: width)
+        }
         var ellipsisAttributes = source.attributes(at: 0, effectiveRange: nil)
         ellipsisAttributes[.attachment] = nil
         let ellipsis = NSAttributedString(string: "…", attributes: ellipsisAttributes)

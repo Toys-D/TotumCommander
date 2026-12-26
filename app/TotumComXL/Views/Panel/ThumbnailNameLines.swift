@@ -20,9 +20,17 @@ enum ThumbnailNameLines {
         let truncated: Bool
     }
 
-    static func layout(_ name: NSAttributedString, width: CGFloat, maxLines: Int = 2) -> Result {
+    /// `folder` — подпапка файла («Ветвь», находки в панели): она занимает последнюю строку, имени
+    /// достаётся на одну меньше. Высота клетки от этого не меняется. Строка всего одна — путь
+    /// перед именем, укороченный с начала.
+    static func layout(_ name: NSAttributedString, folder: NSAttributedString? = nil, width: CGFloat,
+                       maxLines: Int = 2) -> Result {
         let width = max(width, 1)
         let maxLines = max(maxLines, 1)
+        if let folder, folder.length > 0, name.length > 0 {
+            return maxLines > 1 ? withFolderLine(name, folder: folder, width: width, maxLines: maxLines)
+                                : inOneLine(name, folder: folder, width: width)
+        }
         guard name.length > 0 else {
             return Result(text: NSAttributedString(), lineWidths: [], height: 0, truncated: false)
         }
@@ -72,6 +80,35 @@ enum ThumbnailNameLines {
         }
         return Result(text: text, lineWidths: widths, height: lineHeight * CGFloat(shownStarts.count),
                       truncated: truncated)
+    }
+
+    private static func withFolderLine(_ name: NSAttributedString, folder: NSAttributedString, width: CGFloat,
+                                       maxLines: Int) -> Result {
+        let top = layout(name, width: width, maxLines: maxLines - 1)
+        let line = NSMutableAttributedString(attributedString: folder)
+        // У длинного пути важнее конец: ближайшая к файлу папка.
+        line.addAttribute(.paragraphStyle, value: style(.byTruncatingHead),
+                          range: NSRange(location: 0, length: line.length))
+        let text = NSMutableAttributedString(attributedString: top.text)
+        text.append(NSAttributedString(string: "\n", attributes: text.attributes(at: text.length - 1,
+                                                                                effectiveRange: nil)))
+        text.append(line)
+        let lineHeight = top.height / CGFloat(max(top.lineWidths.count, 1))
+        return Result(text: text, lineWidths: top.lineWidths + [min(width, line.size().width.rounded(.up))],
+                      height: top.height + lineHeight, truncated: top.truncated)
+    }
+
+    private static func inOneLine(_ name: NSAttributedString, folder: NSAttributedString,
+                                  width: CGFloat) -> Result {
+        // В оформлении имени: строка одна, и папка в ней — его начало.
+        let path = NSMutableAttributedString(string: folder.string + "/",
+                                             attributes: name.attributes(at: 0, effectiveRange: nil))
+        let folderLength = path.length
+        path.append(name)
+        let shown = MarqueeTextField.truncatedToFit(path, width: width, folderLength: folderLength)
+        let line = layout(shown, width: width, maxLines: 1)
+        return Result(text: line.text, lineWidths: line.lineWidths, height: line.height,
+                      truncated: shown.length != path.length)
     }
 
     private static func style(_ mode: NSLineBreakMode) -> NSParagraphStyle {

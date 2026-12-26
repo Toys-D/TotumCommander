@@ -97,4 +97,31 @@ final class ThumbnailNameLinesTests: XCTestCase {
         XCTAssertEqual(result.text.length, 0)
         XCTAssertTrue(result.lineWidths.isEmpty)
     }
+
+    // MARK: - Подпапка (⌃B, находки в панели)
+
+    /// Имя — первой строкой, подпапка — под ним; высота прежняя, две строки.
+    func test_подпапка_второйСтрокой() {
+        let result = ThumbnailNameLines.layout(name("отчёт.txt"), folder: name("договоры/2026"), width: 160)
+        XCTAssertEqual(lines(result), ["отчёт.txt", "договоры/2026"])
+        XCTAssertEqual(result.lineWidths.count, 2, "плашка курсора охватывает обе строки")
+        XCTAssertEqual(result.height, ThumbnailNameLines.layout(name("NEWs LINUX HACKERS"), width: width("NEWs LINUX") + 6).height)
+        XCTAssertEqual(breakMode(result, line: 1), .byTruncatingHead, "у длинного пути важнее конец")
+    }
+
+    /// Длинное имя при подпапке — одной строкой, с многоточием посередине: расширение видно.
+    func test_подпапка_длинноеИмяОднойСтрокой() {
+        let result = ThumbnailNameLines.layout(name("очень длинное имя файла.txt"), folder: name("письма"), width: 90)
+        XCTAssertEqual(lines(result), ["очень длинное имя файла.txt", "письма"])
+        XCTAssertEqual(breakMode(result, line: 0), .byTruncatingMiddle)
+    }
+
+    /// В мелкой клетке строка одна — путь перед именем, укорочен с начала.
+    func test_подпапка_вОднуСтроку() {
+        let result = ThumbnailNameLines.layout(name("отчёт.txt"), folder: name("договоры/2026"),
+                                               width: width("…2026/отчёт.txt") + 2, maxLines: 1)
+        XCTAssertEqual(lines(result).count, 1)
+        XCTAssertTrue(result.text.string.hasPrefix("…"), result.text.string)
+        XCTAssertTrue(result.text.string.hasSuffix("/отчёт.txt"), result.text.string)
+    }
 }

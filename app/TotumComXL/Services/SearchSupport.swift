@@ -42,6 +42,31 @@ enum SearchNameMask {
     }
 }
 
+/// «Пропускать» на стороне Swift — теми же правилами, что у ядра (`is_excluded`): маска против
+/// имени целиком («build» не проглотит «rebuild.log»), без учёта регистра, в одном виде Юникода,
+/// квадратная скобка — просто скобка. Побайтный `fnmatch`, стоявший здесь, не узнавал ни
+/// заглавных русских букв, ни имён, записанных на диске в разложенном виде.
+enum SearchExclusions {
+
+    /// Готовый вопрос к пути: пропустить, если подошла любая его папка или сам файл. Маски
+    /// разбираются один раз, а путей — тысячи.
+    nonisolated static func sieve(_ patterns: [String]) -> (String) -> Bool {
+        let predicates = patterns.filter { !$0.isEmpty }.map {
+            NSPredicate(format: "SELF LIKE[c] %@", $0.precomposedStringWithCanonicalMapping)
+        }
+        guard !predicates.isEmpty else { return { _ in false } }
+        return { path in
+            // Отбрасывается только «/» в начале: у относительного пути первая папка — такая же
+            // папка, и пропустить надо бывает именно её.
+            (path as NSString).pathComponents.contains { component in
+                guard component != "/" else { return false }
+                let name = component.precomposedStringWithCanonicalMapping
+                return predicates.contains { $0.evaluate(with: name) }
+            }
+        }
+    }
+}
+
 /// Дата в условиях поиска. Человек выбирает дни, а поле даты хранит ещё и время суток — то,
 /// в которое его тронули; без поправки «по 15 ноября» обрывалось посреди пятнадцатого.
 enum SearchDateRange {
@@ -112,6 +137,30 @@ enum SearchErrorText {
                 ? L("search.error.badRegex")
                 : L("search.error.rootMissing")
         }
+    }
+}
+
+/// «Не проверено мест: N» под списком находок — и какие именно, в подсказке.
+enum SearchUncheckedNote {
+    /// Сколько путей влезает в подсказку: сотня строк ушла бы за край экрана.
+    static let shownInTip = 15
+
+    /// nil — проверено всё, и сказать нечего.
+    nonisolated static func text(_ paths: [String]) -> String? {
+        paths.isEmpty ? nil : String(format: L("search.unchecked"), paths.count)
+    }
+
+    nonisolated static func tip(_ paths: [String]) -> String {
+        L("search.unchecked.tip") + "\n\n" + list(paths)
+    }
+
+    /// Сами пути, по одному в строке; хвост длинного списка — числом.
+    nonisolated static func list(_ paths: [String]) -> String {
+        var lines = Array(paths.prefix(shownInTip))
+        if paths.count > lines.count {
+            lines.append(String(format: L("search.unchecked.more"), paths.count - lines.count))
+        }
+        return lines.joined(separator: "\n")
     }
 }
 

@@ -97,7 +97,7 @@ final class DrawerEscapeTests: XCTestCase {
         XCTAssertTrue(p.vm.selectedPaths.isEmpty)
     }
 
-    /// Нижняя полоса выдвижной панели: без «Fn», кнопки F — по настройке, по умолчанию нет.
+    /// Нижняя полоса выдвижной панели: кнопки F — по настройке, по умолчанию нет.
     func test_нижняяПолосаВыдвижнойПанели() {
         let suite = "drawer.footer.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -105,9 +105,5 @@ final class DrawerEscapeTests: XCTestCase {
         XCTAssertFalse(DrawerSettings.showsFKeyButtons(defaults: defaults), "по умолчанию спрятаны")
         defaults.set(true, forKey: DrawerSettings.fKeyButtonsKey)
         XCTAssertTrue(DrawerSettings.showsFKeyButtons(defaults: defaults))
-
-        XCTAssertTrue(FooterBar().showsFnToggle, "по умолчанию «Fn» есть")
-        XCTAssertFalse(FooterBar.fnToggleShown(for: .drawer), "у выдвижной — нет")
-        XCTAssertTrue(FooterBar.fnToggleShown(for: .main), "у главного окна — есть")
     }
 }

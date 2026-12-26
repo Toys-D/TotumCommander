@@ -38,18 +38,80 @@ final class FolderSizeCacheTests: XCTestCase {
                        "по просьбе человека — все")
     }
 
-    /// Событие в глубине снимает записи всех папок, внутри которых оно случилось, но не соседей.
-    func testAChangeInsideInvalidatesAncestorsOnly() {
+    /// Событие в глубине помечает все папки, внутри которых оно случилось, но не соседей.
+    /// Прежнее число остаётся на экране, пока обход не принесёт новое.
+    func testAChangeInsideMarksAncestorsOnly() {
+        let cache = FolderSizeCache(fileURL: cacheFile(), minimumRest: 0)
+        let paths = ["/a", "/a/b", "/a/b/c", "/a/d", "/x"]
+        for path in paths { cache.store(size: 1, for: path) }
+        XCTAssertTrue(cache.noteChange(inside: "/a/b/c/file.txt"))
+        XCTAssertEqual(cache.foldersToWalk(paths, fullSpeed: false), ["/a", "/a/b", "/a/b/c"])
+        XCTAssertEqual(cache.size(for: "/a/b"), 1, "число не пропадает с экрана")
+        XCTAssertFalse(cache.noteChange(inside: "/ab/file"), "«/ab» — не внутри «/a»")
+        XCTAssertFalse(cache.noteChange(inside: "/нет/такой"))
+        XCTAssertTrue(cache.noteChange(inside: "/a/d/"), "косая в конце — та же папка")
+        XCTAssertFalse(cache.isFresh(path: "/a/d"))
+    }
+
+    /// Чем дороже обход, тем реже он повторяется: папка, которую считали 10 секунд, при
+    /// постоянных изменениях внутри пересчитывается раз в пять минут, а не на каждое событие.
+    func testAnExpensiveFolderRestsLonger() {
         let cache = FolderSizeCache(fileURL: cacheFile())
-        for path in ["/a", "/a/b", "/a/b/c", "/a/d", "/x"] { cache.store(size: 1, for: path) }
-        cache.invalidate(containing: "/a/b/c/file.txt")
-        XCTAssertNil(cache.size(for: "/a/b/c"))
-        XCTAssertNil(cache.size(for: "/a/b"))
-        XCTAssertNil(cache.size(for: "/a"))
-        XCTAssertEqual(cache.size(for: "/a/d"), 1, "сосед не тронут")
-        XCTAssertEqual(cache.size(for: "/x"), 1)
-        cache.invalidate(containing: "/ab/file")
-        XCTAssertEqual(cache.size(for: "/a/d"), 1, "«/ab» — не внутри «/a»")
+        let start = Date()
+        cache.store(size: 1, for: "/лёгкая", cost: 0.01, startedAt: start, now: start)
+        cache.store(size: 1, for: "/тяжёлая", cost: 10, startedAt: start, now: start)
+        for path in ["/лёгкая/x", "/тяжёлая/x"] { cache.noteChange(inside: path, now: start.addingTimeInterval(1)) }
+        let both = ["/лёгкая", "/тяжёлая"]
+        XCTAssertEqual(cache.foldersToWalk(both, fullSpeed: false, now: start.addingTimeInterval(2)), [])
+        XCTAssertEqual(cache.foldersToWalk(both, fullSpeed: false, now: start.addingTimeInterval(4)), ["/лёгкая"])
+        XCTAssertEqual(cache.foldersToWalk(both, fullSpeed: false, now: start.addingTimeInterval(299)), ["/лёгкая"])
+        XCTAssertEqual(cache.foldersToWalk(both, fullSpeed: false, now: start.addingTimeInterval(301)), both)
+        XCTAssertEqual(cache.foldersToWalk(both, fullSpeed: true, now: start.addingTimeInterval(2)), both,
+                       "по просьбе человека — сразу")
+    }
+
+    /// Без единого изменения тяжёлая папка перепроверяется ещё реже, лёгкая — раз в пять минут.
+    func testAnUnchangedExpensiveFolderIsReverifiedRarely() {
+        let cache = FolderSizeCache(fileURL: cacheFile())
+        let start = Date()
+        cache.store(size: 1, for: "/лёгкая", cost: 0.01, startedAt: start, now: start)
+        cache.store(size: 1, for: "/тяжёлая", cost: 10, startedAt: start, now: start)
+        let both = ["/лёгкая", "/тяжёлая"]
+        XCTAssertEqual(cache.foldersToWalk(both, fullSpeed: false, now: start.addingTimeInterval(301)), ["/лёгкая"])
+        XCTAssertEqual(cache.foldersToWalk(both, fullSpeed: false, now: start.addingTimeInterval(3001)), both)
+    }
+
+    /// Отложенную папку надо когда-то пересчитать и без нового события — вот когда.
+    func testTheNextCheckIsWhenTheFirstChangedFolderHasRested() throws {
+        let cache = FolderSizeCache(fileURL: cacheFile())
+        let start = Date()
+        cache.store(size: 1, for: "/a", cost: 1, startedAt: start, now: start)
+        cache.store(size: 1, for: "/b", cost: 2, startedAt: start, now: start)
+        XCTAssertNil(cache.nextCheck(for: ["/a", "/b"]), "ничего не менялось — ждать нечего")
+        cache.noteChange(inside: "/b/x", now: start.addingTimeInterval(1))
+        XCTAssertEqual(try XCTUnwrap(cache.nextCheck(for: ["/a", "/b"])).timeIntervalSince(start), 60, accuracy: 0.01)
+        cache.noteChange(inside: "/a/x", now: start.addingTimeInterval(1))
+        XCTAssertEqual(try XCTUnwrap(cache.nextCheck(for: ["/a", "/b"])).timeIntervalSince(start), 30, accuracy: 0.01)
+    }
+
+    /// Файл записали, пока шёл обход: обход мог пройти это место раньше — папка остаётся изменённой.
+    func testAChangeDuringTheWalkIsNotLost() {
+        let cache = FolderSizeCache(fileURL: cacheFile(), minimumRest: 0)
+        let start = Date()
+        cache.store(size: 1, for: "/a", startedAt: start, now: start)
+        cache.noteChange(inside: "/a/x", now: start.addingTimeInterval(5))
+        cache.store(size: 2, for: "/a", startedAt: start.addingTimeInterval(4), now: start.addingTimeInterval(6))
+        XCTAssertNotNil(cache.nextCheck(for: ["/a"]), "изменение во время обхода потеряно")
+        cache.store(size: 3, for: "/a", startedAt: start.addingTimeInterval(7), now: start.addingTimeInterval(8))
+        XCTAssertNil(cache.nextCheck(for: ["/a"]))
+    }
+
+    /// Файл размеров от прежних версий: стоимости и пометок в нём нет, числа читаются.
+    func testAnOldFileIsStillRead() throws {
+        try Data(#"{"/a":{"size":7,"verifiedAt":0}}"#.utf8).write(to: cacheFile())
+        let cache = FolderSizeCache(fileURL: cacheFile())
+        XCTAssertEqual(cache.size(for: "/a"), 7)
+        XCTAssertFalse(cache.isFresh(path: "/a"))
     }
 
     func testARememberedSizeComesBack() {

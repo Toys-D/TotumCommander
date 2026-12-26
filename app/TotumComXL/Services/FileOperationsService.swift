@@ -447,12 +447,6 @@ final class FileOperationsService {
         return failures
     }
 
-
-    func directoryTotalSize(at path: String, timeBudget: TimeInterval = 0) -> UInt64 {
-        let stats = calculatePathStats(path: path, timeBudget: timeBudget)
-        return UInt64(max(0, stats.bytes))
-    }
-
     @MainActor
     func copyItems(_ items: [FileItem],
                    to destinationPath: String,
@@ -4263,7 +4257,7 @@ final class FileOperationsService {
         return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    private func calculatePathStats(path: String, timeBudget: TimeInterval = 0,
+    private func calculatePathStats(path: String,
                                     isCancelled: () -> Bool = { false }) -> PathStats {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else {
@@ -4276,7 +4270,6 @@ final class FileOperationsService {
         var totalBytes: Int64 = 0
         var totalFiles = 0
         var entryCount = 0
-        let deadline = timeBudget > 0 ? CFAbsoluteTimeGetCurrent() + timeBudget : 0
         let keys: Set<URLResourceKey> = [
             .isRegularFileKey,
             .isDirectoryKey,
@@ -4286,13 +4279,13 @@ final class FileOperationsService {
         if let enumerator = FileManager.default.enumerator(
             at: URL(fileURLWithPath: path),
             includingPropertiesForKeys: Array(keys),
-            options: [.skipsPackageDescendants],
+            // Программы (.app) внутри папки — тоже с содержимым: копируется оно целиком.
+            options: [],
             errorHandler: nil
         ) {
             for case let entryURL as URL in enumerator {
                 entryCount += 1
                 if Task.isCancelled || (entryCount & 0x3F == 0 && isCancelled()) { break }
-                if deadline > 0, entryCount & 0x3F == 0, CFAbsoluteTimeGetCurrent() > deadline { break }
                 let values = try? entryURL.resourceValues(forKeys: keys)
                 let isRegular = values?.isRegularFile ?? false
                 let isDirectory = values?.isDirectory ?? false
@@ -4321,7 +4314,12 @@ final class FileOperationsService {
     /// `isCancelled` is consulted as it goes, so closing the window stops the syscalls instead of
     /// leaving them running for a result nobody will read. `progress` is called every so often with
     /// the running total, which is what lets a window count up while it works.
+    /// `staysOnVolume` — не заходить в другие тома, подключённые внутри папки. `quietly` — подсчёт,
+    /// о котором человек не просил: не заходить в папки облака, которых нет на диске (их список
+    /// система запросила бы по сети), и в медиатеку «Фото» (macOS спросила бы разрешение).
     static func directoryStats(path: String,
+                               staysOnVolume: Bool = false,
+                               quietly: Bool = false,
                                isCancelled: () -> Bool = { false },
                                progress: (DirectoryStats) -> Void = { _ in }) -> DirectoryStats {
         var stats = DirectoryStats()
@@ -4332,7 +4330,8 @@ final class FileOperationsService {
             defer { free(argv[0]) }
             // FTS_PHYSICAL: never follow a symlink, so a link loop cannot make this run forever
             // and a linked folder is not counted twice.
-            guard let fts = fts_open(&argv, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return stats }
+            let options = FTS_PHYSICAL | FTS_NOCHDIR | (staysOnVolume ? FTS_XDEV : 0)
+            guard let fts = fts_open(&argv, options, nil) else { return stats }
             defer { fts_close(fts) }
 
             while let node = fts_read(fts) {
@@ -4343,6 +4342,12 @@ final class FileOperationsService {
                 case FTS_D:
                     // Level 0 is the folder being measured, not something inside it.
                     if node.pointee.fts_level > 0 { stats.directoriesCount += 1 }
+                    if quietly, let st = node.pointee.fts_statp,
+                       CloudAppStatus.isDataless(flags: st.pointee.st_flags)
+                        || (node.pointee.fts_level > 0
+                            && String(cString: node.pointee.fts_path).hasSuffix(".photoslibrary")) {
+                        fts_set(fts, node, FTS_SKIP)
+                    }
                 default:
                     break   // symlinks, unreadable entries, devices — nothing to add
                 }

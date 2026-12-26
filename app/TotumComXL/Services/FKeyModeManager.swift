@@ -16,13 +16,15 @@ private func fkNSLog(_ msg: String) {
 /// Управляет F-key режимом в двух вариантах:
 ///
 /// **App-only** (`isSystemWide == false`, по умолчанию):
-///   При получении фокуса переключает HIDFKeyMode=1 (F-клавиши) через IOKit.
-///   При потере фокуса переключает HIDFKeyMode=0 (медиа-клавиши) — другие приложения
-///   продолжают работать штатно.
+///   Пока программа впереди, HIDFKeyMode=1 (F-клавиши); ушли в другую — всё как было у человека.
 ///
 /// **System-wide** (`isSystemWide == true`):
 ///   Меняет глобальную настройку macOS (IOKit + CFPreferences) для всех приложений
 ///   на весь период работы Fn-режима.
+///
+/// Программ две — Totum и выдвижная панель, — а клавиатура одна, и режим у них один: он лежит в
+/// общих настройках (`SharedDefaults`), и кнопка, нажатая в одной, действует в обеих. Клавиши
+/// берёт та, что впереди, и она же их возвращает.
 ///
 /// ВАЖНО: При выключении Fn — ВСЕГДА сбрасывает глобальную настройку
 /// (защита от «зависания» fnState=true после crash или force-quit).
@@ -38,38 +40,73 @@ final class FKeyModeManager: ObservableObject {
     @Published private(set) var isEnabled: Bool
     @Published private(set) var isSystemWide: Bool
 
-    // MARK: - Private: focus observers (app-only режим)
+    /// F-клавиши сейчас включены нами — значит, нам их и возвращать.
+    private(set) var isHolding = false {
+        didSet { fkeysHeldByUs = isHolding ? 1 : 0 }
+    }
 
-    /// Наблюдатели за активностью приложения.
-    /// Устанавливаются только при isEnabled=true + isSystemWide=false.
-    /// При получении фокуса → IOKit F-keys; при потере фокуса → IOKit media keys.
-    private var appFocusObservers: [NSObjectProtocol] = []
+    // MARK: - Private
+
+    private static let enabledKey = "fKeyMode"
+    private static let systemWideKey = "fKeyModeSystemWide"
+    private static let originalFnStateKey = "fKeyModeOriginalFnState"
+
+    /// Общие для Totum и выдвижной панели (`SharedDefaults.keys`).
+    nonisolated static let sharedKeys: Set<String> = ["fKeyMode", "fKeyModeSystemWide", "fKeyModeOriginalFnState"]
+
+    /// Через сколько повторить включение, взяв клавиши: вторая программа, у которой их
+    /// перехватили, возвращает свои чуть позже и затёрла бы наше включение.
+    private static let settleDelay: TimeInterval = 0.3
+
+    private let store: UserDefaults
+    private let isDrawer: Bool
+    private let center: NotificationCenter
+    private let isActive: @MainActor () -> Bool
+    private let systemState: @MainActor () -> Bool
+    private let applyOverride: (@MainActor (Bool) -> Void)?
+    private var focusObservers: [NSObjectProtocol] = []
 
     // MARK: - Init
 
-    private init() {
-        isEnabled    = UserDefaults.standard.bool(forKey: "fKeyMode")
-        isSystemWide = UserDefaults.standard.bool(forKey: "fKeyModeSystemWide")
+    /// Всё, кроме общего экземпляра, — для проверок: клавиатуру они трогать не должны.
+    init(store: UserDefaults = SharedDefaults.host, isDrawer: Bool = AppMode.isDrawer,
+         center: NotificationCenter = .default,
+         isActive: @escaping @MainActor () -> Bool = { NSApp.isActive },
+         systemState: @escaping @MainActor () -> Bool = { FKeyModeManager.readSystemFnState() },
+         apply: (@MainActor (Bool) -> Void)? = nil) {
+        self.store = store
+        self.isDrawer = isDrawer
+        self.center = center
+        self.isActive = isActive
+        self.systemState = systemState
+        applyOverride = apply
+        isEnabled    = store.bool(forKey: Self.enabledKey)
+        isSystemWide = store.bool(forKey: Self.systemWideKey)
+    }
+
+    /// Перечитать общие настройки: режим могла переключить вторая программа.
+    func reload() {
+        let enabled = store.bool(forKey: Self.enabledKey), wide = store.bool(forKey: Self.systemWideKey)
+        if enabled != isEnabled { isEnabled = enabled }
+        if wide != isSystemWide { isSystemWide = wide }
     }
 
     // MARK: - Original system fnState (so we never clobber the user's macOS setting)
-
-    private static let originalFnStateKey = "fKeyModeOriginalFnState"
 
     /// The user's macOS "Use F1, F2… as standard function keys" setting, captured ONCE before
     /// we ever touch it. Restoring to this (instead of a hard `false`) means a user who prefers
     /// standard F-keys system-wide doesn't get it silently reset every launch/quit.
     private var originalFnState: Bool {
-        UserDefaults.standard.bool(forKey: Self.originalFnStateKey)
+        store.bool(forKey: Self.originalFnStateKey)
     }
 
     private func captureOriginalFnStateIfNeeded() {
-        guard UserDefaults.standard.object(forKey: Self.originalFnStateKey) == nil else { return }
-        UserDefaults.standard.set(readSystemFnState(), forKey: Self.originalFnStateKey)
+        guard store.object(forKey: Self.originalFnStateKey) == nil else { return }
+        store.set(systemState(), forKey: Self.originalFnStateKey)
     }
 
     /// Read the current global fnState from CFPreferences (macOS default is media keys = false).
-    private func readSystemFnState() -> Bool {
+    static func readSystemFnState() -> Bool {
         let value = CFPreferencesCopyValue(
             "com.apple.keyboard.fnState" as CFString,
             kCFPreferencesAnyApplication,
@@ -84,42 +121,37 @@ final class FKeyModeManager: ObservableObject {
     // MARK: - Синхронизация при запуске
 
     /// Вызывается из applicationDidFinishLaunching.
-    /// Применяет сохранённое состояние: IOKit для system-wide, focus-observers для app-only.
+    /// Применяет сохранённое состояние: сразу — если программа впереди или режим общесистемный,
+    /// иначе — когда окажется впереди.
     func syncOnLaunch() {
         // Capture the user's system fnState before we ever change it.
         captureOriginalFnStateIfNeeded()
         fkNSLog("syncOnLaunch: isEnabled=\(isEnabled), isSystemWide=\(isSystemWide)")
+        watchFocus()
         if isEnabled {
-            if isSystemWide {
-                applyGlobalSetting(enabled: true)
-            } else {
-                installAppFocusObservers()
-            }
-        } else {
+            if isSystemWide || isActive() { hold() }
+        } else if !isDrawer {
             // Our Fn mode is off → leave the system as the user had it, don't force media keys.
+            // Панель этого не делает: она запускается в фоне и клавиш ещё не брала.
             applyGlobalSetting(enabled: originalFnState)
         }
         fkNSLog("syncOnLaunch done")
     }
 
-    // MARK: - Public API: Fn toggle (кнопка в CommandFooterBar)
+    // MARK: - Public API: кнопка Fn (нижняя полоса окна, низ туннеля выдвижной панели)
 
     func toggle() {
         isEnabled.toggle()
         fkNSLog("toggle: isEnabled=\(isEnabled), isSystemWide=\(isSystemWide)")
-        UserDefaults.standard.set(isEnabled, forKey: "fKeyMode")
-
+        store.set(isEnabled, forKey: Self.enabledKey)
         if isEnabled {
-            if isSystemWide {
-                applyGlobalSetting(enabled: true)
-            } else {
-                installAppFocusObservers()
-            }
+            captureOriginalFnStateIfNeeded()
+            watchFocus()
+            if isSystemWide || isActive() { hold() }
         } else {
-            removeAppFocusObservers()
             // Restore the user's original system setting (not a hard false), so turning our
             // Fn mode off doesn't wipe a "standard F-keys" preference.
-            applyGlobalSetting(enabled: originalFnState)
+            letGo()
         }
     }
 
@@ -128,83 +160,77 @@ final class FKeyModeManager: ObservableObject {
     func setSystemWide(_ value: Bool) {
         guard isSystemWide != value else { return }
         isSystemWide = value
-        UserDefaults.standard.set(value, forKey: "fKeyModeSystemWide")
-
-        if value {
-            // → system-wide: снимаем focus-observers, включаем глобальную настройку
-            removeAppFocusObservers()
-            if isEnabled { applyGlobalSetting(enabled: true) }
-        } else {
-            // → app-only: restore the user's original system setting, then focus-observers
-            applyGlobalSetting(enabled: originalFnState)
-            if isEnabled { installAppFocusObservers() }
-        }
+        store.set(value, forKey: Self.systemWideKey)
+        if !value { letGo() }
+        if isEnabled, value || isActive() { hold() }
     }
 
     // MARK: - Аварийное восстановление (кнопка в Settings)
 
     /// Called at app termination. Restores the user's ORIGINAL system fnState (not a hard media
     /// reset) and stops observing, so quitting never wipes a "standard F-keys" preference.
+    /// Панель, которая клавиш не держит, выходит молча: впереди может быть Totum со своим Fn.
     func restoreSystemStateOnExit() {
-        removeAppFocusObservers()
-        applyGlobalSetting(enabled: originalFnState)
+        focusObservers.forEach { center.removeObserver($0) }
+        focusObservers.removeAll()
+        guard isHolding || !isDrawer else { return }
+        letGo()
     }
 
     /// Принудительно сбрасывает глобальную настройку и выключает Fn режим.
     func forceRestoreMediaKeys() {
-        fkNSLog("forceRestoreMediaKeys() called — isEnabled=\(isEnabled), isSystemWide=\(isSystemWide), observersActive=\(!appFocusObservers.isEmpty)")
+        fkNSLog("forceRestoreMediaKeys() called — isEnabled=\(isEnabled), isSystemWide=\(isSystemWide), isHolding=\(isHolding)")
         isEnabled = false
-        UserDefaults.standard.set(false, forKey: "fKeyMode")
-        removeAppFocusObservers()
+        store.set(false, forKey: Self.enabledKey)
+        isHolding = false
         applyGlobalSetting(enabled: false)
         fkNSLog("forceRestoreMediaKeys() done")
     }
 
-    // MARK: - App-only: focus-based IOKit switching
+    // MARK: - App-only: клавиши — у той программы, что впереди
 
-    /// Устанавливает наблюдателей за фокусом приложения.
-    /// При получении фокуса: IOKit → HIDFKeyMode=1 (F-клавиши).
-    /// При потере фокуса: IOKit → HIDFKeyMode=0 (медиа-клавиши, macOS default).
-    private func installAppFocusObservers() {
-        guard appFocusObservers.isEmpty else { return }
-        fkNSLog("installAppFocusObservers()")
+    private func watchFocus() {
+        guard focusObservers.isEmpty else { return }
+        focusObservers = [
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                               queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.focusGained() }
+            },
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
+                               queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.focusLost() }
+            },
+        ]
+    }
 
-        let becomeActive = NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self, self.isEnabled, !self.isSystemWide else { return }
-            fkNSLog("appBecameActive → apply F-keys (app-only)")
+    /// Программа вышла вперёд. Выдвижная панель зовёт это и сама, выехав: программа могла
+    /// остаться впереди, пока панель была спрятана, и уведомления не будет.
+    func focusGained() {
+        reload()
+        guard isEnabled else {
+            if isHolding { letGo() }
+            return
+        }
+        hold()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay) { [weak self] in
+            guard let self, self.isHolding, self.isActive() else { return }
             self.applyGlobalSetting(enabled: true)
-        }
-
-        let resignActive = NotificationCenter.default.addObserver(
-            forName: NSApplication.didResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self, self.isEnabled, !self.isSystemWide else { return }
-            fkNSLog("appResignedActive → restore original system setting (app-only)")
-            self.applyGlobalSetting(enabled: self.originalFnState)
-        }
-
-        appFocusObservers = [becomeActive, resignActive]
-
-        // Если приложение уже активно — применяем F-keys сразу
-        if NSApp.isActive {
-            fkNSLog("app already active → apply F-keys immediately")
-            applyGlobalSetting(enabled: true)
         }
     }
 
-    /// Снимает наблюдателей за фокусом и восстанавливает медиа-клавиши.
-    private func removeAppFocusObservers() {
-        guard !appFocusObservers.isEmpty else { return }
-        fkNSLog("removeAppFocusObservers()")
-        appFocusObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        appFocusObservers.removeAll()
-        // Restore the user's original system setting when removing observers.
+    /// Программа ушла с переднего плана — или выдвижная панель спряталась.
+    func focusLost() {
+        guard isHolding, !isSystemWide else { return }
+        letGo()
+    }
+
+    private func hold() {
+        isHolding = true
+        applyGlobalSetting(enabled: true)
+    }
+
+    private func letGo() {
+        isHolding = false
         applyGlobalSetting(enabled: originalFnState)
     }
 
@@ -214,6 +240,10 @@ final class FKeyModeManager: ObservableObject {
     /// 1. IOKit — мгновенно меняет поведение HID без перезагрузки
     /// 2. CFPreferences — сохраняет на диск без внешних процессов, sandbox-safe
     private func applyGlobalSetting(enabled: Bool) {
+        if let applyOverride {
+            applyOverride(enabled)
+            return
+        }
         fkNSLog("applyGlobalSetting(enabled: \(enabled))")
 
         // Механизм 1: IOKit (самый надёжный, мгновенный)
@@ -325,9 +355,14 @@ final class FKeyModeManager: ObservableObject {
 
 // MARK: - Signal-safe IOKit restore (C-level, no Swift runtime)
 
+/// 1 — F-клавиши включила эта программа. Обработчик сбоя возвращает клавиши только тогда: сбой
+/// панели в фоне не должен отнимать их у Totum, который впереди.
+nonisolated(unsafe) private var fkeysHeldByUs: Int32 = 0
+
 /// Restore HIDFKeyMode=0 (media keys) via IOKit.
 /// This function is signal-safe: no ObjC, no Swift runtime, no allocations.
 private func fkeyRestoreIOKit() {
+    guard fkeysHeldByUs != 0 else { return }
     let service = IOServiceGetMatchingService(
         kIOMainPortDefault,
         IOServiceMatching("IOHIDSystem")

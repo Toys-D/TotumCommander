@@ -191,13 +191,30 @@ final class SearchFilterSummaryTests: XCTestCase {
     @MainActor
     func test_маска_фильтрТолькоТам_гдеОнаНеГлавноеПоле() {
         let vm = AdvancedSearchViewModel()
-        vm.pattern = "*.txt"
+        vm.nameMask = "*.txt"
         vm.searchMode = .byName
         XCTAssertEqual(vm.filterState.nameMask, "", "по имени маска — главное поле, не фильтр")
         vm.searchMode = .byContent
         XCTAssertEqual(vm.filterState.nameMask, "*.txt")
         vm.searchMode = .duplicates
         XCTAssertEqual(vm.filterState.nameMask, "*.txt")
+    }
+
+    /// Искали «договор» по имени, перешли на «По содержимому» — и слово осталось условием на
+    /// имя файла: в файлах с другими именами текст не искали, и ответ был пустым.
+    @MainActor
+    func test_запросПоИмени_неСтановитсяФильтромНаДругихВкладках() {
+        let vm = AdvancedSearchViewModel()
+        vm.searchMode = .byName
+        vm.pattern = "договор"
+        for mode in [SearchMode.byContent, .duplicates] {
+            vm.searchMode = mode
+            XCTAssertEqual(vm.filterState.nameMask, "*", "\(mode)")
+            XCTAssertFalse(vm.filterState.isNarrowing, "\(mode)")
+        }
+        vm.nameMask = "*.txt"
+        vm.searchMode = .byName
+        XCTAssertEqual(vm.pattern, "договор", "и наоборот: маска файлов не трогает вопрос")
     }
 
     @MainActor
@@ -213,17 +230,34 @@ final class SearchFilterSummaryTests: XCTestCase {
     }
 
     @MainActor
+    func test_толькоПапкиИРазмер_ответаНеБудет_иОбЭтомСказано() {
+        let vm = AdvancedSearchViewModel()
+        vm.searchMode = .byName
+        vm.fileType = .dirsOnly
+        XCTAssertFalse(vm.sizeRulesOutFolders)
+        vm.minSizeValue = "1"
+        XCTAssertTrue(vm.sizeRulesOutFolders)
+        vm.fileType = .all
+        XCTAssertFalse(vm.sizeRulesOutFolders, "файлы в ответе останутся")
+        vm.fileType = .dirsOnly
+        vm.searchMode = .byContent
+        XCTAssertFalse(vm.sizeRulesOutFolders, "там условие «Папки» не действует")
+    }
+
+    @MainActor
     func test_сбросить_убираетУсловия_ноНеПропускать() {
         let vm = AdvancedSearchViewModel()
         let excludeBefore = vm.excludeSpec
         vm.searchMode = .byContent
-        vm.pattern = "*.txt"
+        vm.pattern = "договор"
+        vm.nameMask = "*.txt"
         vm.minSizeValue = "5"
         vm.maxSizeValue = "9"
         vm.fileType = .filesOnly
         vm.datePreset = .month
         vm.resetFilters()
-        XCTAssertEqual(vm.pattern, "*")
+        XCTAssertEqual(vm.nameMask, "*")
+        XCTAssertEqual(vm.pattern, "договор", "вопрос другой вкладки — не условие этой")
         XCTAssertEqual(vm.minSizeValue, "")
         XCTAssertEqual(vm.maxSizeValue, "")
         XCTAssertEqual(vm.fileType, .all)

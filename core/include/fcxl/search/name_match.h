@@ -26,9 +26,11 @@ namespace fcxl::search {
 /// Text that is not valid UTF-8 is returned unchanged.
 [[nodiscard]] auto to_composed_form(std::string_view text) -> std::string;
 
-/// A file-name mask: `*` for any run of characters, `?` for one, `[abc]` / `[a-z]` / `[!abc]`
-/// for a set of them, and `\` to take the next character literally — the syntax `fnmatch` gave
-/// this search before it learned to read Unicode.
+/// A file-name mask: `*` for any run of characters, `?` for one, and `\` to take the next
+/// character literally. A bracket is a bracket: "[2024]" looks for a name with "[2024]" in it.
+/// It used to be a set of characters, after `fnmatch`, and found every name with a 2 in it —
+/// while the Swift half of the search (SearchNameMask) read the same mask literally. Sets are
+/// what the regular expressions are for.
 ///
 /// Prepared once and matched against many names, because folding the mask costs the same as
 /// folding a name and a search walks thousands of them.

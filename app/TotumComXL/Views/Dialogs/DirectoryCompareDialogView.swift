@@ -257,6 +257,44 @@ enum CompareFolders {
     }
 }
 
+/// Обход двух папок — без окна, на любом потоке.
+enum CompareScan {
+    struct Answer {
+        let entries: [CompareEntry]
+        /// Папки (пути от корня сравнения), которые не открылись с одной из сторон. Ни их, ни
+        /// того, что внутри, в `entries` нет: не увиденное — не «только с другой стороны».
+        let unread: [String]
+    }
+
+    /// nil — одна из двух папок не открылась вовсе.
+    static func run(left: String, right: String, byContent: Bool) -> Answer? {
+        let bridge = FCXLCompareBridge()
+        guard let raw = try? bridge.compareDirectory(atPath: left, withDirectoryAtPath: right,
+                                                     byContent: byContent) as? [[String: Any]]
+        else { return nil }
+        let fm = FileManager.default
+        func stat(_ path: String) -> (UInt64, Date)? {
+            guard let a = try? fm.attributesOfItem(atPath: path) else { return nil }
+            return ((a[.size] as? UInt64) ?? 0, (a[.modificationDate] as? Date) ?? .distantPast)
+        }
+        let entries = raw.compactMap { dict -> CompareEntry? in
+            guard let rel = dict["relativePath"] as? String,
+                  let statusRaw = dict["status"] as? String,
+                  let status = CompareStatus(rawValue: statusRaw) else { return nil }
+            let isDir = (dict["isDirectory"] as? Bool) ?? false
+            // The core reports what differs; sizes and dates come from the file system, so the
+            // user can see WHICH side is newer instead of only that the two disagree.
+            let l = isDir ? nil : stat((left as NSString).appendingPathComponent(rel))
+            let r = isDir ? nil : stat((right as NSString).appendingPathComponent(rel))
+            return CompareEntry(relativePath: rel, status: status, isDirectory: isDir,
+                                leftSize: l?.0, rightSize: r?.0,
+                                leftDate: l?.1, rightDate: r?.1)
+        }
+        .sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+        return Answer(entries: entries, unread: bridge.unreadFolders)
+    }
+}
+
 /// Directory comparison and synchronisation, modelled on Total Commander's Synchronize dirs: what
 /// differs between the two panels' folders, which way each file should travel, and a summary before
 /// anything is copied.
@@ -304,6 +342,8 @@ struct DirectoryCompareDialogView: View {
     @State private var excluded: Set<String> = []
     /// Папки, в которых есть файлы, — один раз после сканирования.
     @State private var nonEmptyFolders: Set<String> = []
+    /// Папки, которые не открылись с одной из сторон, — в сравнении их нет.
+    @State private var unread: [String] = []
     @State private var running = true
     @State private var failed = false
     @State private var showHelp = false
@@ -503,6 +543,7 @@ struct DirectoryCompareDialogView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                if !unread.isEmpty { unreadBar }
                 legendBar
                 columnHeader
                 Divider()
@@ -633,6 +674,22 @@ struct DirectoryCompareDialogView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Папка, которую не дали открыть, выглядела бы пустой — а здесь по «пустому» копируют и
+    /// удаляют. Поэтому её в списке нет, и об этом сказано до списка, а не после.
+    private var unreadBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 11))
+            Text(String(format: L("compare.unread"), unread.count))
+                .font(.system(size: 11))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.orange)
+        .padding(.horizontal, 20).padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .help(SearchUncheckedNote.list(unread))
     }
 
     /// Always-visible legend. The arrows are the heart of this window, and a user should not have to
@@ -927,35 +984,14 @@ struct DirectoryCompareDialogView: View {
         failed = false
         overrides.removeAll()
         let left = leftRoot, right = rightRoot, content = byContent
-        let scanned = await Task.detached(priority: .userInitiated) { () -> [CompareEntry]? in
-            let bridge = FCXLCompareBridge()
-            guard let raw = try? bridge.compareDirectory(atPath: left, withDirectoryAtPath: right,
-                                                         byContent: content) as? [[String: Any]]
-            else { return nil }
-            let fm = FileManager.default
-            func stat(_ path: String) -> (UInt64, Date)? {
-                guard let a = try? fm.attributesOfItem(atPath: path) else { return nil }
-                return ((a[.size] as? UInt64) ?? 0, (a[.modificationDate] as? Date) ?? .distantPast)
-            }
-            return raw.compactMap { dict -> CompareEntry? in
-                guard let rel = dict["relativePath"] as? String,
-                      let statusRaw = dict["status"] as? String,
-                      let status = CompareStatus(rawValue: statusRaw) else { return nil }
-                let isDir = (dict["isDirectory"] as? Bool) ?? false
-                // The core reports what differs; sizes and dates come from the file system, so the
-                // user can see WHICH side is newer instead of only that the two disagree.
-                let l = isDir ? nil : stat((left as NSString).appendingPathComponent(rel))
-                let r = isDir ? nil : stat((right as NSString).appendingPathComponent(rel))
-                return CompareEntry(relativePath: rel, status: status, isDirectory: isDir,
-                                    leftSize: l?.0, rightSize: r?.0,
-                                    leftDate: l?.1, rightDate: r?.1)
-            }
-            .sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+        let scanned = await Task.detached(priority: .userInitiated) {
+            CompareScan.run(left: left, right: right, byContent: content)
         }.value
 
         guard let scanned else { failed = true; running = false; return }
-        entries = scanned
-        nonEmptyFolders = CompareFolders.nonEmptyFolders(entries: scanned)
+        entries = scanned.entries
+        unread = scanned.unread
+        nonEmptyFolders = CompareFolders.nonEmptyFolders(entries: scanned.entries)
         running = false
     }
 }

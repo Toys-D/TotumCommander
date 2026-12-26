@@ -1392,6 +1392,11 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 "search.spot.needQuery" = "Enter a name or text to find — Spotlight cannot list a whole disk.";
 "search.spot.noIndex" = "Spotlight does not index this volume — search by name instead.";
 "search.spot.truncated" = "showing the first %d";
+"search.unchecked" = "places not checked: %d";
+"search.unchecked.tip" = "The folders would not open, or the expression took too long on a line of the file:";
+"search.unchecked.more" = "…and %d more";
+"search.where.server" = "The active panel is on a server. The search goes over the disks of this Mac.";
+"search.size.noFolders" = "Size is a condition for files: there will be no folders in the answer.";
 "search.caseSensitive" = "Match case";
 "search.name" = "Name:";
 "search.name.placeholder" = "*.jpg; report";
@@ -1843,6 +1848,7 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 "compare.title" = "Compare folders";
 "compare.scanning" = "Comparing…";
 "compare.failed" = "The folders could not be compared.";
+"compare.unread" = "Folders that would not open: %d. They were not compared and are not in the list.";
 "compare.identical" = "Nothing to show for this filter.";
 "compare.byContent" = "Compare by content";
 "compare.byContent.hint" = "Reads every file to the last byte. Slower, but the only way to catch a change that kept the same size and date.";
@@ -2282,7 +2288,7 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "fkeys.later" = "Not now";
 "settings.keys.fkeys" = "F-keys";
 "settings.captureFKeys" = "Take F-keys from other programs while Totum Commander is in front";
-"settings.captureFKeys.hint" = "When another program holds an F-key globally — a Launchpad replacement on F4, Parallels on F6 — the press goes to it, not here. With this switch Totum Commander takes its own F-keys (without ⌘ and ⌃) while it is in front; in other programs they work as before. Needs the Accessibility permission; after an update macOS may ask for it again.";
+"settings.captureFKeys.hint" = "When another program holds an F-key globally — a Launchpad replacement on F4, Parallels on F6 — the press goes to it, not here. With this switch Totum Commander takes its own F-keys (without ⌘ and ⌃) while it is in front; in other programs they work as before. While Fn mode is on (the button at the bottom of the window), ⌘1, ⌘2 and ⌘3 — the list views — are taken the same way, even if macOS uses them to switch desktops. Needs the Accessibility permission; after an update macOS may ask for it again.";
 "settings.captureFKeys.granted" = "The Accessibility permission is granted.";
 "settings.captureFKeys.notGranted" = "No Accessibility permission — without it the keys are not taken.";
 "pack.password.section" = "Password";
@@ -2685,8 +2691,27 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "convert.resize.none" = "Keep the size";
 "convert.resize.fit" = "Fit within a side";
 "convert.resize.percent" = "A share of the original";
+"convert.resize.exact" = "Exact size";
+"convert.exact" = "Sides";
+"convert.exact.auto" = "auto";
+"convert.exact.note" = "Width and height; empty follows the proportions";
+"convert.mismatch" = "Proportions";
+"convert.mismatch.crop" = "Crop the edges";
+"convert.mismatch.pad" = "Add margins";
+"convert.mismatch.stretch" = "Stretch";
+"convert.dpi" = "DPI";
+"convert.dpi.keep" = "as it was";
+"convert.dpi.note" = "For printing: the pixels stay";
+"convert.depth" = "Colour";
+"convert.depth.same" = "As in the original";
+"convert.depth.sixteen" = "16 bits per channel";
+"convert.depth.eight" = "8 bits per channel";
+"convert.depth.palette" = "256 colours";
+"convert.depth.gray" = "Greyscale";
 "convert.where.beside" = "Beside the original";
 "convert.where.subfolder" = "Into a subfolder";
+"convert.where.otherPanel" = "Into the other panel";
+"convert.where.folder" = "Into another folder…";
 "convert.where.replace" = "Replace the original";
 "convert.suffix.default" = " (resized)";
 "convert.subfolder.default" = "Converted";
@@ -2706,12 +2731,13 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "convert.turn.mirror" = "Mirror left to right";
 "convert.turn.upsideDown" = "Mirror top to bottom";
 "convert.size" = "Size";
-"convert.side" = "Longest side";
+"convert.side" = "Side";
+"convert.side.note" = "The longest; the other follows";
 "convert.pixels" = "px";
 "convert.percent" = "Share";
 "convert.allowUpscale" = "Allow enlarging";
 "convert.where" = "Where to";
-"convert.suffix" = "Name suffix";
+"convert.suffix" = "Suffix";
 "convert.subfolder" = "Folder";
 "convert.where.replace.note" = "The originals will be rewritten. Cmd+Z cannot undo this.";
 "convert.plan" = "WHAT WILL BE MADE";
@@ -3112,6 +3138,8 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "settings.includeCursorInOps.hint" = "Off — as in Total Commander: when something is selected, F5, F6, F8 and the other operations take only the selection and leave the file under the cursor alone. On — the file under the cursor is added to the selection: handy after ⇧+arrows, when the cursor already stands on the next row.";
 
 "tunnel.more" = "More";
+"tunnel.fn" = "F-keys";
+"tunnel.short.terminal" = "Term.";
 
 "context.more" = "More";
 

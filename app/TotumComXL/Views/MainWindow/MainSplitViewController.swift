@@ -50,6 +50,9 @@ final class MainSplitViewController: NSViewController {
     var onDividerView: (() -> Void)?
     var onDividerEdit: (() -> Void)?
     var onDividerNetwork: (() -> Void)?
+    /// Терминал из туннеля: кнопка сама — или место, выбранное в её меню.
+    var onDividerTerminal: (() -> Void)?
+    var onDividerTerminalPlacement: ((TerminalPlacement) -> Void)?
     /// «Править» во встроенном просмотре: файл под курсором его панели — в редактор (F4).
     var onViewerEdit: ((PanelViewModel) -> Void)?
     var queueVM: OperationQueueViewModel?
@@ -63,13 +66,16 @@ final class MainSplitViewController: NSViewController {
 
     /// Папки и операции туннеля этого окна (у выдвижной панели — свои).
     let tunnelStore: TunnelStore
+    /// «Fn» и «Терминал» внизу туннеля — у выдвижной панели.
+    let tunnelHasBottomButtons: Bool
     /// Рамки кнопок туннеля и черта броска — свои у каждого окна.
     let tunnelDrop = TunnelDropState()
 
     init(leftPanel: PanelViewModel, rightPanel: PanelViewModel,
          leftTabs: PanelTabsViewModel, rightTabs: PanelTabsViewModel,
-         tunnelStore: TunnelStore = .shared) {
+         tunnelStore: TunnelStore = .shared, tunnelHasBottomButtons: Bool = false) {
         self.tunnelStore = tunnelStore
+        self.tunnelHasBottomButtons = tunnelHasBottomButtons
         self.leftPanelVM = leftPanel
         self.rightPanelVM = rightPanel
         self.leftTabsVM = leftTabs
@@ -405,6 +411,9 @@ final class MainSplitViewController: NSViewController {
                 ContextPopupMenuController.shared.show(menu, for: event, in: self.dividerHosting)
             },
             singlePanel: isSinglePanel,
+            bottomButtons: tunnelHasBottomButtons,
+            onTerminal: { [weak self] in self?.onDividerTerminal?() },
+            onTerminalPlacement: { [weak self] in self?.onDividerTerminalPlacement?($0) },
             tunnel: tunnelStore,
             drop: tunnelDrop
         )

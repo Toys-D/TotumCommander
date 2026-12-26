@@ -2145,7 +2145,7 @@ final class PanelViewController: NSViewController,
     private func cellText(for item: FileItem, column: PanelColumn) -> String {
         if item.name == ".." { return "" }
         switch column {
-        case .name: return item.name
+        case .name: return Self.shownName(of: item)
         case .type: return item.typeDisplayName
         case .size:
             return Self.sizeCellText(for: item)
@@ -2197,7 +2197,7 @@ final class PanelViewController: NSViewController,
     }
 
     /// Double-click on a divider → fit that one column to its content.
-    private func handleAutoFitColumn(_ column: PanelColumn) {
+    func handleAutoFitColumn(_ column: PanelColumn) {
         let id = column.tableColumnIdentifier
         guard let col = tableView.tableColumn(withIdentifier: .init(id)) else { return }
         let ideal = idealWidth(for: column)
@@ -2711,13 +2711,25 @@ final class PanelViewController: NSViewController,
             viewModel.navigateToLocal(path)
             return
         }
+        openNearestLocalTab(for: path)
+        viewModel.loadDirectory(at: path, resetCursor: true)
+    }
+
+    /// Панель стоит на сервере, а показать надо папку этого Mac — находку поиска, файл из другой
+    /// программы. Сервер остаётся жить в своей вкладке, вперёд выходит местная. Без этого путь
+    /// Mac уходил серверу, и тот открывал свою папку или отвечал ошибкой.
+    func stepAsideFromServer(for folder: String) {
+        guard viewModel.insideRemote else { return }
+        openNearestLocalTab(for: folder)
+    }
+
+    private func openNearestLocalTab(for path: String) {
         if let index = tabsVM.nearestLocalTabIndex(from: tabsVM.activeIndex) {
             handleSelectTab(index)
         } else {
             tabsVM.newTab(path: path, openedFrom: tabsVM.activeTab.id)
             handleSelectTab(tabsVM.activeIndex)
         }
-        viewModel.loadDirectory(at: path, resetCursor: true)
     }
 
     /// Том пропал — извлекли кнопкой, из Finder, отключили компьютер в сети. Вкладки, ушедшие на
@@ -4690,8 +4702,7 @@ final class PanelViewController: NSViewController,
                 // Assigning .textColor on such a field throws that attributed string away and
                 // re-renders a plain one — which is why the link marker only survived on rows
                 // this refresh had not touched yet. Rebuild it with the new colour instead.
-                marquee.font = rowFont
-                marquee.attributedStringValue = decoratedName(for: item, font: rowFont, color: nameColor)
+                showName(of: item, in: marquee, font: rowFont, color: nameColor)
                 if animated {
                     CursorLift.animateTextGrowth(
                         of: marquee,
@@ -4882,8 +4893,7 @@ final class PanelViewController: NSViewController,
         // Name uses the configured list font, enlarged by the cursor wave: full on the
         // cursor row, easing down over the neighbours it reaches.
         let baseFont = PanelAppearanceSettings.resolvedListFont(atDistance: cursorDistance)
-        label.font = baseFont
-        label.attributedStringValue = decoratedName(for: item, font: baseFont, color: textColor)
+        showName(of: item, in: label, font: baseFont, color: textColor)
         cellView.setTags(viewModel.tagsByPath[item.path] ?? [], font: baseFont)
         cellView.setNews(item, font: baseFont, nameColor: textColor)
         // The gutter is drawn at the LIST's font, not the cursor-enlarged one: a column that
@@ -5407,6 +5417,21 @@ final class PanelViewController: NSViewController,
         }
     }
 
+    /// Branch view shows WHERE in the subtree the file lives — the subpath is the name.
+    /// Перенос строки в имени — пробелом: иначе имя рисуется в несколько строк поверх соседних.
+    private static func shownName(of item: FileItem) -> String {
+        OneLineText.of(item.branchPath ?? item.name)
+    }
+
+    /// Имя — в поле. Подпапка в нём помечена: в узкой колонке укорачивается она, а не имя файла.
+    private func showName(of item: FileItem, in field: MarqueeTextField, font: NSFont, color: NSColor) {
+        field.font = font
+        field.attributedStringValue = decoratedName(for: item, font: font, color: color)
+        // В самом имени косой черты не бывает, поэтому последняя — та, что перед ним.
+        let slash = (Self.shownName(of: item) as NSString).range(of: "/", options: .backwards)
+        field.folderLength = item.branchFolder == nil ? 0 : NSMaxRange(slash)
+    }
+
     /// The name exactly as it should appear, symlink/hardlink decoration included.
     ///
     /// Both the cell builder and the cursor-move repaint go through here. They used to build it
@@ -5417,10 +5442,7 @@ final class PanelViewController: NSViewController,
     /// anything at the end of a truncating label is the first thing to disappear, and a tagged file
     /// that renders without its dot reads as untagged.
     private func decoratedName(for item: FileItem, font: NSFont, color: NSColor) -> NSAttributedString {
-        // Branch view shows WHERE in the subtree the file lives — the subpath is the name.
-        // Перенос строки в имени — пробелом: иначе имя рисуется в несколько строк поверх
-        // соседних.
-        let shownName = OneLineText.of(item.branchPath ?? item.name)
+        let shownName = Self.shownName(of: item)
         let base: NSMutableAttributedString
         if item.isSymlink {
             let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)

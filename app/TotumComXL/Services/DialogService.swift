@@ -565,10 +565,15 @@ final class DialogService {
     }
 
     /// How to convert the chosen pictures. Nil on cancel.
-    func showImageConvert(paths: [String]) -> ImageConversionService.Options? {
-        FCXLDialog.runModal(size: NSSize(width: 640, height: 600)) { session in
-            ImageConvertDialogView(session: session, paths: paths)
+    /// `otherPanel` — the folder of this Mac the other panel shows, if it shows one.
+    /// The choices are remembered for the next time.
+    func showImageConvert(paths: [String], otherPanel: String?) -> ImageConversionService.Options? {
+        let options = FCXLDialog.runModal(size: NSSize(width: 640, height: 720)) { session in
+            ImageConvertDialogView(session: session, paths: paths,
+                                   options: ImageConvertMemory.opening(otherPanel: otherPanel))
         }
+        if let options { ImageConvertMemory.save(options) }
+        return options
     }
 
     /// What to take out of the chosen photographs. Nil on cancel.

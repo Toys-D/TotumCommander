@@ -59,17 +59,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         QuitRequest.settingsWindow = { [weak self] in self?.settingsWindowController?.window }
         QuitRequest.install()
         installHelpShortcut()
-        // Режим F-клавиш всей системы и их перехват — дело самого Totum: две программы,
-        // правящие одну системную настройку, спорили бы друг с другом.
+        // F-клавиши — этой программе, пока она впереди, даже если их держит другая (FKeyCapture).
+        // Режим «Fn» у Totum и выдвижной панели один, а клавиши берёт та, что впереди.
+        FKeyCapture.shared.start()
+        FKeyModeManager.shared.syncOnLaunch()
+        FKeyModeManager.shared.installCrashGuard()
         if !AppMode.isDrawer {
-            // F-клавиши — этой программе, пока она впереди, даже если их держит другая (FKeyCapture).
-            FKeyCapture.shared.start()
             // Once the window is up: say out loud if another program holds any of the panel's
             // F-keys as a global hotkey. Found the hard way — Parallels held F6, and inside this
             // app that looked like a key that does nothing at all.
             FKeyAvailability.warnOnceWhenActive()
-            FKeyModeManager.shared.syncOnLaunch()
-            FKeyModeManager.shared.installCrashGuard()
         }
         PanelAppearanceSettings.migrateAccentFromTabAccentIfNeeded()
         PanelAppearanceSettings.migrateCursorCustomFlagIfNeeded()
@@ -230,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ReaderMarksStore.shared.flush()
         FileOperationsService.cleanupSendDirectories()
         CompressedSVG.removeCopies()
-        if !AppMode.isDrawer { FKeyModeManager.shared.restoreSystemStateOnExit() }
+        FKeyModeManager.shared.restoreSystemStateOnExit()
         mainWindowController?.pauseFSWatchers()
         DrawerController.shared.windowController?.pauseFSWatchers()
         TerminalProcessRegistry.shared.terminateAll()

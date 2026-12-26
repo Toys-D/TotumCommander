@@ -186,6 +186,31 @@ struct DividerButtonView: View {
     }
 }
 
+/// «Fn» внизу туннеля. Отдельным видом — чтобы переключение перерисовывало одну кнопку, а не
+/// весь туннель. Включён — под кнопкой плашка цвета акцента, как у «Fn» в нижней полосе окна:
+/// одного цвета значка мало, у серо-синего акцента он неотличим от обычного серого.
+private struct TunnelFnButton: View {
+    @ObservedObject var mode: FKeyModeManager
+    let subtitle: String?
+    let horizontal: Bool
+    let look: TunnelIconLook
+    let accent: Color
+
+    var body: some View {
+        DividerButtonView(icon: "fn", tooltip: L(mode.isEnabled ? "fn.tooltip.on" : "fn.tooltip.off"),
+                          subtitle: subtitle, isActive: mode.isEnabled, horizontal: horizontal, look: look) {
+            mode.toggle()
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(accent.opacity(mode.isEnabled ? 0.18 : 0))
+                .padding(.horizontal, 4)
+        }
+        .accessibilityLabel(L("tunnel.fn"))
+        .accessibilityAddTraits(mode.isEnabled ? .isSelected : [])
+    }
+}
+
 /// Высота, которую туннелю дал контейнер.
 private struct TunnelHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
@@ -248,6 +273,15 @@ struct CenterDividerView: View {
     var onPopUpMenu: ((NSMenu) -> Void)? = nil
     /// Туннель одной панели (выдвижной): без обмена панелей и пропорций.
     var singlePanel: Bool = false
+    /// «Fn» и «Терминал» у нижнего края: у выдвижной панели нет нижней полосы, где они стоят
+    /// в главном окне.
+    var bottomButtons: Bool = false
+    var onTerminal: (() -> Void)? = nil
+    var onTerminalPlacement: ((TerminalPlacement) -> Void)? = nil
+    /// Чей режим Fn показывает кнопка.
+    var keyMode: FKeyModeManager = .shared
+    @State private var terminalAnchor = MenuAnchorBox()
+    @AppStorage(TerminalPlacement.defaultsKey) private var terminalPlacement: String = "ask"
 
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
     private var accent: Color { PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple) }
@@ -383,7 +417,12 @@ struct CenterDividerView: View {
             .background(GeometryReader { geo in
                 Color.clear.preference(key: TunnelHeightKey.self, value: geo.size.height)
             })
-            .overlay(alignment: .top) { stack(labelMode: labelMode) }
+            .overlay(alignment: .top) {
+                stack(labelMode: labelMode).padding(.bottom, bottomBlockHeight)
+            }
+            .overlay(alignment: .bottom) {
+                if bottomButtons { bottomBlock(labelMode: labelMode) }
+            }
             .frame(width: CGFloat(centerDividerWidth))
             .overlay(alignment: .leading) {
                 borderColor.frame(width: dividerBorderWidth)
@@ -564,8 +603,46 @@ struct CenterDividerView: View {
         .frame(width: CGFloat(centerDividerWidth))
     }
 
+    // MARK: - Нижние кнопки
+
+    /// Прижаты к нижнему краю и видны всегда: место под них отнимается у папок и операций.
+    private func bottomBlock(labelMode: LabelMode) -> some View {
+        VStack(spacing: CGFloat(dividerIconSpacing)) {
+            Divider().padding(.horizontal, 4)
+            TunnelFnButton(mode: keyMode,
+                           subtitle: labelText(L("tunnel.fn"), short: L("tunnel.fn"), mode: labelMode),
+                           horizontal: rowLayout, look: iconLook, accent: accent)
+            DividerButtonView(icon: "terminal", tooltip: L("terminal.title") + " (Cmd+`)",
+                              subtitle: labelText(L("terminal.title"), short: L("tunnel.short.terminal"),
+                                                  mode: labelMode),
+                              horizontal: rowLayout, look: iconLook) { terminalPressed() }
+                .accessibilityLabel(L("terminal.title"))
+                .background(MenuAnchorProbe(terminalAnchor))
+        }
+        .padding(.bottom, 6)
+        .frame(width: CGFloat(centerDividerWidth))
+        .interfaceBackground()
+        .reportsTunnelFrame(id: Self.bottomBlockID)
+    }
+
+    /// Как у кнопки в нижней полосе главного окна: «Спрашивать» — меню мест, иначе сразу.
+    private func terminalPressed() {
+        guard terminalPlacement == "ask" else {
+            onTerminal?()
+            return
+        }
+        ContextPopupMenuController.shared.show(
+            TerminalPlacement.menu(singlePanel: singlePanel) { onTerminalPlacement?($0) },
+            anchoredTo: terminalAnchor.view, edge: .maxX)
+    }
+
+    private var bottomBlockHeight: CGFloat {
+        bottomButtons ? (frames[Self.bottomBlockID]?.height ?? 60) : 0
+    }
+
     // MARK: - Когда не влезает
 
+    static let bottomBlockID = "tunnel.bottom"
     static let topBlockID = "tunnel.top"
     static let midBlockID = "tunnel.mid"
     static let networkID = "tunnel.network"
@@ -595,10 +672,11 @@ struct CenterDividerView: View {
         let spacing = CGFloat(dividerIconSpacing)
         let top = frames[Self.topBlockID]?.height ?? 80
         let mid = dividerShowQuickLinks ? (frames[Self.midBlockID]?.height ?? 20) : 4
-        let buttons = frames.filter { $0.key != Self.topBlockID && $0.key != Self.midBlockID }
+        let blocks: Set<String> = [Self.topBlockID, Self.midBlockID, Self.bottomBlockID]
+        let buttons = frames.filter { !blocks.contains($0.key) }
         let item = TunnelOverflow.itemHeight(measured: buttons.values.map(\.height),
                                              showsLabels: dividerShowLabels)
-        let available = TunnelOverflow.available(tunnelHeight: tunnelHeight, topBlock: top,
+        let available = TunnelOverflow.available(tunnelHeight: tunnelHeight - bottomBlockHeight, topBlock: top,
                                                  midBlock: mid, hasOffset: wanted != 0,
                                                  spacing: spacing)
         let plan = TunnelOverflow.plan(available: available, itemHeight: item, spacing: spacing,

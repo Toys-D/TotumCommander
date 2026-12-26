@@ -605,9 +605,10 @@ extension TextRecognitionService {
                                               includingPropertiesForKeys: [.isDirectoryKey],
                                               options: options) else { return [] }
         var found: [String] = []
+        let excluded = SearchExclusions.sieve(excludes)
         for case let url as URL in walker {
             let path = url.path
-            if isExcluded(path, by: excludes) {
+            if excluded(path) {
                 walker.skipDescendants()
                 continue
             }
@@ -620,12 +621,6 @@ extension TextRecognitionService {
     /// A path is excluded when any of its folders — or the file itself — matches an exclusion.
     /// The patterns are the panel's own ("node_modules", "*.tmp"), matched the same way.
     static func isExcluded(_ path: String, by excludes: [String]) -> Bool {
-        guard !excludes.isEmpty else { return false }
-        let parts = (path as NSString).pathComponents.filter { $0 != "/" }
-        for pattern in excludes where !pattern.isEmpty {
-            let predicate = NSPredicate(format: "SELF LIKE[cd] %@", pattern)
-            if parts.contains(where: { predicate.evaluate(with: $0) }) { return true }
-        }
-        return false
+        SearchExclusions.sieve(excludes)(path)
     }
 }

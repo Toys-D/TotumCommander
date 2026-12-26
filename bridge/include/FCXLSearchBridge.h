@@ -70,6 +70,10 @@ typedef void (^FCXLFoundBlock)(NSArray<NSDictionary<NSString*, id>*> *batch);
                                                               onScanDir:(nullable FCXLScanProgressBlock)onScanDir
                                                                   error:(NSError**)error;
 
+/// What the last search passed by without an answer: folders macOS would not open, files with
+/// a line the regular expression ran out of time on. Read it on the thread that searched.
+@property (nonatomic, readonly, copy) NSArray<NSString*> *uncheckedPaths;
+
 - (void)cancelSearch;
 @end
 NS_ASSUME_NONNULL_END

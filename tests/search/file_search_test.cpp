@@ -407,16 +407,20 @@ TEST_F(FileSearchTest, should_keep_matching_ascii_masks_case_insensitively) {
               (std::vector<std::string>{"Report.TXT", "notes.txt"}));
 }
 
-TEST_F(FileSearchTest, should_keep_matching_bracket_expressions) {
-    create_file_with_content(test_dir_ / "a.txt", "a");
-    create_file_with_content(test_dir_ / "b.txt", "b");
-    create_file_with_content(test_dir_ / "c.txt", "c");
+// A name with brackets is an ordinary name on this system ("[2024] смета.pdf"), and the other
+// half of the program — the duplicates, Spotlight, the pictures — always read a bracket in a mask
+// as a bracket. Here it was a SET of characters, so "[2024]" found every name with a 2 in it.
+TEST_F(FileSearchTest, should_take_brackets_in_a_mask_literally) {
+    create_file_with_content(test_dir_ / "[2024] смета.pdf", "a");
+    create_file_with_content(test_dir_ / "план 2.pdf", "b");
+    create_file_with_content(test_dir_ / "фото 40.jpg", "c");
 
-    auto filter = make_filter("[ab].txt");
-    const auto result = file_search_.search(test_dir_.string(), filter);
-
-    ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(names_from_results(result.value()), (std::vector<std::string>{"a.txt", "b.txt"}));
+    for (const char* mask : {"[2024]", "[2024]*.pdf", "*[2024]*"}) {
+        const auto result = file_search_.search(test_dir_.string(), make_filter(mask));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(names_from_results(result.value()),
+                  (std::vector<std::string>{"[2024] смета.pdf"})) << mask;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -521,4 +525,155 @@ TEST_F(FileSearchTest, should_match_everything_with_an_empty_or_star_mask_set) {
     EXPECT_TRUE(search::NameMaskSet("*.txt;*").matches("anything.bin"));
     EXPECT_FALSE(search::NameMaskSet("*.txt;*.md").matches("anything.bin"));
     EXPECT_TRUE(search::NameMaskSet("*.txt;*.md").matches("README.MD"));
+}
+
+// ---------------------------------------------------------------------------
+// A folder that will not open costs its own contents and nothing else
+// ---------------------------------------------------------------------------
+
+// The standard walk turns into its own end on the first folder it cannot enter for any reason but
+// a plain "permission denied", and the search then handed over the little it had as the answer.
+TEST_F(FileSearchTest, should_go_on_past_a_folder_that_vanishes) {
+    std::vector<std::string> expected;
+    for (int index = 0; index < 8; ++index) {
+        const auto folder = test_dir_ / ("folder" + std::to_string(index));
+        stdfs::create_directories(folder);
+        create_file_with_content(folder / ("find" + std::to_string(index) + ".txt"), "x");
+    }
+    std::string gone;
+    const auto result = file_search_.search(
+        test_dir_.string(), make_filter("find*.txt"), nullptr, [&gone](std::string_view folder) {
+            if (gone.empty()) {
+                gone = std::string(folder);
+                stdfs::remove_all(gone);
+            }
+        });
+
+    ASSERT_TRUE(result.has_value());
+    ASSERT_FALSE(gone.empty());
+    EXPECT_EQ(result.value().size(), static_cast<std::size_t>(7));
+    EXPECT_EQ(file_search_.unchecked(), (std::vector<stdfs::path>{gone}));
+}
+
+TEST_F(FileSearchTest, should_name_the_folders_that_would_not_open) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root opens everything";
+    create_file_with_content(test_dir_ / "a.txt", "a");
+    const auto closed = test_dir_ / "closed";
+    stdfs::create_directories(closed);
+    create_file_with_content(closed / "b.txt", "b");
+    stdfs::permissions(closed, stdfs::perms::none);
+
+    const auto result = file_search_.search(test_dir_.string(), make_filter("*.txt"));
+    const auto unchecked = file_search_.unchecked();
+    // A search that does not go into folders has not missed anything in them.
+    const auto flat = file_search_.search(test_dir_.string(), make_filter("*.txt", false));
+    const auto unchecked_flat = file_search_.unchecked();
+    stdfs::permissions(closed, stdfs::perms::owner_all);
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(names_from_results(result.value()), (std::vector<std::string>{"a.txt"}));
+    EXPECT_EQ(unchecked, (std::vector<stdfs::path>{closed}));
+    ASSERT_TRUE(flat.has_value());
+    EXPECT_TRUE(unchecked_flat.empty());
+}
+
+TEST_F(FileSearchTest, should_say_so_when_the_folder_to_search_will_not_open) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root opens everything";
+    const auto closed = test_dir_ / "closed";
+    stdfs::create_directories(closed);
+    stdfs::permissions(closed, stdfs::perms::none);
+    const auto result = file_search_.search(closed.string(), make_filter("*"));
+    stdfs::permissions(closed, stdfs::perms::owner_all);
+
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, common::ErrorCode::PermissionDenied);
+}
+
+// ---------------------------------------------------------------------------
+// A regular expression reads letters, not bytes
+// ---------------------------------------------------------------------------
+
+TEST_F(FileSearchTest, should_understand_russian_letters_in_a_regex) {
+    create_file_with_content(test_dir_ / "отчёт.txt", "a");
+    create_file_with_content(test_dir_ / "дом.txt", "b");
+    create_file_with_content(test_dir_ / "memo.txt", "c");
+
+    const auto found = [this](const char* pattern) {
+        auto filter = make_filter(pattern);
+        filter.use_regex = true;
+        const auto result = file_search_.search(test_dir_.string(), filter);
+        EXPECT_TRUE(result.has_value()) << pattern;
+        return result.has_value() ? names_from_results(result.value())
+                                  : std::vector<std::string>{};
+    };
+    EXPECT_EQ(found(R"(^[а-яё]+\.txt$)"), (std::vector<std::string>{"дом.txt", "отчёт.txt"}));
+    EXPECT_EQ(found(R"(^.{3}\.txt$)"), (std::vector<std::string>{"дом.txt"}));
+    EXPECT_EQ(found(R"(^\w+\.txt$)"),
+              (std::vector<std::string>{"memo.txt", "дом.txt", "отчёт.txt"}));
+}
+
+// The mask next to it does not tell capitals from small letters, and neither does the disk.
+TEST_F(FileSearchTest, should_ignore_case_in_a_regex_the_way_a_mask_does) {
+    create_file_with_content(test_dir_ / "Отчёт.txt", "a");
+    create_file_with_content(test_dir_ / "Report.txt", "b");
+
+    auto filter = make_filter("^(отчёт|REPORT)");
+    filter.use_regex = true;
+    const auto result = file_search_.search(test_dir_.string(), filter);
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(names_from_results(result.value()),
+              (std::vector<std::string>{"Report.txt", "Отчёт.txt"}));
+}
+
+TEST_F(FileSearchTest, should_survive_a_regex_that_takes_forever) {
+    const std::string endless(40, 'a');
+    create_file_with_content(test_dir_ / endless, "a");
+    create_file_with_content(test_dir_ / "aab", "b");
+
+    auto filter = make_filter("^(a+)+b$");
+    filter.use_regex = true;
+    const auto result = file_search_.search(test_dir_.string(), filter);
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(names_from_results(result.value()), (std::vector<std::string>{"aab"}));
+    EXPECT_EQ(file_search_.unchecked(), (std::vector<stdfs::path>{test_dir_ / endless}));
+}
+
+// ---------------------------------------------------------------------------
+// Size is a question about files
+// ---------------------------------------------------------------------------
+
+TEST_F(FileSearchTest, should_leave_folders_out_when_a_size_is_asked) {
+    stdfs::create_directories(test_dir_ / "empty folder");
+    create_file_with_size(test_dir_ / "small.bin", 10);
+    create_file_with_size(test_dir_ / "big.bin", 5000);
+
+    auto from = make_filter("*");
+    from.min_size = 1000;
+    const auto big = file_search_.search(test_dir_.string(), from);
+    ASSERT_TRUE(big.has_value());
+    EXPECT_EQ(names_from_results(big.value()), (std::vector<std::string>{"big.bin"}));
+
+    auto to = make_filter("*");
+    to.max_size = 1000;
+    const auto small = file_search_.search(test_dir_.string(), to);
+    ASSERT_TRUE(small.has_value());
+    EXPECT_EQ(names_from_results(small.value()), (std::vector<std::string>{"small.bin"}));
+
+    const auto all = file_search_.search(test_dir_.string(), make_filter("*"));
+    ASSERT_TRUE(all.has_value());
+    EXPECT_EQ(all.value().size(), static_cast<std::size_t>(3));
+}
+
+// ---------------------------------------------------------------------------
+// "Skip" reads names the way the mask does
+// ---------------------------------------------------------------------------
+
+TEST(ExclusionsTest, should_skip_russian_names_whatever_their_case_and_form) {
+    const std::string decomposed = "и\xCC\x86од.txt";   // "йод.txt" the way Finder writes it
+    EXPECT_TRUE(search::is_excluded(decomposed, {"йод*"}));
+    EXPECT_TRUE(search::is_excluded("Черновики", {"черновики"}));
+    EXPECT_TRUE(search::is_excluded("[old]", {"[old]"}));
+    EXPECT_FALSE(search::is_excluded("d", {"[old]"}));
 }

@@ -87,9 +87,11 @@ enum FileTypeOption: Int, CaseIterable {
 
 @MainActor
 final class AdvancedSearchViewModel: ObservableObject {
+    /// The question of "by name" and Spotlight: which names to find. It used to double as the
+    /// name filter of the other two tabs — a word looked for by name then went on silently
+    /// choosing the files a text was looked for in, and nothing was found.
     @Published var pattern: String = "*"
-    /// Text to find INSIDE files — used only in "by content" mode. The top `pattern` field
-    /// stays the file-NAME mask (which files to look in); this is what to find within them.
+    /// Text to find INSIDE files, in "by content" and Spotlight.
     @Published var contentQuery: String = ""
     /// Read pictures, scans and PDFs as well when searching by content. Off by default: it is
     /// the one part of a search that costs a fraction of a second PER FILE, and nobody should
@@ -100,6 +102,13 @@ final class AdvancedSearchViewModel: ObservableObject {
     @Published var caseSensitive: Bool = false
     /// Set when the picture search stopped at its own limit rather than at the end of the folder.
     @Published var pictureLimitReached = false
+    /// Which files the search looks at in "by content" and "duplicates" — a filter there, with a
+    /// field of its own under "Filters".
+    @Published var nameMask: String = "*"
+    /// What the last search passed by without an answer — see `CoreBridgeService.uncheckedPaths`.
+    @Published var unchecked: [String] = []
+    /// The active panel shows a server: the search has nothing to look at there.
+    @Published var panelIsOnServer: Bool = false
     @Published var rootPath: String = ""
     @Published var useRegex: Bool = false
     @Published var recursive: Bool = true
@@ -127,7 +136,8 @@ final class AdvancedSearchViewModel: ObservableObject {
         }
     }
 
-    /// The folders the two panels show — for the quick places next to "Where".
+    /// The folders of this Mac the two panels show — for the quick places next to "Where".
+    /// Empty when a panel shows something else (a server, the Trash).
     var panelPath: String = ""
     var otherPanelPath: String = ""
     /// Where the recent places are kept; the tests hand in their own.
@@ -244,14 +254,7 @@ final class AdvancedSearchViewModel: ObservableObject {
     /// True when any component of the path is excluded — the sieve for Spotlight, which does
     /// its own walking inside the index and cannot be told to skip a folder.
     nonisolated static func pathIsExcluded(_ path: String, patterns: [String]) -> Bool {
-        guard !patterns.isEmpty else { return false }
-        // Only the leading "/" is dropped, and only when it IS the root: dropping the first
-        // component outright ate the first folder of every relative path, which is exactly the
-        // name that had to be matched.
-        let components = (path as NSString).pathComponents.filter { $0 != "/" }
-        return components.contains { component in
-            patterns.contains { fnmatch($0, component, FNM_CASEFOLD) == 0 }
-        }
+        SearchExclusions.sieve(patterns)(path)
     }
 
     private func publish(results hits: [SearchHit], total: Int) {
@@ -302,6 +305,9 @@ final class AdvancedSearchViewModel: ObservableObject {
 
     private let service = CoreBridgeService()
     private var activeSearchService: CoreBridgeService?
+    /// Which search is the latest. A stopped one goes on for a while and still hands over what it
+    /// had: good for the list as long as nothing newer was asked, and never good after that.
+    private var searchNumber = 0
     private var spotlight: SpotlightSearchService?
     var onNavigateToFile: ((String) -> Void)?
     /// The folder "Go to" last took the panel to. While the panel still stands there, reopening
@@ -405,7 +411,7 @@ final class AdvancedSearchViewModel: ObservableObject {
         let maskIsFilter = searchMode == .byContent || searchMode == .duplicates
         let hasFolders = searchMode == .byName || searchMode == .spotlight
         return SearchFilterState(
-            nameMask: maskIsFilter ? pattern : "",
+            nameMask: maskIsFilter ? nameMask : "",
             exclude: excludeSpec,
             minSize: minSizeValue, maxSize: maxSizeValue, unit: sizeUnit,
             type: hasFolders ? fileType : .all,
@@ -413,13 +419,21 @@ final class AdvancedSearchViewModel: ObservableObject {
     }
 
     /// Clear the conditions of THIS search. "Skip" stays: it is a standing habit, typed once.
-    /// The mask is cleared only where it is a filter — by name it is the question itself.
+    /// The mask goes only where it is shown as one of them.
     func resetFilters() {
-        if searchMode == .byContent || searchMode == .duplicates { pattern = "*" }
+        if searchMode == .byContent || searchMode == .duplicates { nameMask = "*" }
         minSizeValue = ""
         maxSizeValue = ""
         fileType = .all
         datePreset = .any
+    }
+
+    /// "Folders" and a size at once: the answer is empty by nature, and the form has to say so.
+    var sizeRulesOutFolders: Bool {
+        let state = filterState
+        return state.type == .dirsOnly
+            && (SearchSize.bytes(state.minSize, unit: state.unit) > 0
+                || SearchSize.bytes(state.maxSize, unit: state.unit) > 0)
     }
 
     /// The date limits the engines get — whole days, or none.
@@ -467,6 +481,7 @@ final class AdvancedSearchViewModel: ObservableObject {
             SearchHistory.remember(contentQuery, kind: .text, in: placesDefaults)
         }
         isSearching = true
+        searchNumber += 1
         errorMessage = nil
         results = []
         duplicateResults = []
@@ -474,6 +489,7 @@ final class AdvancedSearchViewModel: ObservableObject {
         // an empty list, with "Delete" still lit, pointed at a row nobody could see.
         selectedResults = []
         pictureLimitReached = false
+        unchecked = []
         resultsRevision += 1
         currentScanPath = ""
         spotlightTruncated = false
@@ -486,8 +502,10 @@ final class AdvancedSearchViewModel: ObservableObject {
             return
         }
 
+        let number = searchNumber
         let root = rootPath
-        let pat = pattern
+        // By name the mask is the question; in the other two it is a filter of its own.
+        let pat = searchMode == .byName ? pattern : nameMask
         let regex = useRegex
         let rec = recursive
         let hidden = includeHidden
@@ -551,15 +569,18 @@ final class AdvancedSearchViewModel: ObservableObject {
                     let capped = Self.capped(hits)
                     // Put in order here, off the main thread, before the list is shown.
                     let ordered = SearchSort.sorted(capped.hits, by: orderKey, ascending: orderAscending)
+                    let unchecked = bgService.uncheckedPaths
                     DispatchQueue.main.async {
-                        self?.publish(results: ordered, total: capped.total)
-                        self?.isSearching = false
-                        self?.currentScanPath = ""
-                        self?.calculateFolderSizes()
+                        guard let self, self.searchNumber == number else { return }
+                        self.publish(results: ordered, total: capped.total)
+                        self.unchecked = unchecked
+                        self.isSearching = false
+                        self.currentScanPath = ""
+                        self.calculateFolderSizes()
                     }
 
                 case .byContent:
-                    // Find the content text inside the files whose NAME matches the top mask
+                    // Find the content text inside the files whose NAME matches the mask
                     // ("*" / empty = every file). The mask goes down to the engine, which
                     // then does not open the other files at all.
                     let hits = try bgService.searchContent(
@@ -572,16 +593,15 @@ final class AdvancedSearchViewModel: ObservableObject {
                     )
                     let capped = Self.capped(hits)
                     let ordered = SearchSort.sorted(capped.hits, by: orderKey, ascending: orderAscending)
+                    let unchecked = bgService.uncheckedPaths
                     DispatchQueue.main.async {
-                        self?.publish(results: ordered, total: capped.total)
+                        guard let self, self.searchNumber == number else { return }
+                        self.publish(results: ordered, total: capped.total)
+                        self.unchecked = unchecked
                         // Text files answer at once; pictures take a moment each, so they are
                         // added afterwards rather than making the whole search wait for them.
-                        if alsoPictures {
-                            self?.currentScanPath = ""
-                        } else {
-                            self?.isSearching = false
-                            self?.currentScanPath = ""
-                        }
+                        self.currentScanPath = ""
+                        if !alsoPictures { self.isSearching = false }
                     }
                     guard alsoPictures else { break }
                     let found = TextRecognitionService.search(
@@ -609,9 +629,10 @@ final class AdvancedSearchViewModel: ObservableObject {
                     let keptByName = Self.filterHitsByName(pictureHits, namePattern: pat)
                         .filter { limits.allows(path: $0.path) }
                     DispatchQueue.main.async {
-                        self?.appendPictureHits(keptByName, reachedLimit: found.reachedLimit)
-                        self?.isSearching = false
-                        self?.currentScanPath = ""
+                        guard let self, self.searchNumber == number else { return }
+                        self.appendPictureHits(keptByName, reachedLimit: found.reachedLimit)
+                        self.isSearching = false
+                        self.currentScanPath = ""
                     }
 
                 case .duplicates:
@@ -622,20 +643,24 @@ final class AdvancedSearchViewModel: ObservableObject {
                         excludePatterns: excludes,
                         onScanDir: onScanDir
                     )
-                    // The query FILTERS the duplicates by file name ("*" / empty = all):
+                    // The mask FILTERS the duplicates by file name ("*" / empty = all):
                     // the user asks "find duplicates of THIS file", not a full dump.
                     let capped = Self.capped(Self.filterDuplicateGroups(groups, namePattern: pat))
+                    let unchecked = bgService.uncheckedPaths
                     DispatchQueue.main.async {
-                        self?.publish(duplicates: capped.groups, total: capped.total)
-                        self?.isSearching = false
-                        self?.currentScanPath = ""
+                        guard let self, self.searchNumber == number else { return }
+                        self.publish(duplicates: capped.groups, total: capped.total)
+                        self.unchecked = unchecked
+                        self.isSearching = false
+                        self.currentScanPath = ""
                     }
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self?.errorMessage = SearchErrorText.text(for: error)
-                    self?.isSearching = false
-                    self?.currentScanPath = ""
+                    guard let self, self.searchNumber == number else { return }
+                    self.errorMessage = SearchErrorText.text(for: error)
+                    self.isSearching = false
+                    self.currentScanPath = ""
                 }
             }
         }
@@ -694,9 +719,8 @@ final class AdvancedSearchViewModel: ObservableObject {
                     self.currentScanPath = ""
                     switch result {
                     case .success(let outcome):
-                        let kept = excludes.isEmpty ? outcome.hits : outcome.hits.filter {
-                            !Self.pathIsExcluded($0.path, patterns: excludes)
-                        }
+                        let excluded = SearchExclusions.sieve(excludes)
+                        let kept = outcome.hits.filter { !excluded($0.path) }
                         let capped = Self.capped(kept)
                         self.publish(results: SearchSort.sorted(capped.hits, by: self.sortKey,
                                                                 ascending: self.sortAscending),
@@ -921,6 +945,15 @@ struct AdvancedSearchContentView: View {
                     .font(.system(size: 11))
                     .foregroundColor(.orange)
             }
+            // Nor may a folder that would not open pass for a folder with nothing in it.
+            if let note = SearchUncheckedNote.text(vm.unchecked) {
+                Text(note)
+                    .font(.system(size: 11))
+                    .foregroundColor(.orange)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .help(SearchUncheckedNote.tip(vm.unchecked))
+            }
             if let err = vm.errorMessage {
                 Text(err).foregroundColor(.red).font(.system(size: 11)).lineLimit(1)
             }
@@ -1049,6 +1082,7 @@ struct AdvancedSearchContentView: View {
             FCXLFormCard {
                 questionRows
                 whereRow
+                if vm.panelIsOnServer { hintRow(L("search.where.server")) }
                 scopeRow
             }
             FCXLFormCard {
@@ -1332,7 +1366,7 @@ struct AdvancedSearchContentView: View {
         if vm.searchMode == .byContent || vm.searchMode == .duplicates {
             FCXLFormRow(label: L("search.filters.mask")) {
                 FCXLDialogTextField(
-                    text: $vm.pattern,
+                    text: $vm.nameMask,
                     placeholder: L("search.name.placeholder"),
                     onSubmit: { vm.search() },
                     onCancel: { AdvancedSearchPanelController.shared.close() }
@@ -1375,6 +1409,7 @@ struct AdvancedSearchContentView: View {
                     .frame(width: 300)
                 Spacer()
             }
+            if vm.sizeRulesOutFolders { hintRow(L("search.size.noFolders")) }
         }
 
         FCXLFormRow(label: L("search.date"), showDivider: false) {
@@ -1616,17 +1651,25 @@ final class AdvancedSearchPanelController {
         return NSSize(width: preferredSize.width, height: height)
     }
 
-    /// Where the window will search when it opens: the folder the active panel shows.
+    /// Where the window will search when it opens: the folder the active panel shows — or, when
+    /// it shows no folder of this Mac (a server, the Trash, the Shelf), the other panel's, else
+    /// the last one searched, else home. The path of a server used to go into the field as it
+    /// was, and the search looked for it on this Mac.
     ///
     /// The field used to keep the previous search's folder, so F9 in a new place searched the
     /// old one. One case keeps the old root on purpose: the panel stands exactly where
     /// "Go to" took it. The window is then being reopened to walk the same results or to
     /// refine the same search, and pointing it at the subfolder of one find would quietly
     /// narrow that search.
-    nonisolated static func rootOnOpen(panelPath: String,
+    nonisolated static func rootOnOpen(panelFolder: String?,
+                                       otherFolder: String? = nil,
                                        previousRoot: String?,
                                        visitedFromResults: String?) -> String {
-        guard let previousRoot, !previousRoot.isEmpty else { return panelPath }
+        let previousRoot = previousRoot.flatMap { $0.isEmpty ? nil : $0 }
+        guard let panelPath = panelFolder else {
+            return otherFolder ?? previousRoot ?? NSHomeDirectory()
+        }
+        guard let previousRoot else { return panelPath }
         if let visited = visitedFromResults,
            (visited as NSString).standardizingPath == (panelPath as NSString).standardizingPath {
             return previousRoot
@@ -1639,8 +1682,9 @@ final class AdvancedSearchPanelController {
 
     static let shared = AdvancedSearchPanelController()
 
-    func show(rootPath: String,
-              otherPanelPath: String = "",
+    func show(panelFolder: String?,
+              otherPanelFolder: String?,
+              panelIsOnServer: Bool,
               onNavigate: @escaping (String) -> Void,
               onTransfer: @escaping ([String], Bool) -> Void,
               onEdit: @escaping (String) -> Void,
@@ -1655,15 +1699,17 @@ final class AdvancedSearchPanelController {
         // mode, results, selection) survives close/reopen and lives until the next search
         // replaces it. WHERE to search does not: it follows the panel — see rootOnOpen.
         let viewModel = vm ?? AdvancedSearchViewModel()
-        let root = Self.rootOnOpen(panelPath: rootPath,
+        let root = Self.rootOnOpen(panelFolder: panelFolder,
+                                   otherFolder: otherPanelFolder,
                                    previousRoot: vm == nil ? nil : viewModel.rootPath,
                                    visitedFromResults: viewModel.visitedFromResults)
         if root != viewModel.rootPath {
             viewModel.rootPath = root
             viewModel.visitedFromResults = nil
         }
-        viewModel.panelPath = rootPath
-        viewModel.otherPanelPath = otherPanelPath
+        viewModel.panelPath = panelFolder ?? ""
+        viewModel.otherPanelPath = otherPanelFolder ?? ""
+        viewModel.panelIsOnServer = panelIsOnServer
         // Callbacks always point at the CURRENT panels, so refresh them every open.
         viewModel.onNavigateToFile = onNavigate
         viewModel.onTransfer = onTransfer

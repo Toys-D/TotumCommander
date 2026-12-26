@@ -57,7 +57,11 @@ public:
     /// The older, positional form: every option not named here keeps its default.
     [[nodiscard]] auto search(std::string_view root_path, std::string_view pattern, bool use_regex = false, bool recursive = true, const std::vector<std::string>& exclude_patterns = {}, ContentResultCallback on_found = nullptr, ScanProgressCallback on_scan_dir = nullptr) -> common::Result<std::vector<ContentMatch>>;
     void cancel();
+    /// What the last search passed by without an answer: folders that would not open and files
+    /// with a line the expression ran out of time on. See FileSearch::unchecked.
+    [[nodiscard]] auto unchecked() const -> const std::vector<std::filesystem::path>& { return unchecked_; }
 private:
     bool cancelled_ = false;
+    std::vector<std::filesystem::path> unchecked_;
 };
 } // namespace fcxl::search

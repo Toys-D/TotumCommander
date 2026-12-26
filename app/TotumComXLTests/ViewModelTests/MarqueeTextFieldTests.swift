@@ -130,4 +130,46 @@ final class MarqueeTextFieldTests: XCTestCase {
         field.attributedStringValue = name
         XCTAssertEqual(field.stringValue, name.string)
     }
+
+    // MARK: - Подпапка перед именем (⌃B, находки в панели)
+
+    private func path(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)])
+    }
+
+    /// Не влезло — укорачивается подпапка, с начала; само имя остаётся целым.
+    func test_неВлезло_укорачиваетсяПодпапкаАНеИмя() {
+        let whole = path("договоры/2026/отчёт")
+        let width = path("…2026/отчёт").size().width + 2
+        let shown = MarqueeTextField.truncatedToFit(whole, width: width, folderLength: 14).string
+        XCTAssertTrue(shown.hasPrefix("…"), shown)
+        XCTAssertTrue(shown.hasSuffix("/отчёт"), "имя целиком: \(shown)")
+        XCTAssertLessThanOrEqual(path(shown).size().width, width)
+    }
+
+    /// Места нет и на имя — подпапки не видно, а имя кончается многоточием, как обычно.
+    func test_неВлезлоИИмя_имяСНачала() {
+        let whole = path("письма/очень длинное имя файла")
+        let shown = MarqueeTextField.truncatedToFit(whole, width: path("очень длин…").size().width + 1,
+                                                    folderLength: 7).string
+        XCTAssertTrue(shown.hasPrefix("очень"), shown)
+        XCTAssertTrue(shown.hasSuffix("…"), shown)
+    }
+
+    /// Папки показано столько, сколько влезает: ещё один её знак — и строка не поместилась бы.
+    func test_подпапкиПоказаноСколькоВлезает() {
+        let folder = "проекты/2026/договоры/аренда/", whole = path(folder + "акт")
+        for width in stride(from: path("…/акт").size().width + 1, to: whole.size().width - 1, by: 7) {
+            let shown = MarqueeTextField.truncatedToFit(whole, width: width, folderLength: (folder as NSString).length).string
+            XCTAssertLessThanOrEqual(path(shown).size().width, width)
+            XCTAssertTrue(shown.hasSuffix("/акт"), shown)
+            let one = "…" + String((folder + "акт").suffix(shown.count))
+            XCTAssertGreaterThan(path(one).size().width, width, "можно было показать больше: \(shown)")
+        }
+    }
+
+    func test_влезло_какЕсть() {
+        let whole = path("письма/отчёт")
+        XCTAssertEqual(MarqueeTextField.truncatedToFit(whole, width: 500, folderLength: 7).string, "письма/отчёт")
+    }
 }

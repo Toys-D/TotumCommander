@@ -14,6 +14,10 @@ import ApplicationServices
 ///
 /// Берутся только F-клавиши, которые сейчас назначены командам (пункты меню, KeyBindings), и
 /// только без ⌘ и ⌃: с ними — сочетания самой системы (⌘F5 — VoiceOver, ⌃F2 — строка меню).
+///
+/// В режиме Fn (кнопка в нижней строке, у выдвижной панели — внизу туннеля) забираются ещё и ⌘ с цифрой, на которых есть команда, —
+/// виды списка ⌘1…⌘3. Многие вешают на них «Переключиться на рабочий стол N», и тогда macOS
+/// забирает нажатие раньше меню. Fn выключен — рабочие столы переключаются как раньше.
 /// Нужно разрешение «Универсальный доступ»; без него всё как раньше.
 @MainActor
 final class FKeyCapture {
@@ -41,7 +45,7 @@ final class FKeyCapture {
     private var source: CFRunLoopSource?
     private var observers: [NSObjectProtocol] = []
 
-    init(isWanted: @escaping @MainActor (Int64, CGEventFlags) -> Bool = { FKeyCapture.isBoundFKey(code: $0, flags: $1) },
+    init(isWanted: @escaping @MainActor (Int64, CGEventFlags) -> Bool = { FKeyCapture.isOurs(code: $0, flags: $1) },
          isActive: @escaping @MainActor () -> Bool = { NSApp.isActive },
          deliver: @escaping @MainActor (CGEvent) -> Void = { FKeyCapture.deliverToApp($0) }) {
         self.isWanted = isWanted
@@ -129,10 +133,29 @@ final class FKeyCapture {
 
     // MARK: - Какие нажатия наши
 
+    static func isOurs(code: Int64, flags: CGEventFlags) -> Bool {
+        // Выдвижная панель может остаться впереди спрятанной: нажимать тогда не во что.
+        if AppMode.isDrawer, NSApp.keyWindow == nil { return false }
+        return isBoundFKey(code: code, flags: flags)
+            || isBoundDigit(code: code, flags: flags, fnMode: FKeyModeManager.shared.isEnabled, menu: NSApp.mainMenu)
+    }
+
     /// F-клавиша без ⌘ и ⌃, назначенная сейчас какой-нибудь команде этой программы.
     static func isBoundFKey(code: Int64, flags: CGEventFlags) -> Bool {
         guard let combo = combo(code: code, flags: flags) else { return false }
         return boundFunctionCombos(in: NSApp.mainMenu).contains(combo)
+    }
+
+    /// Коды цифр верхнего ряда — по ним же macOS узнаёт сочетания рабочих столов.
+    nonisolated static let digitKeyNumbers: [Int64: Int] = [
+        18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9, 29: 0,
+    ]
+
+    /// ⌘ с цифрой — ровно ⌘, без ⇧, ⌥ и ⌃ (⇧⌘3 — снимок экрана) — назначенная сейчас команде.
+    static func isBoundDigit(code: Int64, flags: CGEventFlags, fnMode: Bool, menu: NSMenu?) -> Bool {
+        guard fnMode, let digit = digitKeyNumbers[code], flags.contains(.maskCommand),
+              flags.isDisjoint(with: [.maskShift, .maskAlternate, .maskControl]) else { return false }
+        return boundCombos(in: menu).contains(KeyCombo(key: String(digit), modifiers: .command))
     }
 
     /// Нажатие как сочетание меню; nil — не F-клавиша или с ⌘/⌃.
@@ -147,12 +170,14 @@ final class FKeyCapture {
 
     /// F-сочетания пунктов меню — те, что сейчас на них лежат (KeyBindings кладёт туда и свои).
     static func boundFunctionCombos(in menu: NSMenu?) -> Set<KeyCombo> {
+        boundCombos(in: menu).filter { KeyCombo.functionKeys[$0.key] != nil }
+    }
+
+    private static func boundCombos(in menu: NSMenu?) -> Set<KeyCombo> {
         var found: Set<KeyCombo> = []
         func walk(_ menu: NSMenu) {
             for item in menu.items {
-                if let combo = KeyCombo(item: item), KeyCombo.functionKeys[combo.key] != nil {
-                    found.insert(combo)
-                }
+                if let combo = KeyCombo(item: item) { found.insert(combo) }
                 if let sub = item.submenu { walk(sub) }
             }
         }

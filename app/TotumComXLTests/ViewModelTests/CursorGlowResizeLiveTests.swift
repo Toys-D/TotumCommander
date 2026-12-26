@@ -46,6 +46,9 @@ final class CursorGlowResizeLiveTests: XCTestCase {
         window.contentViewController = split
         split.loadViewIfNeeded()
         window.setContentSize(NSSize(width: 800, height: 600))
+        // Курсор ставят на строку прочитанной папки: пока её нет, он остаётся на «..».
+        let limit = Date().addingTimeInterval(10)
+        while Date() < limit, models.contains(where: { $0.items.count <= 60 }) { settle(0.05) }
         settle()
     }
 
@@ -91,6 +94,7 @@ final class CursorGlowResizeLiveTests: XCTestCase {
         settle()
         models[0].setCursor(index: index)
         settle()
+        XCTAssertEqual(models[0].cursorIndex, index, "курсор не встал — дальше проверять нечего")
         let list = try XCTUnwrap(find(type, in: split.leftPanelVC.view), "список не найден")
         let before = list.frameForItem(at: index)
         check(glow(list), cell: before, flipped: list.isFlipped, "до растягивания свечение под курсором")

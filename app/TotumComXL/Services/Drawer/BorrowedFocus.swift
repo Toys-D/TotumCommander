@@ -11,7 +11,7 @@ import AppKit
 struct FocusLedger {
     enum Holder { case drawer, settings }
 
-    private var holders: Set<Holder> = []
+    private(set) var holders: Set<Holder> = []
     /// Программу вывели вперёд сами (а не застали её там).
     private var took = false
     /// Пока держали, сменился рабочий стол: прежняя программа могла остаться на другом.
@@ -46,6 +46,9 @@ final class BorrowedFocus {
     private var ledger = FocusLedger()
     /// Программа, где был фокус до нас.
     private var owner: NSRunningApplication?
+
+    /// Панель или её настройки на экране.
+    var isHeld: Bool { !ledger.holders.isEmpty }
 
     func take(_ holder: FocusLedger.Holder) {
         guard ledger.take(holder, frontmost: DrawerController.isFrontmost) else { return }

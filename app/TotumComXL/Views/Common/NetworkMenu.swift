@@ -28,11 +28,14 @@ enum NetworkMenu {
     /// - onFTPDisk: the saved-connections manager — servers (FTP/SFTP/WebDAV) AND clouds:
     ///   a new cloud or one more account of it is added there, so the item names both.
     /// - clouds: облака по аккаунтам — см. `CloudPlaces.menu`.
+    /// - otherClouds: Mega, Koofr и прочие из «Другого облака…» — см. `CloudPlaces.otherClouds`.
     static func build(onLocalNetwork: (() -> Void)?,
                       onConnectNetworkDrive: (() -> Void)?,
                       onFTPDisk: (() -> Void)?,
                       clouds: [(provider: CloudProvider, entry: CloudMenuEntry)] = [],
-                      onCloud: ((CloudProvider, CloudMenuAction) -> Void)? = nil) -> NSMenu {
+                      otherClouds: [OtherCloudEntry] = [],
+                      onCloud: ((CloudProvider, CloudMenuAction) -> Void)? = nil,
+                      onOtherCloud: ((CloudAccount) -> Void)? = nil) -> NSMenu {
         let menu = NSMenu()
         // "Computers on the network" — deliberately NOT a wifi glyph, which described the
         // transport (a wired machine appears here just the same).
@@ -42,7 +45,7 @@ enum NetworkMenu {
                            id: "network.connectDrive") { onConnectNetworkDrive?() }
         menu.addStyledItem(title: L("network.ftpDisk"), symbolName: "externaldrive.connected.to.line.below",
                            id: "network.ftpDisk") { onFTPDisk?() }
-        if !clouds.isEmpty {
+        if !clouds.isEmpty || !otherClouds.isEmpty {
             menu.addItem(.separator())
             for (provider, entry) in clouds {
                 let id = "cloud." + provider.title
@@ -77,6 +80,23 @@ enum NetworkMenu {
                 // Фирменный логотип вместо системного значка — своими цветами, не шаблон.
                 if let logo = provider.logo { menu.items.last?.image = logo }
             }
+        }
+        for (row, cloud) in otherClouds.enumerated() {
+            let id = "cloud.other.\(row)"
+            if cloud.accounts.count == 1, let account = cloud.accounts.first {
+                menu.addStyledItem(title: cloud.title, symbolName: cloud.icon, id: id) { onOtherCloud?(account) }
+                continue
+            }
+            let parent = NSMenuItem(title: cloud.title, action: nil, keyEquivalent: "")
+            parent.identifier = NSUserInterfaceItemIdentifier(id)
+            parent.image = NSImage(systemSymbolName: cloud.icon, accessibilityDescription: nil)
+            let list = NSMenu()
+            for (n, account) in cloud.accounts.enumerated() {
+                list.addStyledItem(title: account.title, symbolName: cloud.icon,
+                                   id: id + ".account.\(n)") { onOtherCloud?(account) }
+            }
+            parent.submenu = list
+            menu.addItem(parent)
         }
         return menu
     }

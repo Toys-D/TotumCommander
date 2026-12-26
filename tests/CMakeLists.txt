@@ -9,6 +9,7 @@ set(TEST_SOURCES
     filesystem/volume_info_test.cpp
     filesystem/attributes_test.cpp
     filesystem/symlinks_test.cpp
+    filesystem/tree_walk_test.cpp
     search/file_search_test.cpp
     search/content_search_test.cpp
     search/duplicate_finder_test.cpp

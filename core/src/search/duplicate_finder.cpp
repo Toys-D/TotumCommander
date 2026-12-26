@@ -1,5 +1,6 @@
 #include "fcxl/search/duplicate_finder.h"
 
+#include "fcxl/filesystem/tree_walk.h"
 #include "fcxl/search/exclusions.h"
 
 #include <algorithm>
@@ -86,38 +87,34 @@ auto hash_files_parallel(const std::vector<std::filesystem::path>& paths,
     return result;
 }
 
-auto collect_files(const std::filesystem::path& root, const DuplicateOptions& options,
+/// The files to compare. @p walk stands at the root; what it could not open is left in it.
+auto collect_files(fs::TreeWalk& walk, const DuplicateOptions& options,
                    const ScanProgressCallback& on_scan_dir, bool& cancelled)
     -> std::vector<std::pair<std::filesystem::path, uint64_t>> {
     std::vector<std::pair<std::filesystem::path, uint64_t>> files;
-    std::error_code ec;
-    auto opts = std::filesystem::directory_options::skip_permission_denied;
-    std::filesystem::recursive_directory_iterator it(root, opts, ec);
-    if (ec) return files;
     // A file that has several names (hard links) is taken once: (device, inode) of those seen.
     std::set<std::pair<dev_t, ino_t>> seen_files;
-    for (; it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+    for (; !walk.at_end(); walk.next()) {
         if (cancelled) break;
-        if (ec) { ec.clear(); continue; }
 
-        const std::filesystem::path& path = it->path();
+        const std::filesystem::path& path = walk.entry().path();
         const std::string name = path.filename().string();
         std::error_code dir_ec;
-        const bool is_dir = it->is_directory(dir_ec) && !dir_ec;
+        const bool is_dir = walk.entry().is_directory(dir_ec) && !dir_ec;
 
         if (!options.recursive && is_dir) {
-            it.disable_recursion_pending();
+            walk.skip_children();
         }
         // This is where the excluded tree actually costs nothing: a duplicates run over a home
         // folder used to hash its way through every build cache in it.
         if (is_excluded(name, options.exclude_patterns)) {
-            if (is_dir) it.disable_recursion_pending();
+            if (is_dir) walk.skip_children();
             continue;
         }
         // Hidden places the same way: not entered, not compared.
         if (!options.include_hidden &&
             (is_hidden_name(name) || (is_dir && has_hidden_flag(path)))) {
-            if (is_dir) it.disable_recursion_pending();
+            if (is_dir) walk.skip_children();
             continue;
         }
         if (is_dir) {
@@ -204,7 +201,17 @@ auto DuplicateFinder::find(std::string_view root_path,
     }
 
     cancelled_ = false;
-    auto files = collect_files(root, options, on_scan_dir, cancelled_);
+    unchecked_.clear();
+    fs::TreeWalk walk(root, ec);
+    if (ec) {
+        const bool refused = ec == std::errc::permission_denied ||
+                             ec == std::errc::operation_not_permitted;
+        return common::Error::make(
+            refused ? common::ErrorCode::PermissionDenied : common::ErrorCode::IOError,
+            "Failed to iterate root path", root.string());
+    }
+    auto files = collect_files(walk, options, on_scan_dir, cancelled_);
+    unchecked_ = walk.unread();
     if (cancelled_) return std::vector<common::DuplicateGroup>{};
 
     std::vector<common::DuplicateGroup> results;

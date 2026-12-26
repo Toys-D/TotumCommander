@@ -13,17 +13,10 @@ struct FooterBar: View {
     var onDelete: () -> Void = {}
     var onSearch: () -> Void = {}
     var onTerminal: () -> Void = {}
-    var onTerminalBottom: () -> Void = {}
-    var onTerminalActive: () -> Void = {}
-    var onTerminalLeft: () -> Void = {}
-    var onTerminalRight: () -> Void = {}
-    /// Переключатель «Fn». У выдвижной панели его нет: режим клавиш F один на Mac, им
-    /// заведует главное окно.
-    var showsFnToggle: Bool = true
-
-    /// Есть ли «Fn» у окна этой роли.
-    static func fnToggleShown(for role: MainWindowRole) -> Bool { role != .drawer }
-    @AppStorage("terminalPlacement") private var terminalPlacement: String = "ask"
+    var onTerminalPlacement: (TerminalPlacement) -> Void = { _ in }
+    /// Одна ли панель у окна сейчас: у выдвижной это меняется на ходу.
+    var isSinglePanel: () -> Bool = { false }
+    @AppStorage(TerminalPlacement.defaultsKey) private var terminalPlacement: String = "ask"
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
     private var accent: Color { PanelAppearanceSettings.swiftUIColor(from: accentColorHex, fallback: .purple) }
     @State private var terminalAnchor = MenuAnchorBox()
@@ -31,7 +24,6 @@ struct FooterBar: View {
     var body: some View {
         HStack(spacing: 0) {
             // Fn mode toggle
-            if showsFnToggle {
             Button {
                 fKeyManager.toggle()
             } label: {
@@ -59,7 +51,6 @@ struct FooterBar: View {
             .help(fKeyManager.isEnabled ? L("fn.tooltip.on") : L("fn.tooltip.off"))
 
             divider
-            }
 
             footerButton("button.f2.rename", fallback: "F2 Rename", accessibilityKey: "accessibility.rename_file", action: onRename)
             divider
@@ -82,15 +73,7 @@ struct FooterBar: View {
             if terminalPlacement == "ask" {
                 // The program's own menu, above the button — the same window every menu uses.
                 Button {
-                    let menu = NSMenu()
-                    menu.addStyledItem(title: L("settings.terminalPlacement.bottom"),
-                                       symbolName: "rectangle.bottomhalf.inset.filled") { onTerminalBottom() }
-                    menu.addStyledItem(title: L("settings.terminalPlacement.activePanel"),
-                                       symbolName: "rectangle.inset.filled") { onTerminalActive() }
-                    menu.addStyledItem(title: L("settings.terminalPlacement.leftPanel"),
-                                       symbolName: "rectangle.lefthalf.inset.filled") { onTerminalLeft() }
-                    menu.addStyledItem(title: L("settings.terminalPlacement.rightPanel"),
-                                       symbolName: "rectangle.righthalf.inset.filled") { onTerminalRight() }
+                    let menu = TerminalPlacement.menu(singlePanel: isSinglePanel(), pick: onTerminalPlacement)
                     ContextPopupMenuController.shared.show(menu, anchoredTo: terminalAnchor.view, edge: .maxY)
                 } label: {
                     Image(systemName: "terminal")

@@ -167,17 +167,17 @@ final class SearchRootTests: XCTestCase {
 
     func test_первоеОткрытие_папкаПанели() {
         XCTAssertEqual(AdvancedSearchPanelController.rootOnOpen(
-            panelPath: "/Users/me/Documents", previousRoot: nil, visitedFromResults: nil),
+            panelFolder: "/Users/me/Documents", previousRoot: nil, visitedFromResults: nil),
                        "/Users/me/Documents")
     }
 
     func test_панельУшлаВДругуюПапку_ищемВНей() {
         // Раньше «Где» оставалось от прошлого поиска, и F9 в новой папке искал в старой.
         XCTAssertEqual(AdvancedSearchPanelController.rootOnOpen(
-            panelPath: "/Users/me/Music", previousRoot: "/Users/me/Documents",
+            panelFolder: "/Users/me/Music", previousRoot: "/Users/me/Documents",
             visitedFromResults: nil), "/Users/me/Music")
         XCTAssertEqual(AdvancedSearchPanelController.rootOnOpen(
-            panelPath: "/Users/me/Music", previousRoot: "/Users/me/Documents",
+            panelFolder: "/Users/me/Music", previousRoot: "/Users/me/Documents",
             visitedFromResults: "/Users/me/Documents/Договоры"), "/Users/me/Music")
     }
 
@@ -185,8 +185,21 @@ final class SearchRootTests: XCTestCase {
         // «Перейти» увело панель в папку находки. Открыли окно снова — чтобы идти по списку
         // дальше или уточнить запрос; искать при этом надо там же, где искали.
         XCTAssertEqual(AdvancedSearchPanelController.rootOnOpen(
-            panelPath: "/Users/me/Documents/Договоры/", previousRoot: "/Users/me/Documents",
+            panelFolder: "/Users/me/Documents/Договоры/", previousRoot: "/Users/me/Documents",
             visitedFromResults: "/Users/me/Documents/Договоры"), "/Users/me/Documents")
+    }
+
+    /// Панель на сервере: его путь на этом Mac не существует, и поиск отвечал «Такой папки нет».
+    func test_панельНаСервере_ищемВСоседней_илиГдеИскали_илиДома() {
+        XCTAssertEqual(AdvancedSearchPanelController.rootOnOpen(
+            panelFolder: nil, otherFolder: "/Users/me/Music",
+            previousRoot: "/Users/me/Documents", visitedFromResults: nil), "/Users/me/Music")
+        XCTAssertEqual(AdvancedSearchPanelController.rootOnOpen(
+            panelFolder: nil, otherFolder: nil,
+            previousRoot: "/Users/me/Documents", visitedFromResults: nil), "/Users/me/Documents")
+        XCTAssertEqual(AdvancedSearchPanelController.rootOnOpen(
+            panelFolder: nil, otherFolder: nil,
+            previousRoot: nil, visitedFromResults: nil), NSHomeDirectory())
     }
 
     @MainActor

@@ -188,6 +188,16 @@ enum CloudMenuEntry: Equatable {
     case systemSettings
 }
 
+/// Облако, добавленное через «Другое облако…» (Mega, Koofr), — строка меню сети. Своего
+/// поставщика в `CloudProvider` у него нет: ни программы, ни папки в CloudStorage, только
+/// подключения.
+struct OtherCloudEntry: Equatable {
+    let title: String
+    let icon: String
+    /// Подключения этой службы: одно открывается щелчком, несколько — списком.
+    let accounts: [CloudAccount]
+}
+
 /// Что выбрали в меню облаков.
 enum CloudMenuAction: Equatable {
     case open(CloudAccount)
@@ -297,6 +307,32 @@ enum CloudPlaces {
             default: return (provider, .accounts(accounts))
             }
         }
+    }
+
+    /// Облака из «Другого облака…» — те подключения, которых нет ни в одной строке `menu`:
+    /// их службы среди известных поставщиков не числятся. По строке на службу, в порядке
+    /// подключений. Название службы неизвестно — у каждого подключения своя строка с его
+    /// именем: одно ли это облако, не узнать.
+    static func otherClouds(connections: [RemoteConnection],
+                            title: (String) -> String? = { RcloneBackendCatalog.rememberedTitle(forType: $0) }
+    ) -> [OtherCloudEntry] {
+        var rows: [(service: String?, entry: OtherCloudEntry)] = []
+        for connection in connections where connection.proto == .rclone
+            && CloudAccountAdding.provider(forServiceType: connection.cloudService) == nil {
+            let account = CloudAccount(title: connection.label, source: .connection(id: connection.id))
+            guard let known = title(connection.cloudService) else {
+                rows.append((nil, OtherCloudEntry(title: connection.label, icon: connection.kindIcon, accounts: [account])))
+                continue
+            }
+            if let row = rows.firstIndex(where: { $0.service == connection.cloudService }) {
+                let entry = rows[row].entry
+                rows[row].entry = OtherCloudEntry(title: entry.title, icon: entry.icon, accounts: entry.accounts + [account])
+            } else {
+                rows.append((connection.cloudService,
+                             OtherCloudEntry(title: known, icon: connection.kindIcon, accounts: [account])))
+            }
+        }
+        return rows.map(\.entry)
     }
 
     /// Щелчок по облаку в меню: вернуть в полосу, запустить программу для входа, предложить

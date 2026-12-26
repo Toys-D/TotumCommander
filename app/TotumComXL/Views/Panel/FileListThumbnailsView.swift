@@ -1615,6 +1615,9 @@ final class ThumbnailItemView: NSView, DropRingCell {
     /// Имя в оформлении, ещё не разбитое на строки, и как оно разбито сейчас — и для какой
     /// ширины клетки: разбивка зависит от ширины, а её знает только layout.
     private var nameSource: NSAttributedString?
+    /// Подпапка файла в оформлении — второй строкой под именем («Ветвь», находки в панели).
+    private var folderSource: NSAttributedString?
+    private var displayedFolder: String?
     private var nameLayout: ThumbnailNameLines.Result?
     private var nameLaidOutSize: NSSize = .zero
     /// Подъём картинки под курсором — подложка растёт вместе с ней.
@@ -1759,7 +1762,7 @@ final class ThumbnailItemView: NSView, DropRingCell {
         nameLaidOutSize = bounds.size
         guard let source = nameSource else { return }
         let width = bounds.width > 0 ? bounds.width - 8 - 4 : 10_000
-        let result = ThumbnailNameLines.layout(source, width: width, maxLines: nameLineCount)
+        let result = ThumbnailNameLines.layout(source, folder: folderSource, width: width, maxLines: nameLineCount)
         nameLayout = result
         nameLabel.attributedStringValue = result.text
         needsDisplay = true
@@ -1961,6 +1964,9 @@ final class ThumbnailItemView: NSView, DropRingCell {
                 .replacingOccurrences(of: "\r", with: " ")
                 .replacingOccurrences(of: "\n", with: " ")
                 .replacingOccurrences(of: "\t", with: " ")
+            displayedFolder = item.branchFolder.map { OneLineText.of($0) }
+            // Длинный путь в строку под значком не влезает — целиком он в подсказке.
+            nameLabel.toolTip = displayedFolder == nil ? nil : item.branchPath
             displayedIsSymlink = item.isSymlink
             displayedIsHardlink = item.isHardlink
         displayedIsAlias = item.isAlias
@@ -2010,6 +2016,12 @@ final class ThumbnailItemView: NSView, DropRingCell {
         nameLabel.font = font
         // Строки — как в Finder (ThumbnailNameLines): по ширине клетки, до двух.
         nameSource = PanelAppearanceSettings.withLetterSpacing(text)
+        // Подпапка — мельче и бледнее имени того же цвета: видно и на плашке курсора.
+        folderSource = displayedFolder.map {
+            PanelAppearanceSettings.withLetterSpacing(NSAttributedString(string: $0, attributes: [
+                .font: NSFontManager.shared.convert(font, toSize: (font.pointSize * 0.85).rounded()),
+                .foregroundColor: resolvedColor.withAlphaComponent(0.7)]))
+        }
         applyNameLines()
         if liftAnimated {
             CursorLift.animateTextGrowth(of: nameLabel, ratio: liftRatio, centred: true)

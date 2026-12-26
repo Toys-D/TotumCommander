@@ -116,4 +116,13 @@ final class SameListingRereadTests: XCTestCase {
         XCTAssertTrue(can("/private" + home + "/x/y/z"), "не под папкой — на всякий случай да")
         XCTAssertTrue(PanelViewModel.eventCanChangeListing("/Users/кто/a/b", in: "/Users/кто/"), "косая в конце")
     }
+
+    /// Папка открыта по ссылке — событие называет настоящий путь.
+    func test_событиеВПапкеПоСсылке_узнаётся() {
+        let shown = { PanelViewModel.shownPath($0, in: "/tmp/а", real: "/private/tmp/а") }
+        XCTAssertEqual(shown("/private/tmp/а/б/в"), "/tmp/а/б/в")
+        XCTAssertEqual(shown("/private/tmp/а"), "/tmp/а")
+        XCTAssertEqual(shown("/private/tmp/аб/в"), "/private/tmp/аб/в", "соседняя папка")
+        XCTAssertEqual(PanelViewModel.shownPath("/x/y", in: "/x", real: "/x"), "/x/y")
+    }
 }

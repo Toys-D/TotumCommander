@@ -737,6 +737,13 @@ final class PanelViewModel: ObservableObject {
         return Self.freeSpacePath(currentPath: currentPath, remote: isActivelyRemote, archive: archive)
     }
 
+    /// Папка этого Mac, в которой стоит панель; nil — такой нет: сервер, облако, «Сеть»,
+    /// Корзина, полка. У архива это папка, где он лежит (у вложенного — где лежит внешний).
+    var localFolder: String? {
+        guard let place = freeSpacePath else { return nil }
+        return insideArchive ? (place as NSString).deletingLastPathComponent : place
+    }
+
     /// Облако и места без файловой системы (Корзина, «Сеть», полка) — без «Свободно».
     static func freeSpacePath(currentPath: String, remote: Bool, archive: String?) -> String? {
         if remote { return nil }
@@ -755,6 +762,17 @@ final class PanelViewModel: ObservableObject {
     private var directoryDetailsTask: Task<Void, Never>?
     private var folderSizeTask: Task<Void, Never>?
     private var folderSizeRequestID: UUID?
+    /// Папка, подпапки которой сейчас считаются.
+    private var folderSizeDestination: String?
+    /// Будильник: изменившиеся папки пересчитываются, когда отдохнут от прошлого обхода.
+    private var folderSizeRecheckTask: Task<Void, Never>?
+    /// Запомненные размеры и сам подсчёт — общие на все панели; проверки ставят свои.
+    var folderSizeCache = FolderSizeCache.shared
+    var folderSizeWalks = FolderSizeWalks.shared
+    /// «Авто-расчёт размеров папок» в настройках.
+    var folderSizesAutomatic: @Sendable () -> Bool = {
+        UserDefaults.standard.bool(forKey: "fcxl.calculateFolderSizes")
+    }
     private var directoryLoadRequestID: UUID? {
         // Новое чтение, вид корзины или полки, найденные файлы — прежнего чтения больше не
         // ждём. Ожидание нового чтения начинается следом, уже с его номером.
@@ -1491,6 +1509,7 @@ final class PanelViewModel: ObservableObject {
         archiveHoverPrewarmTask?.cancel()
         directoryDetailsTask?.cancel()
         folderSizeTask?.cancel()
+        folderSizeRecheckTask?.cancel()
         archiveLoadTasks.values.forEach { $0.task.cancel() }
         operationsService.cleanupArchivePreviewTemporaryDirectories()
     }
@@ -3105,9 +3124,8 @@ final class PanelViewModel: ObservableObject {
         // Remembered sizes appear the moment the listing does; the adaptive walker then quietly
         // re-verifies each one and corrects any that drifted. Local folders only — the cache
         // holds absolute local paths, and remote/archive listings have their own size semantics.
-        if !insideArchive, !insideRemote, !state.insideTrash,
-           UserDefaults.standard.bool(forKey: "fcxl.calculateFolderSizes") {
-            let cache = FolderSizeCache.shared
+        if !insideArchive, !insideRemote, !state.insideTrash, folderSizesAutomatic() {
+            let cache = folderSizeCache
             itemsToSort = itemsToSort.map { item in
                 guard item.isDirectory, item.name != "..", item.size == 0,
                       let remembered = cache.size(for: item.path) else { return item }
@@ -3164,8 +3182,7 @@ final class PanelViewModel: ObservableObject {
            preferredCursorPath == nil || preferredCursorPath == cursorItem?.path,
            Self.sameDisplayedList(sorted, allItems) {
             errorMessage = nil
-            if !currentPathIsSlowVolume,
-               UserDefaults.standard.bool(forKey: "fcxl.calculateFolderSizes") {
+            if !currentPathIsSlowVolume, folderSizesAutomatic() {
                 scheduleFolderSizeRefresh(for: destination)
             }
             restartFSWatcherIfNeeded(for: destination)
@@ -3213,8 +3230,7 @@ final class PanelViewModel: ObservableObject {
         errorMessage = nil
         saveCurrentPath()
         SwitchTrace.step("прогрев архивов", { scheduleArchivePrewarm(for: sorted) })
-        if !currentPathIsSlowVolume,
-           UserDefaults.standard.bool(forKey: "fcxl.calculateFolderSizes") {
+        if !currentPathIsSlowVolume, folderSizesAutomatic() {
             scheduleFolderSizeRefresh(for: destination)
         }
         restartFSWatcherIfNeeded(for: destination)
@@ -3239,6 +3255,19 @@ final class PanelViewModel: ObservableObject {
         let base = directory.hasSuffix("/") ? directory : directory + "/"
         guard path.hasPrefix(base) else { return true }
         return path.dropFirst(base.count).split(separator: "/").count <= 2
+    }
+
+    /// Путь события так, как папка названа в панели. Папка открыта по ссылке (/tmp, /var, своя
+    /// ссылка) — журнал диска называет её настоящим путём, и подпапки в событии было не узнать.
+    nonisolated static func shownPath(_ eventPath: String, in directory: String, real: String) -> String {
+        guard real != directory, eventPath == real || eventPath.hasPrefix(real + "/") else { return eventPath }
+        return directory + eventPath.dropFirst(real.count)
+    }
+
+    nonisolated private static func realPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     // MARK: - FSEvents Watcher
@@ -3271,15 +3300,33 @@ final class PanelViewModel: ObservableObject {
 
         let watcher = FCXLWatcherBridge()
         do {
-            try watcher.watchDirectory(directory) { [weak self] path, _ in
-                // Изменение внутри подпапки делает её размер неверным — запись снимается ДО
+            let sizes = folderSizeCache
+            let automatic = folderSizesAutomatic
+            let deepCheckPending = OSAllocatedUnfairLock(initialState: false)
+            let real = Self.realPath(directory)
+            try watcher.watchDirectory(directory) { [weak self] eventPath, _ in
+                let path = Self.shownPath(eventPath, in: directory, real: real)
+                // Изменение внутри подпапки делает её размер неточным — запись помечается ДО
                 // перечитки, чтобы обход после неё взял именно эту папку, а не все подряд.
-                FolderSizeCache.shared.invalidate(containing: path)
+                sizes.noteChange(inside: path)
                 // Глубже внука список не меняется, а там пишут постоянно: в домашней папке —
                 // ~/Library (Biome, кэши браузеров), десятки событий в секунду, и панель
-                // перечитывалась без конца. Нужна такая перечитка только размерам папок.
-                guard Self.eventCanChangeListing(path, in: directory)
-                        || UserDefaults.standard.bool(forKey: "fcxl.calculateFolderSizes") else { return }
+                // перечитывалась без конца. Размерам папок перечитка не нужна: им хватает
+                // пометки и одной проверки на всю пачку событий.
+                guard Self.eventCanChangeListing(path, in: directory) else {
+                    guard automatic(), deepCheckPending.withLock({ pending in
+                        defer { pending = true }
+                        return !pending
+                    }) else { return }
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        deepCheckPending.withLock { $0 = false }
+                        guard let self, self.watchedPath == directory, self.currentPath == directory,
+                              self.folderSizesAutomatic() else { return }
+                        self.scheduleFolderSizeRefresh(for: directory)
+                    }
+                    return
+                }
                 // Callback fires on background thread — debounce + dispatch to main
                 Task { @MainActor [weak self] in
                     self?.handleFSEvent()
@@ -3348,6 +3395,8 @@ final class PanelViewModel: ObservableObject {
     /// Pause FSEvents watching (call when app goes to background).
     func pauseFSWatcher() {
         stopFSWatcher()
+        folderSizeRecheckTask?.cancel()
+        folderSizeRecheckTask = nil
         forgetRememberedListingsOnFastVolumes()
     }
 
@@ -3370,19 +3419,37 @@ final class PanelViewModel: ObservableObject {
     }
 
     private func scheduleFolderSizeRefresh(for destination: String, fullSpeed: Bool = false) {
+        folderSizeRecheckTask?.cancel()
+        folderSizeRecheckTask = nil
+        // Подсчёт в этой папке уже идёт — не обрывать. Раньше каждая запись где-то в глубине
+        // начинала его с начала, и в домашней папке он не кончался никогда. Изменившееся
+        // пересчитается после него: закончив, он сам смотрит, что осталось.
+        if !fullSpeed, folderSizeTask != nil, folderSizeDestination == destination { return }
         folderSizeTask?.cancel()
+        folderSizeTask = nil
         // Never calculate folder sizes for remote or archive directories
         guard !insideArchive, !insideRemote else { return }
         let requestID = UUID()
         folderSizeRequestID = requestID
+        let cache = folderSizeCache, walks = folderSizeWalks
+
+        // Соседняя панель могла посчитать эти папки сама — её числа уже есть.
+        let folders = allItems.filter { $0.isDirectory && $0.name != ".." }
+        var refreshed = false
+        for folder in folders {
+            if let size = cache.size(for: folder.path), size != folder.size,
+               showFolderSize(size, at: folder.path) { refreshed = true }
+        }
 
         // Только неподтверждённые и залежавшиеся: перечитка на каждую активацию окна и на
         // каждое событие в папке обходила ВСЕ подпапки заново — секунды и 140 % ЦП на каждый
         // переход в программу. Свежие записи верны, пока наблюдатель не сообщил об изменении.
-        let stale = Set(FolderSizeCache.shared.foldersToWalk(
-            allItems.filter { $0.isDirectory && $0.name != ".." }.map(\.path), fullSpeed: fullSpeed))
-        let directories = allItems.filter { $0.isDirectory && $0.name != ".." && stale.contains($0.path) }
-        guard !directories.isEmpty else { return }
+        let directories = cache.foldersToWalk(folders.map(\.path), fullSpeed: fullSpeed)
+        guard !directories.isEmpty else {
+            if refreshed { resortCurrentItemsKeepingSelectionAndCursor() }
+            scheduleFolderSizeRecheck(for: destination)
+            return
+        }
 
         // The adaptive part. The slider buys workers and their priority; by default this is a
         // couple of low-priority threads that fill sizes in while the user works, instead of
@@ -3397,50 +3464,81 @@ final class PanelViewModel: ObservableObject {
         // is looking at fills in first — the economy stays honest, the feel stays fast.
         let order = FolderSizeCache.walkOrder(count: directories.count, cursorIndex: {
             guard let cursorPath = cursorItem?.path else { return 0 }
-            return directories.firstIndex(where: { $0.path == cursorPath }) ?? 0
+            return directories.firstIndex(of: cursorPath) ?? 0
         }())
-        let queue = order.map { directories[$0].path }
+        let queue = order.map { directories[$0] }
 
-        folderSizeTask = Task(priority: priority) { [weak self] in
+        folderSizeDestination = destination
+        folderSizeTask = Task(priority: priority) { [weak self, refreshed] in
             guard let self else { return }
+            var changed = refreshed
+            @MainActor func isCurrent() -> Bool {
+                !Task.isCancelled && self.folderSizeRequestID == requestID && self.currentPath == destination
+            }
 
-            await withTaskGroup(of: (String, UInt64).self) { group in
+            await withTaskGroup(of: (String, FolderSizeWalks.Measured?).self) { group in
                 var pending = queue.makeIterator()
                 // A bounded pool, not a task per folder: the whole point is that the machine
                 // never sees more than `workers` walks at once.
                 func addNext() -> Bool {
                     guard let path = pending.next() else { return false }
                     group.addTask(priority: priority) {
-                        let service = FileOperationsService(bridgeService: CoreBridgeService())
-                        let size = service.directoryTotalSize(at: path)
-                        return (path, size)
+                        (path, await walks.measure(path, byRequest: fullSpeed, priority: priority))
                     }
                     return true
                 }
                 for _ in 0..<workers where addNext() {}
 
-                for await (path, size) in group {
-                    if Task.isCancelled { return }
-                    guard self.folderSizeRequestID == requestID else { return }
-                    guard self.currentPath == destination else { return }
-                    // Verified against the real disk — THIS is what the cache remembers.
-                    FolderSizeCache.shared.store(size: size, for: path)
-                    if let idx = self.allItems.firstIndex(where: { $0.path == path }),
-                       self.allItems[idx].size != size {
-                        // Patch the folder, not the view: a size arriving for a file the filter is
-                        // hiding must still be remembered for when the filter is lifted.
-                        self.allItems[idx] = self.allItems[idx].withSize(size)
+                for await (path, measured) in group {
+                    guard isCurrent() else {
+                        // Из папки ушли — начатые обходы тоже остановить, а не дожидаться их.
+                        group.cancelAll()
+                        return
+                    }
+                    if let measured {
+                        // Verified against the real disk — THIS is what the cache remembers.
+                        cache.store(size: measured.size, for: path, cost: measured.cost,
+                                    startedAt: measured.startedAt)
+                        if self.showFolderSize(measured.size, at: path) { changed = true }
                     }
                     _ = addNext()
                 }
             }
 
+            guard self.folderSizeRequestID == requestID else { return }
+            self.folderSizeTask = nil
+            guard isCurrent() else { return }
             // Final re-sort and cache after all folders are done
-            if !Task.isCancelled, self.folderSizeRequestID == requestID, self.currentPath == destination {
-                self.resortCurrentItemsKeepingSelectionAndCursor()
-                self.storeDirectoryCache(path: destination, items: self.allItems.filter { $0.name != ".." })
-            }
+            if changed { self.resortCurrentItemsKeepingSelectionAndCursor() }
+            self.storeDirectoryCache(path: destination, items: self.allItems.filter { $0.name != ".." })
+            self.scheduleFolderSizeRecheck(for: destination)
         }
+    }
+
+    /// Папки, изменившиеся во время обхода или вскоре после него, пересчитать, когда отдохнут:
+    /// нового события может не быть, и без будильника число осталось бы прежним.
+    private func scheduleFolderSizeRecheck(for destination: String) {
+        guard !currentPathIsSlowVolume, folderSizesAutomatic(), currentPath == destination,
+              let next = folderSizeCache.nextCheck(for: allItems.filter(\.isDirectory).map(\.path))
+        else { return }
+        let pause = max(0.2, next.timeIntervalSinceNow + 0.05)
+        folderSizeRecheckTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+            // Пока программа в фоне, слежки нет — и пересчёта тоже; вернутся — панель перечитается.
+            guard !Task.isCancelled, let self, self.currentPath == destination,
+                  self.watchedPath == destination, self.folderSizesAutomatic() else { return }
+            self.scheduleFolderSizeRefresh(for: destination)
+        }
+    }
+
+    /// Поставить размер папке в списке. Ответ — изменилось ли число.
+    private func showFolderSize(_ size: UInt64, at path: String) -> Bool {
+        // Patch the folder, not the view: a size arriving for a file the filter is
+        // hiding must still be remembered for when the filter is lifted.
+        guard let idx = allItems.firstIndex(where: { $0.path == path }),
+              allItems[idx].size != size else { return false }
+        allItems[idx] = allItems[idx].withSize(size)
+        return true
     }
 
     private func resortCurrentItemsKeepingSelectionAndCursor() {

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "fcxl/compare/file_diff.h"
+#include "fcxl/filesystem/tree_walk.h"
 #include "fcxl/search/name_match.h"
 
 namespace fcxl::compare {
@@ -22,29 +23,47 @@ namespace {
 // он записан на этой стороне: по нему и открывается файл.
 using PathsByName = std::map<std::string, std::filesystem::path>;
 
-auto collect_relative_paths(const std::filesystem::path& root) -> common::Result<PathsByName> {
+struct Tree {
     PathsByName paths;
-    std::error_code ec;
+    /// Папки, которые не открылись (или открылись не до конца), — тоже по составленной форме.
+    PathsByName unread;
+};
 
-    for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
-         it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-        if (ec) {
-            return common::Error::make(common::ErrorCode::IOError,
-                                       "Directory traversal error: " + ec.message(),
-                                       root.string());
-        }
+auto collect_relative_paths(const std::filesystem::path& root) -> common::Result<Tree> {
+    Tree tree;
+    std::error_code ec;
+    fs::TreeWalk walk(root, ec);
+    if (ec) {
+        return common::Error::make(common::ErrorCode::IOError,
+                                   "Directory traversal error: " + ec.message(),
+                                   root.string());
+    }
+
+    for (; !walk.at_end(); walk.next()) {
         // По строке, без диска: путь обхода всегда начинается с корня. relative() ходил на диск —
         // разворачивал ярлыки (ярлык назывался путём того, на что указывает) и бросал исключение,
         // если путь не разрешался (ярлык сам на себя, облако без ответа), и Totum падал.
-        auto relative = it->path().lexically_relative(root);
+        auto relative = walk.entry().path().lexically_relative(root);
         // Два имени одной формы рядом (бывает только не на APFS) — остаются оба, второе под
         // своими байтами.
-        if (!paths.emplace(search::to_composed_form(relative.string()), relative).second) {
-            paths.emplace(relative.string(), relative);
+        if (!tree.paths.emplace(search::to_composed_form(relative.string()), relative).second) {
+            tree.paths.emplace(relative.string(), relative);
         }
     }
+    for (const auto& folder : walk.unread()) {
+        const auto relative = folder.lexically_relative(root);
+        tree.unread.emplace(search::to_composed_form(relative.string()), relative);
+    }
+    return tree;
+}
 
-    return paths;
+/// Эта ли запись — папка из @p unread или лежит в одной из них.
+auto is_unseen(const std::string& name, const PathsByName& unread) -> bool {
+    if (unread.empty()) return false;
+    for (std::size_t end = name.find('/'); end != std::string::npos; end = name.find('/', end + 1)) {
+        if (unread.contains(name.substr(0, end))) return true;
+    }
+    return unread.contains(name);
 }
 
 auto files_are_same_size(const std::filesystem::path& a, const std::filesystem::path& b) -> bool {
@@ -80,14 +99,22 @@ auto DirDiff::compare(std::string_view dir_a, std::string_view dir_b, bool by_co
                                    "Not a directory", root_b.string());
     }
 
-    auto paths_a_result = collect_relative_paths(root_a);
-    if (!paths_a_result.has_value()) return paths_a_result.error();
+    unread_folders_.clear();
+    auto tree_a = collect_relative_paths(root_a);
+    if (!tree_a.has_value()) return tree_a.error();
 
-    auto paths_b_result = collect_relative_paths(root_b);
-    if (!paths_b_result.has_value()) return paths_b_result.error();
+    auto tree_b = collect_relative_paths(root_b);
+    if (!tree_b.has_value()) return tree_b.error();
 
-    const auto& paths_a = paths_a_result.value();
-    const auto& paths_b = paths_b_result.value();
+    const auto& paths_a = tree_a.value().paths;
+    const auto& paths_b = tree_b.value().paths;
+
+    // Чего не видно на одной стороне, о том нечего сказать и на другой: ответ «только справа»
+    // значил бы «слева этого нет», а его там просто не дали посмотреть. Раньше обход на такой
+    // папке кончался целиком, и всё остальное дерево второй стороны выходило «только справа».
+    PathsByName unread = tree_a.value().unread;
+    unread.insert(tree_b.value().unread.begin(), tree_b.value().unread.end());
+    for (const auto& [_, folder] : unread) unread_folders_.push_back(folder);
 
     // Merge all unique names
     std::set<std::string> all_names;
@@ -98,6 +125,7 @@ auto DirDiff::compare(std::string_view dir_a, std::string_view dir_b, bool by_co
     result.reserve(all_names.size());
 
     for (const auto& name : all_names) {
+        if (is_unseen(name, unread)) continue;
         const auto found_a = paths_a.find(name);
         const auto found_b = paths_b.find(name);
         const bool in_a = found_a != paths_a.end();

@@ -26,6 +26,7 @@ PERSONAL = [
     "fcxl.vault.", "wifiPhones", "fKeyMode", "fcxl.settingsLastSection",
     "fcxl.selectionMaskRecent", "fcxl.quickLookPanelFrame", "fcxl.dropStack",
     "fcxl.uninstallAsk", "monitor.", "fcxl.multiRename.presets", "fcxl.searchExclude",
+    "fcxl.imageConvert",
     "tunnel.", "fcxl.gallery", "mainWindow.", "leftColumnWidths", "rightColumnWidths",
 ]
 SYSTEM = ["NS", "AV", "Apple", "WebKit", "com_apple_", "com.apple."]
