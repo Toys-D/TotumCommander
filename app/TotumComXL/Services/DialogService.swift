@@ -394,6 +394,28 @@ final class DialogService {
         return result.text
     }
 
+    /// Окно «Создать папку». Есть что переместить — под именем переключатель, сразу включённый.
+    nonisolated static func newFolderConfig(moving items: [FileItem]) -> FCXLMessageConfig {
+        FCXLMessageConfig(
+            title: L("mkdir.title"),
+            message: L("mkdir.message"),
+            buttons: [
+                FCXLMessageButton(title: L("button.cancel"), kind: .normal),
+                FCXLMessageButton(title: L("mkdir.create"), kind: .primary)
+            ],
+            checkboxTitle: FolderWithSelection.question(for: items),
+            checkboxInitial: true,
+            textFieldInitial: ""
+        )
+    }
+
+    /// Имя новой папки и переносить ли в неё `items`; nil — человек передумал.
+    func showNewFolder(moving items: [FileItem]) -> (name: String, moves: Bool)? {
+        let result = FCXLMessageDialog.run(Self.newFolderConfig(moving: items))
+        guard result.buttonIndex == 1 else { return nil }
+        return (result.text, !items.isEmpty && result.checkboxOn)
+    }
+
     func showFilePicker(title: String, defaultPath: String?, allowedTypes: [UTType] = []) -> String? {
         let panel = NSOpenPanel()
         panel.title = title
@@ -481,6 +503,9 @@ final class DialogService {
         isCopy: Bool,
         hiddenPanelNote: TransferDestination.Note? = nil
     ) -> CopyMoveDialogResult? {
+        // Курсор на «..» и ничего не выделено: спрашивать «куда» не о чем, и ответ «без вопроса»
+        // тоже был бы про ноль файлов. Как у удаления — просто ничего не происходит.
+        guard !items.isEmpty else { return nil }
         // If user chose "don't show", return default destination immediately
         let ask = TransferDestination.Ask(destination: defaultDestination, note: hiddenPanelNote)
         if !TransferDestination.showsDialog(
@@ -695,6 +720,8 @@ final class DialogService {
         defaultFormat: ArchiveFormat,
         selectedItemsCount: Int
     ) -> ArchivePackDialogResult? {
+        // Нечего упаковывать — то же правило, что у копирования.
+        guard selectedItemsCount > 0 else { return nil }
         if UserDefaults.standard.bool(forKey: Self.skipPackDialogKey) {
             return ArchivePackDialogResult(
                 archivePath: defaultArchivePath,

@@ -37,6 +37,18 @@ enum SearchNameMask {
         return { name in predicates.contains { $0.evaluate(with: name) } }
     }
 
+    /// То же, когда вместо маски может стоять регулярное выражение — читается оно так же, как в
+    /// ядре: подходит, если нашлось в любом месте имени, большие и маленькие буквы не различаются.
+    nonisolated static func matcher(_ raw: String, isRegex: Bool) -> (String) -> Bool {
+        guard isRegex else { return matcher(raw) }
+        guard !raw.isEmpty else { return { _ in true } }
+        guard let expression = SearchExpression(raw, caseSensitive: false) else { return { _ in false } }
+        return { name in
+            if case .found = expression.first(in: name.precomposedStringWithCanonicalMapping) { return true }
+            return false
+        }
+    }
+
     nonisolated static func matches(_ raw: String, name: String) -> Bool {
         matcher(raw)(name)
     }
@@ -207,6 +219,19 @@ enum SearchSize {
     }
 }
 
+extension SearchHit {
+    /// Текст, прочитанный в картинке, — находка как все: с размером и датой, иначе порядок
+    /// по этим колонкам ставил бы её не на место.
+    static func inPicture(path: String, line: Int, text: String) -> SearchHit {
+        var info = stat()
+        let known = stat(path, &info) == 0
+        return SearchHit(path: path, name: (path as NSString).lastPathComponent,
+                         lineNumber: UInt64(line), column: nil, lineContent: text,
+                         dateModified: known ? Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)) : nil,
+                         size: known ? UInt64(info.st_size) : nil, isDirectory: false)
+    }
+}
+
 /// Пределы размера и даты для находок, которые просеивает не ядро (текст в картинках).
 /// 0 и nil — предела нет, как у ядра.
 struct SearchFileLimits {
@@ -235,7 +260,7 @@ struct SearchFileLimits {
 /// То, что задано в блоке «Фильтры», — в том виде, в каком это действует в текущем режиме:
 /// условие, которого у режима нет, сюда приходит уже пустым.
 struct SearchFilterState: Equatable {
-    /// Маска имён — там, где она фильтр, а не главное поле (содержимое, дубликаты).
+    /// Маска имён — там, где она фильтр, а не сам вопрос (дубликаты).
     var nameMask: String = ""
     var exclude: String = ""
     var minSize: String = ""

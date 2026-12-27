@@ -250,6 +250,7 @@ auto entry_to_dict(const fcxl::common::FileEntry& entry) -> NSDictionary<NSStrin
                                                         caseSensitive:(BOOL)caseSensitive
                                                         includeHidden:(BOOL)includeHidden
                                                              nameMask:(NSString *)nameMask
+                                                          nameIsRegex:(BOOL)nameIsRegex
                                                               minSize:(uint64_t)minSize
                                                               maxSize:(uint64_t)maxSize
                                                              dateFrom:(NSTimeInterval)dateFrom
@@ -268,6 +269,7 @@ auto entry_to_dict(const fcxl::common::FileEntry& entry) -> NSDictionary<NSStrin
     options.case_sensitive = caseSensitive;
     options.include_hidden = includeHidden;
     options.name_mask = nameMask.UTF8String;
+    options.name_is_regex = nameIsRegex;
     options.exclude_patterns = excludeList(excludePatterns);
     options.limits = make_limits(minSize, maxSize, dateFrom, dateTo);
     // The window lists FILES: one row per file, with the first matching line and the number

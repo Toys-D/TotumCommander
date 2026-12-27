@@ -39,7 +39,9 @@ auto to_hex(const unsigned char* hash, size_t len) -> std::string {
 }
 
 /// SHA-256 of the whole file, or of just its first `limit` bytes (limit == 0 → all).
-auto sha256_file(const std::filesystem::path& path, uint64_t limit = 0) -> std::string {
+/// Empty when the file would not open or gave another number of bytes than its `size` promised:
+/// two files cut short at the same place have the same hash, and are not copies of each other.
+auto sha256_file(const std::filesystem::path& path, uint64_t size, uint64_t limit) -> std::string {
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) return {};
 
@@ -47,25 +49,31 @@ auto sha256_file(const std::filesystem::path& path, uint64_t limit = 0) -> std::
     CC_SHA256_Init(&ctx);
 
     char buffer[65536];
+    const uint64_t expected = limit == 0 ? size : std::min(size, limit);
+    uint64_t total = 0;
     uint64_t remaining = limit == 0 ? UINT64_MAX : limit;
     while (remaining > 0 && (file.read(buffer, static_cast<std::streamsize>(
                                  std::min<uint64_t>(sizeof(buffer), remaining))) ||
                              file.gcount() > 0)) {
         CC_SHA256_Update(&ctx, buffer, static_cast<CC_LONG>(file.gcount()));
         remaining -= static_cast<uint64_t>(file.gcount());
+        total += static_cast<uint64_t>(file.gcount());
         if (file.eof()) break;
     }
+    if (total != expected) return {};
 
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256_Final(hash, &ctx);
     return to_hex(hash, CC_SHA256_DIGEST_LENGTH);
 }
 
-/// Hash many files concurrently (dispatch_apply over all CPU cores).
-/// Returns path→hash; empty hashes (unreadable files) are omitted.
+/// Hash many files of one size concurrently (dispatch_apply over all CPU cores).
+/// Returns path→hash; a file that was not read has none and is added to @p unread.
 auto hash_files_parallel(const std::vector<std::filesystem::path>& paths,
+                         uint64_t size,
                          uint64_t limit,
-                         const bool& cancelled)
+                         const bool& cancelled,
+                         std::vector<std::filesystem::path>& unread)
     -> std::unordered_map<std::string, std::string> {
     std::vector<std::string> hashes(paths.size());
     // Blocks capture C++ locals as CONST copies — mutate through pointers instead.
@@ -76,13 +84,17 @@ auto hash_files_parallel(const std::vector<std::filesystem::path>& paths,
         dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     dispatch_apply(paths.size(), queue, ^(size_t i) {
         if (*cancelled_ptr) return;
-        (*hashes_ptr)[i] = sha256_file((*paths_ptr)[i], limit);
+        (*hashes_ptr)[i] = sha256_file((*paths_ptr)[i], size, limit);
     });
 
     std::unordered_map<std::string, std::string> result;
     result.reserve(paths.size());
     for (size_t i = 0; i < paths.size(); ++i) {
-        if (!hashes[i].empty()) result[paths[i].string()] = hashes[i];
+        if (!hashes[i].empty()) {
+            result[paths[i].string()] = hashes[i];
+        } else if (!cancelled) {
+            unread.push_back(paths[i]);
+        }
     }
     return result;
 }
@@ -257,12 +269,14 @@ auto DuplicateFinder::find(std::string_view root_path,
             by_size[size].push_back(path);
         }
 
+        // Might have been a copy, but was not read: said so, not passed over in silence.
+        std::vector<std::filesystem::path> unread;
         for (auto& [size, paths] : by_size) {
             if (cancelled_) break;
             if (paths.size() < 2) continue;
 
             // Stage 2: partial-hash prefilter.
-            auto partial = hash_files_parallel(paths, kPartialHashBytes, cancelled_);
+            auto partial = hash_files_parallel(paths, size, kPartialHashBytes, cancelled_, unread);
             if (cancelled_) break;
             std::unordered_map<std::string, std::vector<std::filesystem::path>> by_partial;
             for (const auto& path : paths) {
@@ -286,7 +300,7 @@ auto DuplicateFinder::find(std::string_view root_path,
                 }
 
                 // Stage 3: full-content hash of the survivors.
-                auto full = hash_files_parallel(candidates, 0, cancelled_);
+                auto full = hash_files_parallel(candidates, size, 0, cancelled_, unread);
                 if (cancelled_) break;
                 std::unordered_map<std::string, std::vector<std::filesystem::path>> by_hash;
                 for (const auto& path : candidates) {
@@ -304,6 +318,8 @@ auto DuplicateFinder::find(std::string_view root_path,
                 }
             }
         }
+        std::sort(unread.begin(), unread.end());
+        unchecked_.insert(unchecked_.end(), unread.begin(), unread.end());
     }
 
     sort_groups(results);

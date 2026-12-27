@@ -34,6 +34,9 @@ struct ContentOptions {
     /// the name BEFORE the file is read, so a narrow mask makes the search faster, not just
     /// its answer shorter.
     std::string name_mask;
+    /// Read `name_mask` as a regular expression — the way the search by name reads it: found
+    /// anywhere in the name, capitals not told from small letters.
+    bool name_is_regex = false;
     std::vector<std::string> exclude_patterns;
     /// Size and change-date limits; a file outside them is not opened.
     FileLimits limits;

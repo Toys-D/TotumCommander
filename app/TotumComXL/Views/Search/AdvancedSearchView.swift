@@ -4,31 +4,37 @@ import Quartz
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Search Mode
+// MARK: - What to search for
 
-/// The four ways to search — the tabs at the top of the window, from the plainest to the
-/// most particular.
-enum SearchMode: String, CaseIterable {
-    case byName = "search.mode.name"
-    case byContent = "search.mode.content"
-    /// Ask macOS's index instead of walking the disk — a separate mode rather than a switch on
-    /// "by name", because it answers a different question: it is instant across a whole disk
-    /// and can read inside PDFs, but it knows nothing about hidden files, package interiors or
-    /// unindexed volumes, and has no regular expressions. A hidden switch that quietly changed
-    /// what the other controls mean would be exactly the kind of surprise this app avoids.
-    case spotlight = "search.mode.spotlight"
-    case duplicates = "search.mode.duplicates"
+/// The two questions the window answers — its tabs.
+///
+/// There were four: by name, by content, Spotlight, duplicates. The first three asked for the
+/// same thing — a file — and made a person choose beforehand which of its features they knew. Now
+/// the name and the text stand side by side, and the index is a switch on them.
+enum SearchTab: String, CaseIterable {
+    case files = "search.tab.files"
+    case duplicates = "search.tab.duplicates"
 
     var title: String { L(rawValue) }
 
     var symbol: String {
         switch self {
-        case .byName: return "textformat"
-        case .byContent: return "doc.text.magnifyingglass"
-        case .spotlight: return "sparkle.magnifyingglass"
+        case .files: return "doc.text.magnifyingglass"
         case .duplicates: return "square.on.square"
         }
     }
+}
+
+/// Which engine answers. Nobody chooses it: it follows from what the form holds — see
+/// `AdvancedSearchViewModel.searchMode`.
+enum SearchMode {
+    case byName
+    case byContent
+    /// macOS's index instead of a walk over the disk: instant, across a whole disk if asked, and
+    /// it reads inside Pages and Excel — but it knows nothing about hidden files, the insides of
+    /// programs or volumes without an index, and has no regular expressions.
+    case spotlight
+    case duplicates
 }
 
 enum DuplicateMode: Int, CaseIterable {
@@ -87,34 +93,55 @@ enum FileTypeOption: Int, CaseIterable {
 
 @MainActor
 final class AdvancedSearchViewModel: ObservableObject {
-    /// The question of "by name" and Spotlight: which names to find. It used to double as the
-    /// name filter of the other two tabs — a word looked for by name then went on silently
-    /// choosing the files a text was looked for in, and nothing was found.
+    /// Which names to find. Stands right next to the text, so a file is found by both at once —
+    /// and nobody wonders why a word asked for by name still narrows the answer.
     @Published var pattern: String = "*"
-    /// Text to find INSIDE files, in "by content" and Spotlight.
+    /// Text to find INSIDE files. Empty — the search is by name alone.
     @Published var contentQuery: String = ""
     /// Read pictures, scans and PDFs as well when searching by content. Off by default: it is
     /// the one part of a search that costs a fraction of a second PER FILE, and nobody should
     /// pay for it without asking.
     @Published var readPictures: Bool = false
-    /// "By content" only: tell «Договор» from «договор». Off by default — someone looking for
+    /// About the text: tell «Договор» from «договор». Off by default — someone looking for
     /// a word wants it however it was capitalised, and has to ask for the opposite.
     @Published var caseSensitive: Bool = false
     /// Set when the picture search stopped at its own limit rather than at the end of the folder.
     @Published var pictureLimitReached = false
-    /// Which files the search looks at in "by content" and "duplicates" — a filter there, with a
-    /// field of its own under "Filters".
+    /// Which files the search for duplicates looks at — a filter there, with a field of its own
+    /// under "Filters".
     @Published var nameMask: String = "*"
     /// What the last search passed by without an answer — see `CoreBridgeService.uncheckedPaths`.
     @Published var unchecked: [String] = []
     /// The active panel shows a server: the search has nothing to look at there.
     @Published var panelIsOnServer: Bool = false
     @Published var rootPath: String = ""
-    @Published var useRegex: Bool = false
+    /// Each field is an expression or is not on its own: "*.txt" next to "\\d{4}" is an ordinary
+    /// question.
+    @Published var nameRegex: Bool = false
+    @Published var textRegex: Bool = false
     @Published var recursive: Bool = true
     @Published var includeHidden: Bool = false
 
-    @Published var searchMode: SearchMode = .byName
+    @Published var tab: SearchTab = .files
+    /// Ask the index of macOS instead of walking the disk.
+    @Published var fromIndex: Bool = false
+
+    /// The text to look for; empty when the search is by name alone.
+    var textQuery: String { contentQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The engine this form leads to.
+    var searchMode: SearchMode {
+        if tab == .duplicates { return .duplicates }
+        if fromIndex { return .spotlight }
+        return textQuery.isEmpty ? .byName : .byContent
+    }
+
+    /// The name as the engines get it. The field opens with "*" in it, and as an expression that
+    /// is a mistake; it means what it means as a mask — any name.
+    private var namePattern: String {
+        nameRegex && pattern.trimmingCharacters(in: .whitespaces) == "*" ? "" : pattern
+    }
+
     @Published var duplicateMode: DuplicateMode = .byHash
     @Published var fileType: FileTypeOption = .all
 
@@ -205,6 +232,20 @@ final class AdvancedSearchViewModel: ObservableObject {
     /// not reinterpret — or seem to empty — the answer to the last one.
     @Published var resultsMode: SearchMode = .byName
 
+    /// The answer on hand belongs to the open tab. Under the other one it is not shown and cannot
+    /// be acted on — finds of "Files" under "Duplicates" read as duplicates, with "Delete" lit —
+    /// but it is kept, selection and all: go back, and it is there.
+    var answerIsHere: Bool { (resultsMode == .duplicates) == (tab == .duplicates) }
+
+    /// How many finds the open tab shows.
+    var shownCount: Int { answerIsHere ? resultCount : 0 }
+
+    /// The selection the open tab shows.
+    var shownSelection: Set<String> {
+        get { answerIsHere ? selectedResults : [] }
+        set { if answerIsHere { selectedResults = newValue } }
+    }
+
     @Published var results: [SearchHit] = []
     @Published var duplicateResults: [DuplicateGroup] = []
     @Published var isSearching: Bool = false
@@ -214,7 +255,7 @@ final class AdvancedSearchViewModel: ObservableObject {
     @Published var selectedResults: Set<String> = []
     @Published var folderSizes: [String: UInt64] = [:]
 
-    /// Spotlight mode only: search the whole indexed computer instead of the folder above.
+    /// The index only: search the whole indexed computer instead of the folder above.
     /// Off by default — Finder's habit of answering a search inside a folder with hits from
     /// the entire Mac is the single most complained-about thing about it.
     @Published var spotlightWholeDisk: Bool = false
@@ -405,27 +446,32 @@ final class AdvancedSearchViewModel: ObservableObject {
             : results.count
     }
 
-    /// What the block "Filters" holds, as it applies in the current mode: a condition the
-    /// mode does not have arrives here already empty.
+    /// What the block "Filters" holds, as it applies to the current question: a condition that
+    /// has nothing to apply to arrives here already empty.
     var filterState: SearchFilterState {
-        let maskIsFilter = searchMode == .byContent || searchMode == .duplicates
-        let hasFolders = searchMode == .byName || searchMode == .spotlight
+        let files = tab == .files
         return SearchFilterState(
-            nameMask: maskIsFilter ? nameMask : "",
+            nameMask: files ? "" : nameMask,
             exclude: excludeSpec,
             minSize: minSizeValue, maxSize: maxSizeValue, unit: sizeUnit,
-            type: hasFolders ? fileType : .all,
+            type: files && !textRulesOutFolders ? fileType : .all,
             datePreset: datePreset, dateFrom: dateFrom, dateTo: dateTo)
     }
 
     /// Clear the conditions of THIS search. "Skip" stays: it is a standing habit, typed once.
     /// The mask goes only where it is shown as one of them.
     func resetFilters() {
-        if searchMode == .byContent || searchMode == .duplicates { nameMask = "*" }
+        if tab == .duplicates { nameMask = "*" }
         minSizeValue = ""
         maxSizeValue = ""
         fileType = .all
         datePreset = .any
+    }
+
+    /// "Folders" and a text at once: there is no text in a folder, so the condition is set aside,
+    /// and the form has to say so.
+    var textRulesOutFolders: Bool {
+        tab == .files && fileType == .dirsOnly && !textQuery.isEmpty
     }
 
     /// "Folders" and a size at once: the answer is empty by nature, and the form has to say so.
@@ -444,27 +490,19 @@ final class AdvancedSearchViewModel: ObservableObject {
     /// Why "Find" cannot start, in words — or nil when it can. The button used to do nothing
     /// at all in these cases, which read as a broken button.
     var problemBeforeSearch: String? {
-        let contentText = contentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch searchMode {
-        case .byContent:
-            return contentText.isEmpty ? L("search.error.needText") : nil
-        case .spotlight:
-            // An unbounded index query answers with the whole disk, which is nobody's question.
-            // Size and date alone are not enough of a question either — a name or some text is.
-            return SearchNameMask.matchesEverything(pattern) && contentText.isEmpty
-                ? L("search.spot.needQuery") : nil
-        case .byName, .duplicates:
-            // An empty mask means "everything", the same as "*".
-            return nil
-        }
+        // An unbounded index query answers with the whole disk, which is nobody's question.
+        // Size and date alone are not enough of a question either — a name or some text is.
+        // A walk has no such trouble: an empty name means "everything", the same as "*".
+        searchMode == .spotlight && SearchNameMask.matchesEverything(pattern) && textQuery.isEmpty
+            ? L("search.spot.needQuery") : nil
     }
 
     func search() {
-        let contentText = contentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = problemBeforeSearch {
             errorMessage = problem
             return
         }
+        let contentText = textQuery
         hasSearched = true
         resultsMode = searchMode
         resultsRoot = searchMode == .spotlight && spotlightWholeDisk
@@ -472,12 +510,10 @@ final class AdvancedSearchViewModel: ObservableObject {
         if !(searchMode == .spotlight && spotlightWholeDisk) {
             SearchRecentPlaces.remember(rootPath, in: placesDefaults)
         }
-        // What was asked — for the list next to the field. The mask is remembered where it
-        // is the question, not where it is one of the filters.
-        if searchMode == .byName || searchMode == .spotlight {
+        // What was asked — for the lists next to the fields. The mask of the duplicates is one
+        // of the filters, not a question, and is not remembered.
+        if tab == .files {
             SearchHistory.remember(pattern, kind: .name, in: placesDefaults)
-        }
-        if searchMode == .byContent || searchMode == .spotlight {
             SearchHistory.remember(contentQuery, kind: .text, in: placesDefaults)
         }
         isSearching = true
@@ -504,14 +540,15 @@ final class AdvancedSearchViewModel: ObservableObject {
 
         let number = searchNumber
         let root = rootPath
-        // By name the mask is the question; in the other two it is a filter of its own.
-        let pat = searchMode == .byName ? pattern : nameMask
-        let regex = useRegex
+        // On "Files" the name is the question; among the duplicates the mask is a filter.
+        let pat = tab == .files ? namePattern : nameMask
+        let nameIsRegex = nameRegex
+        let textIsRegex = textRegex
         let rec = recursive
         let hidden = includeHidden
         let mode = searchMode
         let dupMode = duplicateMode
-        let fType = fileType
+        let fType = filterState.type
         let minBytes = SearchSize.bytes(minSizeValue, unit: sizeUnit)
         let maxBytes = SearchSize.bytes(maxSizeValue, unit: sizeUnit)
         let dates = dateLimits
@@ -557,7 +594,7 @@ final class AdvancedSearchViewModel: ObservableObject {
 
                 case .byName:
                     let hits = try bgService.advancedSearch(
-                        rootPath: root, pattern: pat, useRegex: regex,
+                        rootPath: root, pattern: pat, useRegex: nameIsRegex,
                         recursive: rec, includeHidden: hidden,
                         minSize: minBytes, maxSize: maxBytes,
                         dateFrom: dFrom, dateTo: dTo,
@@ -580,57 +617,84 @@ final class AdvancedSearchViewModel: ObservableObject {
                     }
 
                 case .byContent:
-                    // Find the content text inside the files whose NAME matches the mask
-                    // ("*" / empty = every file). The mask goes down to the engine, which
-                    // then does not open the other files at all.
+                    // The text inside the files whose NAME fits. The name goes down to the
+                    // engine, which then does not open the other files at all.
+                    //
+                    // Documents are read by DocumentTextSearch below: the engine sees them as
+                    // they lie on the disk, and there "font" is found in every PDF.
                     let hits = try bgService.searchContent(
-                        rootPath: root, pattern: contentText, useRegex: regex, recursive: rec,
-                        caseSensitive: matchCase, includeHidden: hidden, nameMask: pat,
+                        rootPath: root, pattern: contentText, useRegex: textIsRegex, recursive: rec,
+                        caseSensitive: matchCase, includeHidden: hidden,
+                        nameMask: pat, nameIsRegex: nameIsRegex,
                         minSize: minBytes, maxSize: maxBytes, dateFrom: dFrom, dateTo: dTo,
                         excludePatterns: excludes,
                         onScanDir: onScanDir,
-                        onFound: onFound
+                        onFound: { onFound($0.filter { !DocumentTextSearch.handles($0.path) }) }
                     )
-                    let capped = Self.capped(hits)
+                    let capped = Self.capped(hits.filter { !DocumentTextSearch.handles($0.path) })
                     let ordered = SearchSort.sorted(capped.hits, by: orderKey, ascending: orderAscending)
-                    let unchecked = bgService.uncheckedPaths
+                    // What of a document was not read is for the document reader to say.
+                    let unchecked = bgService.uncheckedPaths.filter { !DocumentTextSearch.handles($0) }
                     DispatchQueue.main.async {
                         guard let self, self.searchNumber == number else { return }
+                        // Text files answer at once; documents take milliseconds each and
+                        // pictures a moment, so they are added afterwards rather than making
+                        // the whole search wait for them.
                         self.publish(results: ordered, total: capped.total)
                         self.unchecked = unchecked
-                        // Text files answer at once; pictures take a moment each, so they are
-                        // added afterwards rather than making the whole search wait for them.
                         self.currentScanPath = ""
-                        if !alsoPictures { self.isSearching = false }
                     }
-                    guard alsoPictures else { break }
-                    let found = TextRecognitionService.search(
-                        contentText, useRegex: regex, under: root, recursive: rec,
-                        includeHidden: hidden, excludes: excludes,
-                        shouldCancel: { [weak self] in
-                            self?.activeSearchService !== bgService
-                        },
-                        onFile: { path in
-                            DispatchQueue.main.async {
-                                guard self?.activeSearchService === bgService else { return }
-                                self?.currentScanPath = path
-                            }
-                        })
-                    let pictureHits = found.hits.map {
-                        SearchHit(path: $0.path, name: ($0.path as NSString).lastPathComponent,
-                                  lineNumber: UInt64($0.line), column: nil,
-                                  lineContent: $0.text, dateModified: nil, size: nil,
-                                  isDirectory: false)
-                    }
-                    // What the picture reader found passes the same sieve the engine applied
-                    // to the text files: the name mask and the size and date limits.
+
+                    let stopped: () -> Bool = { [weak self] in self?.activeSearchService !== bgService }
+                    let nameFits = SearchNameMask.matcher(pat, isRegex: nameIsRegex)
                     let limits = SearchFileLimits(minBytes: minBytes, maxBytes: maxBytes,
                                                   from: dFrom, to: dTo)
-                    let keptByName = Self.filterHitsByName(pictureHits, namePattern: pat)
-                        .filter { limits.allows(path: $0.path) }
+                    var inDocuments = Set<String>()
+                    var unread: [String] = []
+                    if let question = DocumentTextSearch.Question(contentText, isRegex: textIsRegex,
+                                                                  caseSensitive: matchCase) {
+                        let scope = DocumentTextSearch.Scope(
+                            root: root, recursive: rec, includeHidden: hidden, excludes: excludes,
+                            nameMatches: nameFits, limits: limits)
+                        unread = DocumentTextSearch.search(
+                            question, in: scope, shouldCancel: stopped, onFile: onScanDir,
+                            onFound: { hit in
+                                inDocuments.insert(hit.path)
+                                onFound([hit])
+                            })
+                    }
+
+                    var pictureHits: [SearchHit] = []
+                    var pictureLimit = false
+                    if alsoPictures {
+                        let found = TextRecognitionService.search(
+                            contentText, useRegex: textIsRegex, under: root, recursive: rec,
+                            includeHidden: hidden, excludes: excludes,
+                            shouldCancel: stopped,
+                            onFile: { path in
+                                DispatchQueue.main.async {
+                                    guard self?.activeSearchService === bgService else { return }
+                                    self?.currentScanPath = path
+                                }
+                            })
+                        pictureLimit = found.reachedLimit
+                        // What the picture reader found passes the same sieve as the rest: the
+                        // name, the size and the date. A document that has already answered with
+                        // its own text does not answer a second time as a picture.
+                        pictureHits = found.hits
+                            .filter { !inDocuments.contains($0.path) && limits.allows(path: $0.path)
+                                && nameFits(($0.path as NSString).lastPathComponent) }
+                            .map { SearchHit.inPicture(path: $0.path, line: Int($0.line), text: $0.text) }
+                    }
+                    let notRead = unread
+                    let fromPictures = pictureHits
+                    let limitReached = pictureLimit
                     DispatchQueue.main.async {
                         guard let self, self.searchNumber == number else { return }
-                        self.appendPictureHits(keptByName, reachedLimit: found.reachedLimit)
+                        self.unchecked += notRead
+                        self.appendPictureHits(fromPictures, reachedLimit: limitReached)
+                        // A long list was only added to while the documents were read.
+                        if self.results.count > Self.sortInlineLimit { self.resort() }
                         self.isSearching = false
                         self.currentScanPath = ""
                     }
@@ -689,7 +753,7 @@ final class AdvancedSearchViewModel: ObservableObject {
             spotlightWholeDisk ? .wholeDisk : .folder(rootPath)
         let probePath = spotlightWholeDisk ? "/" : rootPath
         let mask = pattern
-        let type = fileType
+        let type = filterState.type
         // Spotlight walks inside the index and cannot be told to skip a folder, so the
         // exclusions are applied to what it hands back.
         let excludes = Self.excludeList(excludeSpec)
@@ -747,14 +811,6 @@ final class AdvancedSearchViewModel: ObservableObject {
         }
     }
 
-    /// Keep only the hits whose file NAME matches the top mask — for the hits the engine did
-    /// not sieve itself (what the picture reader found).
-    nonisolated static func filterHitsByName(_ hits: [SearchHit], namePattern raw: String) -> [SearchHit] {
-        guard !SearchNameMask.matchesEverything(raw) else { return hits }
-        let matches = SearchNameMask.matcher(raw)
-        return hits.filter { matches(($0.path as NSString).lastPathComponent) }
-    }
-
     func cancelSearch() {
         activeSearchService?.cancelSearch()
         activeSearchService = nil
@@ -802,6 +858,7 @@ final class AdvancedSearchViewModel: ObservableObject {
 
     /// One road for the buttons, the keys and the right-click menu.
     func perform(_ action: SearchResultAction) {
+        guard answerIsHere else { return }
         let paths = orderedSelectedPaths
         switch action {
         case .goTo:
@@ -871,6 +928,7 @@ final class AdvancedSearchViewModel: ObservableObject {
             return DuplicateGroup(size: group.size, hash: group.hash, files: files)
         }
         selectedResults.subtract(gone)
+        resultsRevision += 1
     }
 
     var selectedPaths: [String] {
@@ -902,12 +960,14 @@ struct AdvancedSearchContentView: View {
             statusRow
             buttonBar
         }
-        .frame(minWidth: 700, minHeight: 500)
+        // The height is not named: it is whatever the open rows need plus a few lines of the list,
+        // and the window grows to it by itself. A fixed 500 let the filters push the list out.
+        .frame(minWidth: 700)
         .background(SearchKeyHandler(vm: vm))
         // When a search finishes, put the "cursor" on the first result so arrow
         // keys work immediately.
         .onChange(of: vm.isSearching) { searching in
-            if !searching && vm.resultCount > 0 { focusResults() }
+            if !searching && vm.shownCount > 0 { focusResults() }
         }
     }
 
@@ -925,13 +985,15 @@ struct AdvancedSearchContentView: View {
                         .truncationMode(.middle)
                 }
             }
-            if vm.resultCount > 0 {
-                Text("\(L("search.found")): \(vm.resultCount)")
+            if vm.shownCount > 0 {
+                Text("\(L("search.found")): \(vm.shownCount)")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
             }
             // An answer cut short must say so — silence here would read as "that is all there is".
-            if vm.totalBeforeCap > 0 {
+            if !vm.answerIsHere {
+                EmptyView()
+            } else if vm.totalBeforeCap > 0 {
                 Text(String(format: L("search.cappedOf"), vm.totalBeforeCap))
                     .font(.system(size: 11))
                     .foregroundColor(.orange)
@@ -946,7 +1008,7 @@ struct AdvancedSearchContentView: View {
                     .foregroundColor(.orange)
             }
             // Nor may a folder that would not open pass for a folder with nothing in it.
-            if let note = SearchUncheckedNote.text(vm.unchecked) {
+            if vm.answerIsHere, let note = SearchUncheckedNote.text(vm.unchecked) {
                 Text(note)
                     .font(.system(size: 11))
                     .foregroundColor(.orange)
@@ -958,7 +1020,7 @@ struct AdvancedSearchContentView: View {
                 Text(err).foregroundColor(.red).font(.system(size: 11)).lineLimit(1)
             }
             Spacer()
-            if vm.resultsMode == .duplicates, vm.resultCount > 0 {
+            if vm.resultsMode == .duplicates, vm.shownCount > 0 {
                 // What a duplicates run is for: the spare copies, picked in one move.
                 ProgramMenuButton(chipStyle: FCXLChipButtonStyle(compact: true),
                                   makeMenu: duplicatesMenu) {
@@ -968,7 +1030,7 @@ struct AdvancedSearchContentView: View {
                     }
                 }
             }
-            if let summary = vm.duplicateSummary {
+            if vm.answerIsHere, let summary = vm.duplicateSummary {
                 if summary.emptiedGroups > 0 {
                     // Selecting every copy in a group is how the last one gets deleted too.
                     Text(String(format: L("search.dup.allSelected"), summary.emptiedGroups))
@@ -981,7 +1043,7 @@ struct AdvancedSearchContentView: View {
                         .foregroundColor(.secondary)
                 }
             }
-            Text("\(L("search.selected")): \(vm.selectedResults.count)")
+            Text("\(L("search.selected")): \(vm.shownSelection.count)")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
         }
@@ -1013,16 +1075,16 @@ struct AdvancedSearchContentView: View {
                 }
                 .buttonStyle(FCXLDialogSecondaryButtonStyle(fontSize: 13))
 
-                barAction(L("search.action.goto"), .goTo, enabled: !vm.selectedResults.isEmpty,
+                barAction(L("search.action.goto"), .goTo, enabled: !vm.shownSelection.isEmpty,
                           tip: L("search.action.goto.tip"))
                 // The whole list goes to the panel, so the button needs a list, not a selection.
-                barAction(L("search.action.toPanel"), .toPanel, enabled: vm.resultCount > 0,
+                barAction(L("search.action.toPanel"), .toPanel, enabled: vm.shownCount > 0,
                           tip: L("search.action.toPanel.tip"))
-                barAction(L("search.action.copy"), .copy, enabled: !vm.selectedResults.isEmpty,
+                barAction(L("search.action.copy"), .copy, enabled: !vm.shownSelection.isEmpty,
                           tip: L("search.action.copy.tip"))
-                barAction(L("search.action.move"), .move, enabled: !vm.selectedResults.isEmpty,
+                barAction(L("search.action.move"), .move, enabled: !vm.shownSelection.isEmpty,
                           tip: L("search.action.move.tip"))
-                barAction(L("search.action.delete"), .delete, enabled: !vm.selectedResults.isEmpty,
+                barAction(L("search.action.delete"), .delete, enabled: !vm.shownSelection.isEmpty,
                           tip: L("search.action.delete.tip"))
 
                 Divider().frame(height: 48)
@@ -1070,13 +1132,11 @@ struct AdvancedSearchContentView: View {
     /// someone who never does keeps the room for the results.
     @AppStorage("fcxl.search.filtersExpanded") private var filtersExpanded: Bool = false
 
-    /// The form reads top to bottom as a sentence: HOW to search (the tabs), WHAT to look for
-    /// (the one field the mode is about), WHERE, and — folded away until wanted — which of
-    /// the finds to keep. The mode used to sit in the middle of the form while changing the
-    /// rows both above and below itself.
+    /// The form reads top to bottom as a sentence: WHAT to look for — files, by a name and a
+    /// text, or duplicates — WHERE, and, folded away until wanted, which of the finds to keep.
     private var searchForm: some View {
         VStack(spacing: 10) {
-            FCXLSegmented(items: SearchMode.allCases, selection: $vm.searchMode,
+            FCXLSegmented(items: SearchTab.allCases, selection: $vm.tab,
                           title: { $0.title }, symbol: { $0.symbol },
                           height: 30, prominent: true)
             FCXLFormCard {
@@ -1096,48 +1156,45 @@ struct AdvancedSearchContentView: View {
 
     @ViewBuilder
     private var questionRows: some View {
-        switch vm.searchMode {
-        case .byName:
+        switch vm.tab {
+        case .files:
+            // Either field is a question on its own, and both narrow each other.
             FCXLFormRow(label: L("search.name")) {
                 queryField($vm.pattern, placeholder: L("search.name.placeholder"), focus: true)
                 historyButton(.name, into: $vm.pattern)
-                option(L("search.regex"), symbol: "asterisk", tip: L("search.regex.tip"),
-                       isOn: $vm.useRegex)
+                if !vm.fromIndex {
+                    option(L("search.regex"), symbol: "asterisk", tip: L("search.regex.tip"),
+                           isOn: $vm.nameRegex)
+                }
             }
-            .id(SearchMode.byName)
-
-        case .byContent:
-            FCXLFormRow(label: L("search.text")) {
-                queryField($vm.contentQuery, placeholder: L("search.contentQuery.placeholder"),
-                           focus: true)
-                historyButton(.text, into: $vm.contentQuery)
-                option(L("search.caseShort"), symbol: "textformat.alt",
-                       tip: L("search.caseSensitive"), isOn: $vm.caseSensitive)
-                option(L("search.regex"), symbol: "asterisk", tip: L("search.regex.tip"),
-                       isOn: $vm.useRegex)
-            }
-            .id(SearchMode.byContent)
-            // Reading the pictures as well. Only in the walking mode: Spotlight answers from an
-            // index that was built without ever looking inside a photograph.
-            FCXLToggleRow(label: L("search.readPictures"), isOn: $vm.readPictures)
-            if vm.readPictures {
-                hintRow(String(format: L("search.readPictures.hint"),
-                               TextRecognitionService.searchFileLimit))
-            }
-
-        case .spotlight:
-            // Either field is a question on its own, and both narrow each other: full text
-            // inside PDFs, Pages and Word documents is the reason the mode exists.
-            FCXLFormRow(label: L("search.name")) {
-                queryField($vm.pattern, placeholder: L("search.name.placeholder"), focus: true)
-                historyButton(.name, into: $vm.pattern)
-            }
-            .id(SearchMode.spotlight)
             FCXLFormRow(label: L("search.text")) {
                 queryField($vm.contentQuery, placeholder: L("search.contentQuery.placeholder"))
                 historyButton(.text, into: $vm.contentQuery)
+                if !vm.fromIndex {
+                    option(L("search.caseShort"), symbol: "textformat.alt",
+                           tip: L("search.caseSensitive"), isOn: $vm.caseSensitive)
+                    option(L("search.regex"), symbol: "asterisk", tip: L("search.regex.tip"),
+                           isOn: $vm.textRegex)
+                }
             }
-            hintRow(L("search.spot.hint"))
+            FCXLFormRow {
+                inlineSwitch(L("search.fromIndex"), isOn: $vm.fromIndex)
+                if !vm.fromIndex {
+                    // Only on a walk: the index was built without looking inside a photograph.
+                    // It is about the text, and without one there is nothing to read them for.
+                    inlineSwitch(L("search.readPictures"), isOn: $vm.readPictures)
+                        .padding(.leading, 18)
+                        .disabled(vm.textQuery.isEmpty)
+                        .opacity(vm.textQuery.isEmpty ? 0.45 : 1)
+                }
+                Spacer()
+            }
+            if vm.fromIndex {
+                hintRow(L("search.spot.hint"))
+            } else if vm.readPictures, !vm.textQuery.isEmpty {
+                hintRow(String(format: L("search.readPictures.hint"),
+                               TextRecognitionService.searchFileLimit))
+            }
 
         case .duplicates:
             FCXLFormRow(label: L("search.dup.what")) {
@@ -1357,13 +1414,13 @@ struct AdvancedSearchContentView: View {
         .padding(.horizontal, 14)
     }
 
-    /// The same conditions in every mode, as far as the mode has them: size and date apply
-    /// everywhere; the type only where folders can be an answer; the name mask is a filter
+    /// The same conditions on both tabs, as far as the tab has them: size and date apply to both;
+    /// the type only to files, where folders can be an answer; the name mask only to duplicates,
     /// where it is not already the question.
     @ViewBuilder
     private var filterRows: some View {
         Divider().padding(.leading, 14)
-        if vm.searchMode == .byContent || vm.searchMode == .duplicates {
+        if vm.tab == .duplicates {
             FCXLFormRow(label: L("search.filters.mask")) {
                 FCXLDialogTextField(
                     text: $vm.nameMask,
@@ -1402,7 +1459,7 @@ struct AdvancedSearchContentView: View {
             Spacer()
         }
 
-        if vm.searchMode == .byName || vm.searchMode == .spotlight {
+        if vm.tab == .files {
             FCXLFormRow(label: L("search.type")) {
                 FCXLSegmented(items: Array(FileTypeOption.allCases), selection: $vm.fileType,
                               title: { $0.label })
@@ -1410,6 +1467,7 @@ struct AdvancedSearchContentView: View {
                 Spacer()
             }
             if vm.sizeRulesOutFolders { hintRow(L("search.size.noFolders")) }
+            if vm.textRulesOutFolders { hintRow(L("search.text.noFolders")) }
         }
 
         FCXLFormRow(label: L("search.date"), showDivider: false) {
@@ -1436,12 +1494,14 @@ struct AdvancedSearchContentView: View {
     private var resultsList: some View {
         SearchResultsTable(
             makeRows: { [vm] in
-                SearchResultRows.build(mode: vm.resultsMode,
-                                       results: vm.results,
-                                       duplicates: vm.duplicateResults)
+                guard vm.answerIsHere else { return [] }
+                return SearchResultRows.build(mode: vm.resultsMode,
+                                              results: vm.results,
+                                              duplicates: vm.duplicateResults)
             },
-            revision: vm.resultsRevision,
-            selection: $vm.selectedResults,
+            // The tab counts as well: the list empties under the other one and comes back.
+            revision: vm.resultsRevision * 2 + (vm.answerIsHere ? 0 : 1),
+            selection: $vm.shownSelection,
             folderSizes: vm.folderSizes,
             accent: PanelAppearanceSettings.nsColor(from: accentColorHex, fallback: .systemPurple),
             focusRequest: vm.focusRequest,
@@ -1455,11 +1515,11 @@ struct AdvancedSearchContentView: View {
             },
             onAction: { vm.perform($0) },
             makeMenu: { vm.resultsMenu() })
-        .frame(maxHeight: .infinity)
+        .frame(minHeight: 90, maxHeight: .infinity)
         .overlay {
             // An empty box said nothing: not asked yet, still looking, or nothing there.
-            if vm.resultCount == 0, !vm.isSearching {
-                Text(vm.hasSearched && vm.errorMessage == nil
+            if vm.shownCount == 0, !vm.isSearching {
+                Text(vm.hasSearched && vm.answerIsHere && vm.errorMessage == nil
                      ? L("search.empty.none") : L("search.empty.start"))
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
@@ -1500,29 +1560,21 @@ struct SearchKeyHandler: NSViewRepresentable {
             // Cmd+A — select all results
             if cmd && event.charactersIgnoringModifiers == "a" {
                 guard let vm else { return }
-                if vm.resultsMode == .duplicates {
-                    for group in vm.duplicateResults {
-                        for file in group.files {
-                            vm.selectedResults.insert(file)
-                        }
-                    }
-                } else {
-                    vm.selectedResults = Set(vm.results.map(\.path))
-                }
+                vm.shownSelection = Set(vm.allResultPaths)
                 return
             }
 
             // Cmd+D — deselect all
             if cmd && event.charactersIgnoringModifiers == "d" {
-                vm?.selectedResults.removeAll()
+                vm?.shownSelection = []
                 return
             }
 
             // Cmd+I — invert selection
             if cmd && event.charactersIgnoringModifiers == "i" {
                 guard let vm else { return }
-                let allPaths = Set(vm.results.map(\.path))
-                vm.selectedResults = allPaths.subtracting(vm.selectedResults)
+                // Every find, the copies in the groups too: among duplicates this used to clear it.
+                vm.shownSelection = Set(vm.allResultPaths).subtracting(vm.shownSelection)
                 return
             }
 

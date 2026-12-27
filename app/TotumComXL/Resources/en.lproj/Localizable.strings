@@ -630,6 +630,7 @@
 "context.unpack" = "Unpack...";
 "context.properties" = "Properties";
 "context.mkdir" = "Create folder";
+"context.mkdirSelection" = "Create folder with selection";
 "properties.section.xattr" = "Extended attributes";
 "properties.xattr.explain" = "What this is";
 "xattr.help.quarantine" = "macOS’ safety mark on downloaded files. The file itself is untouched — the mark only affects OPENING: a document asks «are you sure?» once, an app goes through the full Gatekeeper check (an unsigned one will not launch at all), and everything unpacked from a marked archive inherits the mark. Removing it removes the questions — do not do that for apps from doubtful places: it switches the check off.";
@@ -695,7 +696,6 @@
 "search.patternPlaceholder" = "Pattern";
 "search.pathLabel" = "Search in:";
 "search.pathPlaceholder" = "Folder path";
-"search.inContent" = "In file contents";
 "search.cancel" = "Stop";
 "search.search" = "Search";
 
@@ -741,6 +741,8 @@
 
 /* === Create dialogs === */
 "mkdir.message" = "Enter the new folder name. With slashes — a whole chain at once: toys/2025/photos";
+"mkdir.moveOne" = "Move \"%@\" into it";
+"mkdir.moveMany" = "Move the selection into it: %d";
 "mkdir.existsTitle" = "Folder already exists";
 "mkdir.errorTitle" = "Create folder error";
 "mkdir.emptyNameTitle" = "Empty name";
@@ -1370,8 +1372,7 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 "search.col.name" = "Name";
 "search.col.path" = "Path";
 "search.col.size" = "Size";
-"search.contentQuery" = "Text in files:";
-"search.contentQuery.placeholder" = "what to find inside files";
+"search.contentQuery.placeholder" = "a word inside the files — optional";
 "search.date" = "Date:";
 "search.dup.byHash" = "Exact copies";
 "search.dup.byName" = "Same name";
@@ -1381,19 +1382,20 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 "search.found" = "Found";
 "search.from" = "from";
 "search.hidden" = "Hidden files";
-"search.mode.content" = "By content";
-"search.mode.duplicates" = "Duplicates";
-"search.mode.name" = "By name";
-"search.mode.spotlight" = "Spotlight";
 "search.exclude" = "Skip folders:";
 "search.cappedOf" = "list trimmed — %d found, narrow the query";
+"search.tab.files" = "Files";
+"search.tab.duplicates" = "Duplicates";
+"search.fromIndex" = "Fast, from the macOS index";
+"search.text.noFolders" = "Only files have text in them: the condition \"Folders\" does not apply now.";
+"search.page" = "p. %1$d: %2$@";
 "search.spot.wholeDisk" = "Whole Mac";
-"search.spot.hint" = "Answers from the macOS index: instant, and with the text inside PDF, Pages and Word. No regular expressions, hidden files or package contents.";
-"search.spot.needQuery" = "Enter a name or text to find — Spotlight cannot list a whole disk.";
-"search.spot.noIndex" = "Spotlight does not index this volume — search by name instead.";
+"search.spot.hint" = "Answers at once, with the text inside PDF, Word, Excel and Pages. No regular expressions, hidden files or package contents.";
+"search.spot.needQuery" = "Enter a name or text: the index cannot list everything.";
+"search.spot.noIndex" = "macOS keeps no index of this disk — switch \"Fast\" off.";
 "search.spot.truncated" = "showing the first %d";
 "search.unchecked" = "places not checked: %d";
-"search.unchecked.tip" = "The folders would not open, or the expression took too long on a line of the file:";
+"search.unchecked.tip" = "The folder or file would not open, or the expression took too long:";
 "search.unchecked.more" = "…and %d more";
 "search.where.server" = "The active panel is on a server. The search goes over the disks of this Mac.";
 "search.size.noFolders" = "Size is a condition for files: there will be no folders in the answer.";
@@ -1462,15 +1464,12 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 "search.history.tip" = "What was searched before";
 "search.history.empty" = "Nothing searched yet";
 "search.history.clear" = "Clear history";
-"search.error.needText" = "Enter the text to look for inside files";
 "search.error.badRegex" = "The regular expression is malformed";
 "search.error.rootMissing" = "No such folder — check the \"In\" field";
 "search.error.rootNotFolder" = "The \"In\" field names a file, not a folder";
 "search.error.noAccess" = "No access to this folder";
-"search.spot.startFailed" = "Spotlight refused the query.";
-"search.modeLabel" = "Mode:";
+"search.spot.startFailed" = "The macOS index refused the query.";
 "search.path" = "In:";
-"search.pattern" = "File mask:";
 "search.recursive" = "In subfolders";
 "search.selected" = "Selected";
 "search.size" = "Size:";
@@ -2498,7 +2497,7 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "ocr.dialog.saved" = "Files saved: %d";
 "ocr.dialog.copied" = "Copied to the clipboard";
 "search.readPictures" = "Read pictures too (recognition)";
-"search.readPictures.hint" = "Every picture, scan and PDF is read by the macOS recogniser — a fraction of a second each, so one search reads at most %d files. Ordinary files are found as always; pictures are added to the list as they are read.";
+"search.readPictures.hint" = "macOS recognises the text in pictures, scans and PDFs: up to %d files per search, listed last.";
 "search.readPictures.stopped" = "%d pictures read — the search stopped there";
 
 /* Photo information */

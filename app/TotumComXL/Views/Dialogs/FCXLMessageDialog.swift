@@ -32,6 +32,8 @@ struct FCXLMessageConfig {
     var buttons: [FCXLMessageButton]
     /// "Don't show again" style checkbox under the message (nil = none).
     var checkboxTitle: String? = nil
+    /// Как стоит переключатель, когда окно открылось.
+    var checkboxInitial = false
     /// Non-nil turns on a single input field pre-filled with this value.
     var textFieldInitial: String? = nil
     var textFieldPlaceholder: String = ""
@@ -117,7 +119,7 @@ private struct FCXLMessageDialogView: View {
     let layout: FCXLMessageDialog.Layout
     let session: FCXLDialogSession<FCXLMessageResult>
 
-    @State private var checkboxOn = false
+    @State private var checkboxOn: Bool
     @State private var text: String
 
     init(config: FCXLMessageConfig, layout: FCXLMessageDialog.Layout,
@@ -126,6 +128,7 @@ private struct FCXLMessageDialogView: View {
         self.layout = layout
         self.session = session
         _text = State(initialValue: config.textFieldInitial ?? "")
+        _checkboxOn = State(initialValue: config.checkboxInitial)
     }
 
     var body: some View {

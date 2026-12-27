@@ -288,6 +288,7 @@ final class SearchActionsTests: XCTestCase {
     @MainActor
     func test_дубликаты_выбранноеИдётПоПорядкуГрупп() {
         let vm = AdvancedSearchViewModel()
+        vm.tab = .duplicates
         vm.resultsMode = .duplicates
         vm.duplicateResults = [
             DuplicateGroup(size: 9, hash: "a", files: ["/x/a1.bin", "/x/a2.bin"]),
@@ -468,17 +469,19 @@ final class SearchHistoryTests: XCTestCase {
         vm.sortDefaults = nil
         vm.rootPath = folder.path
 
-        vm.searchMode = .byName
         vm.pattern = "*.swift"
         vm.search()
         vm.cancelSearch()
-        vm.searchMode = .byContent
-        vm.contentQuery = "договор"
+        vm.ask(.duplicates)
+        vm.nameMask = "*.txt"
+        vm.search()
+        vm.cancelSearch()
+        vm.ask(.byContent)
         vm.search()
         vm.cancelSearch()
 
         XCTAssertEqual(SearchHistory.load(.name, from: defaults), ["*.swift"],
-                       "по содержимому маска — фильтр, в историю имён она не идёт")
+                       "маска дубликатов — фильтр, в историю имён она не идёт")
         XCTAssertEqual(SearchHistory.load(.text, from: defaults), ["договор"])
     }
 }

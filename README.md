@@ -53,7 +53,7 @@ The keys you already know: **F3** view, **F4** edit, **F5** copy, **F6** move, *
 - **Network.** SMB, AFP, FTP, SFTP, WebDAV, cloud storage through rclone or the clouds’ own apps (Google Drive, Dropbox, OneDrive, S3 and more; several accounts of one cloud), a browser for the local network that signs in the way Finder does — a password saved in Finder opens the shares with no extra window.
 - **A viewer for nearly everything.** Text and code with syntax highlighting in 194 languages (found by name, extension, first line or content), Markdown, PDF with bookmarks, DjVu, images, video and audio (WMA, APE, RealAudio and DTS too) with full stream details, PostScript and EPS, DXF drawings, e-books.
 - **Editor and terminal.** An embedded code editor and an external editor of your choice. A terminal in a panel or at the bottom of the window, split into parts, each part with its own tabs (Option+1…9), search in the output, your own colours; Cmd+] walks through every terminal of the window.
-- **Search.** By name and content, Spotlight, a duplicate finder, Unicode-aware for every language.
+- **Search.** By name and text at once, including inside PDF and Word; instant answers from the Spotlight index; a duplicate finder; Unicode-aware for every language.
 - **A drawer over any app.** Totum Drawer is a file panel that slides out from the edge of the screen on a hotkey or a two-finger swipe from the edge of the trackpad — drag a file into the browser or a messenger without switching windows. It runs on its own, with its own settings.
 - **Trackpad and mouse.** Pinch to resize the list in every view, a drag rectangle to select files as in Explorer.
 - **Git marks** in the file list, colour rules for files, Finder tags.

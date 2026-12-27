@@ -19,6 +19,8 @@ protocol PanelActionDelegate: AnyObject {
     /// Empty the Trash completely.
     func panelDidRequestEmptyTrash(_ panel: PanelViewController)
     func panelDidRequestMkdir(_ panel: PanelViewController)
+    /// То же из меню файла: новая папка забирает эти файлы к себе.
+    func panelDidRequestMkdir(_ panel: PanelViewController, moving items: [FileItem])
     func panelDidRequestRename(_ panel: PanelViewController, item: FileItem)
     func panelDidRequestInlineRename(_ panel: PanelViewController, item: FileItem, newName: String)
     func panelDidRequestMultiRename(_ panel: PanelViewController)

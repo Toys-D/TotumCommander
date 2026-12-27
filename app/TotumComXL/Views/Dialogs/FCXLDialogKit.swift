@@ -1193,7 +1193,13 @@ struct FCXLDialogTextField: NSViewRepresentable {
         // a tag, or a stepper changing a counter value. During normal typing the two are already
         // equal (controlTextDidChange writes text synchronously), so this is a no-op then and the
         // caret is left alone; it only moves to the end when an external edit lands mid-focus.
-        guard field.stringValue != text else { return }
+        guard field.stringValue != text else {
+            // Привязка догнала поле: набранное до этого — уже не эхо. Иначе то же значение,
+            // выбранное потом из меню, поле приняло бы за свой набор и осталось с прежним
+            // текстом, а программа работала бы с выбранным.
+            _ = context.coordinator.echo.isEcho(of: text)
+            return
+        }
         // Эхо собственного набора: поле уже правее привязки на только что нажатый знак,
         // и «синхронизация» стёрла бы его.
         guard !context.coordinator.echo.isEcho(of: text) else { return }

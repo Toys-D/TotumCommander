@@ -21,21 +21,9 @@ private func ownDefaults() -> UserDefaults {
     return defaults
 }
 
-// MARK: - Режимы
+// MARK: - Критерии дубликатов
 
 final class SearchModeOrderTests: XCTestCase {
-
-    func test_вкладкиИдутОтПростогоКОсобому() {
-        XCTAssertEqual(SearchMode.allCases, [.byName, .byContent, .spotlight, .duplicates])
-    }
-
-    func test_уКаждойВкладкиЕстьПодписьИЗначок() {
-        for mode in SearchMode.allCases {
-            XCTAssertFalse(mode.title.isEmpty)
-            XCTAssertFalse(mode.title.hasPrefix("search."), "нет перевода: \(mode.title)")
-            XCTAssertFalse(mode.symbol.isEmpty)
-        }
-    }
 
     func test_критерииДубликатов_начинаютсяСТочныхКопий() {
         XCTAssertEqual(DuplicateMode.shown.first, .byHash)
@@ -188,51 +176,24 @@ final class SearchFilterSummaryTests: XCTestCase {
         XCTAssertFalse(state.isNarrowing)
     }
 
+    /// Имя, которое искали на «Файлах», не становится условием на «Дубликатах» — и наоборот.
     @MainActor
-    func test_маска_фильтрТолькоТам_гдеОнаНеГлавноеПоле() {
+    func test_имяИМаскаДубликатов_порознь() {
         let vm = AdvancedSearchViewModel()
-        vm.nameMask = "*.txt"
-        vm.searchMode = .byName
-        XCTAssertEqual(vm.filterState.nameMask, "", "по имени маска — главное поле, не фильтр")
-        vm.searchMode = .byContent
-        XCTAssertEqual(vm.filterState.nameMask, "*.txt")
-        vm.searchMode = .duplicates
-        XCTAssertEqual(vm.filterState.nameMask, "*.txt")
-    }
-
-    /// Искали «договор» по имени, перешли на «По содержимому» — и слово осталось условием на
-    /// имя файла: в файлах с другими именами текст не искали, и ответ был пустым.
-    @MainActor
-    func test_запросПоИмени_неСтановитсяФильтромНаДругихВкладках() {
-        let vm = AdvancedSearchViewModel()
-        vm.searchMode = .byName
         vm.pattern = "договор"
-        for mode in [SearchMode.byContent, .duplicates] {
-            vm.searchMode = mode
-            XCTAssertEqual(vm.filterState.nameMask, "*", "\(mode)")
-            XCTAssertFalse(vm.filterState.isNarrowing, "\(mode)")
-        }
+        vm.ask(.duplicates)
+        XCTAssertEqual(vm.filterState.nameMask, "*")
+        XCTAssertFalse(vm.filterState.isNarrowing)
         vm.nameMask = "*.txt"
-        vm.searchMode = .byName
-        XCTAssertEqual(vm.pattern, "договор", "и наоборот: маска файлов не трогает вопрос")
-    }
-
-    @MainActor
-    func test_тип_фильтрТолькоТам_гдеБываютПапки() {
-        let vm = AdvancedSearchViewModel()
-        vm.fileType = .dirsOnly
-        vm.searchMode = .byName
-        XCTAssertEqual(vm.filterState.type, .dirsOnly)
-        vm.searchMode = .byContent
-        XCTAssertEqual(vm.filterState.type, .all, "внутри папки текста нет — условие не действует")
-        vm.searchMode = .duplicates
-        XCTAssertEqual(vm.filterState.type, .all)
+        vm.ask(.byName)
+        XCTAssertEqual(vm.pattern, "договор")
+        XCTAssertEqual(vm.filterState.nameMask, "")
     }
 
     @MainActor
     func test_толькоПапкиИРазмер_ответаНеБудет_иОбЭтомСказано() {
         let vm = AdvancedSearchViewModel()
-        vm.searchMode = .byName
+        vm.ask(.byName)
         vm.fileType = .dirsOnly
         XCTAssertFalse(vm.sizeRulesOutFolders)
         vm.minSizeValue = "1"
@@ -240,7 +201,7 @@ final class SearchFilterSummaryTests: XCTestCase {
         vm.fileType = .all
         XCTAssertFalse(vm.sizeRulesOutFolders, "файлы в ответе останутся")
         vm.fileType = .dirsOnly
-        vm.searchMode = .byContent
+        vm.ask(.byContent)
         XCTAssertFalse(vm.sizeRulesOutFolders, "там условие «Папки» не действует")
     }
 
@@ -248,7 +209,7 @@ final class SearchFilterSummaryTests: XCTestCase {
     func test_сбросить_убираетУсловия_ноНеПропускать() {
         let vm = AdvancedSearchViewModel()
         let excludeBefore = vm.excludeSpec
-        vm.searchMode = .byContent
+        vm.ask(.duplicates)
         vm.pattern = "договор"
         vm.nameMask = "*.txt"
         vm.minSizeValue = "5"
@@ -269,7 +230,7 @@ final class SearchFilterSummaryTests: XCTestCase {
     @MainActor
     func test_сбросить_поИмени_неСтираетГлавноеПоле() {
         let vm = AdvancedSearchViewModel()
-        vm.searchMode = .byName
+        vm.ask(.byName)
         vm.pattern = "отчёт"
         vm.minSizeValue = "5"
         vm.resetFilters()
@@ -311,18 +272,9 @@ final class SearchRecentPlacesTests: XCTestCase {
 final class SearchValidationTests: XCTestCase {
 
     @MainActor
-    func test_поСодержимому_безТекста_говоритЧегоНеХватает() {
-        let vm = AdvancedSearchViewModel()
-        vm.searchMode = .byContent
-        vm.contentQuery = "   "
-        // Раньше кнопка «Найти» в этом случае просто ничего не делала.
-        XCTAssertEqual(vm.problemBeforeSearch, L("search.error.needText"))
-    }
-
-    @MainActor
     func test_поИмени_пустаяМаска_значитВсёПодряд() {
         let vm = AdvancedSearchViewModel()
-        vm.searchMode = .byName
+        vm.ask(.byName)
         vm.pattern = ""
         XCTAssertNil(vm.problemBeforeSearch)
     }
@@ -330,7 +282,7 @@ final class SearchValidationTests: XCTestCase {
     @MainActor
     func test_spotlight_безИмениИТекста_проситЗапрос() {
         let vm = AdvancedSearchViewModel()
-        vm.searchMode = .spotlight
+        vm.ask(.spotlight)
         vm.pattern = "*"
         vm.contentQuery = ""
         XCTAssertEqual(vm.problemBeforeSearch, L("search.spot.needQuery"))
@@ -341,7 +293,7 @@ final class SearchValidationTests: XCTestCase {
     @MainActor
     func test_дубликаты_запросНеНужен() {
         let vm = AdvancedSearchViewModel()
-        vm.searchMode = .duplicates
+        vm.ask(.duplicates)
         vm.pattern = ""
         XCTAssertNil(vm.problemBeforeSearch)
     }
@@ -358,7 +310,7 @@ final class SearchStartTests: XCTestCase {
         let defaults = ownDefaults()
         let vm = AdvancedSearchViewModel()
         vm.placesDefaults = defaults
-        vm.searchMode = .byName
+        vm.ask(.byName)
         vm.rootPath = folder.path
         vm.selectedResults = ["/x/прошлая находка.txt"]
 
@@ -381,7 +333,7 @@ final class SearchStartTests: XCTestCase {
         vm.selectedResults = ["/x/a2.bin"]
 
         // Вкладку переключили, чтобы готовить следующий вопрос; ответ на прошлый остаётся.
-        vm.searchMode = .byName
+        vm.ask(.byName)
 
         XCTAssertEqual(vm.resultCount, 2)
         XCTAssertEqual(vm.selectedPaths, ["/x/a2.bin"])
@@ -396,8 +348,7 @@ final class SearchStartTests: XCTestCase {
         let defaults = ownDefaults()
         let vm = AdvancedSearchViewModel()
         vm.placesDefaults = defaults
-        vm.searchMode = .byContent
-        vm.contentQuery = ""
+        vm.ask(.spotlight)
         vm.selectedResults = ["/x/находка.txt"]
 
         vm.search()
@@ -405,7 +356,7 @@ final class SearchStartTests: XCTestCase {
         XCTAssertEqual(vm.selectedResults, ["/x/находка.txt"])
         XCTAssertFalse(vm.hasSearched)
         XCTAssertFalse(vm.isSearching)
-        XCTAssertEqual(vm.errorMessage, L("search.error.needText"))
+        XCTAssertEqual(vm.errorMessage, L("search.spot.needQuery"))
         XCTAssertTrue(SearchRecentPlaces.load(from: defaults).isEmpty)
     }
 }

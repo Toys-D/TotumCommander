@@ -5,8 +5,9 @@ import XCTest
 /// Пароль SMB уходит утилите через её терминал, а не строкой запуска, которую видит `ps`.
 final class TTYPasswordRunnerTests: XCTestCase {
     /// Стоит вместо `smbutil`: спрашивает пароль у терминала без эха, как она, и пишет, что
-    /// получила и с какой строкой запуска.
-    private let asker = ["-f", "-c", "print -n 'Password for nas.test: '; read -rs got; print; print \"args:$*\"; print \"got:$got\"", "zsh", "view", "//user@nas.test"]
+    /// получила и с какой строкой запуска. Эхо выключено до вопроса: иначе ответ, пришедший
+    /// быстро, терминал успевал показать.
+    private let asker = ["-f", "-c", "stty -echo; print -n 'Password for nas.test: '; read -r got; print; print \"args:$*\"; print \"got:$got\"", "zsh", "view", "//user@nas.test"]
 
     func test_парольУходитВТерминал_аНеВСтрокуЗапуска() throws {
         let secret = "тест-пароль 1"

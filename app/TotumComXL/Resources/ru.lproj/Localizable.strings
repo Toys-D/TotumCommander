@@ -642,6 +642,7 @@
 "context.unpack" = "Распаковать...";
 "context.properties" = "Свойства";
 "context.mkdir" = "Создать папку";
+"context.mkdirSelection" = "Создать папку с выделенным";
 "properties.section.xattr" = "Расширенные атрибуты";
 "properties.xattr.explain" = "Что это такое";
 "xattr.help.quarantine" = "Защитная метка macOS на скачанных файлах. Сам файл не меняется ни на байт — метка влияет только на открытие: документ спросит «вы уверены?» один раз, программа пройдёт полную проверку Gatekeeper (неподписанная не запустится вовсе), а всё распакованное из помеченного архива унаследует метку. Снятие метки убирает вопросы — для программ из сомнительных мест этого делать не стоит: отключится проверка.";
@@ -707,7 +708,6 @@
 "search.patternPlaceholder" = "Паттерн";
 "search.pathLabel" = "Искать в:";
 "search.pathPlaceholder" = "Путь к папке";
-"search.inContent" = "В содержимом файлов";
 "search.cancel" = "Остановить";
 "search.search" = "Искать";
 
@@ -753,6 +753,8 @@
 
 /* === Создание === */
 "mkdir.message" = "Введите имя новой папки. Через косую черту — сразу цепочка: toys/2025/фото";
+"mkdir.moveOne" = "Переместить в неё «%@»";
+"mkdir.moveMany" = "Переместить в неё выделенное: %d";
 "mkdir.existsTitle" = "Папка уже существует";
 "mkdir.errorTitle" = "Ошибка создания папки";
 "mkdir.emptyNameTitle" = "Пустое имя";
@@ -986,26 +988,26 @@
 
 /* === Расширенный поиск === */
 "search.title" = "Расширенный поиск";
-"search.pattern" = "Маска файлов:";
-"search.contentQuery" = "Текст в файлах:";
-"search.contentQuery.placeholder" = "что найти внутри файлов";
+"search.contentQuery.placeholder" = "слово внутри файлов — не обязательно";
 "search.path" = "Где:";
 "search.browse" = "Обзор…";
 "search.regex" = "Regex";
 "search.recursive" = "В подпапках";
 "search.hidden" = "Скрытые файлы";
-"search.modeLabel" = "Режим:";
-"search.mode.name" = "По имени";
-"search.mode.spotlight" = "Spotlight";
 "search.exclude" = "Пропускать:";
 "search.cappedOf" = "список урезан — найдено %d, уточните запрос";
+"search.tab.files" = "Файлы";
+"search.tab.duplicates" = "Дубликаты";
+"search.fromIndex" = "Быстро, из индекса macOS";
+"search.text.noFolders" = "Текст бывает только в файлах: условие «Папки» сейчас не действует.";
+"search.page" = "с. %1$d: %2$@";
 "search.spot.wholeDisk" = "Весь Mac";
-"search.spot.hint" = "Ответ из индекса macOS: мгновенно и с текстом внутри PDF, Pages и Word. Без регулярных выражений, скрытых файлов и содержимого программ.";
-"search.spot.needQuery" = "Введите имя или текст для поиска — Spotlight не умеет выдавать весь диск.";
-"search.spot.noIndex" = "Spotlight не индексирует этот том — ищите по имени.";
+"search.spot.hint" = "Ответ сразу, с текстом внутри PDF, Word, Excel и Pages. Без регулярных выражений, скрытых файлов и содержимого программ.";
+"search.spot.needQuery" = "Введите имя или текст: выдать всё подряд индекс не может.";
+"search.spot.noIndex" = "macOS не ведёт индекс этого диска — выключите «Быстро».";
 "search.spot.truncated" = "показаны первые %d";
 "search.unchecked" = "не проверено мест: %d";
-"search.unchecked.tip" = "Папки не открылись, или на строке файла выражение оказалось слишком долгим:";
+"search.unchecked.tip" = "Папка или файл не открылись, либо выражение оказалось слишком долгим:";
 "search.unchecked.more" = "…и ещё %d";
 "search.where.server" = "Активная панель — на сервере. Поиск идёт по дискам этого Mac.";
 "search.size.noFolders" = "Размер — условие для файлов: папок в ответе не будет.";
@@ -1074,14 +1076,11 @@
 "search.history.tip" = "Что искали раньше";
 "search.history.empty" = "Пока ничего не искали";
 "search.history.clear" = "Очистить историю";
-"search.error.needText" = "Введите текст, который искать в файлах";
 "search.error.badRegex" = "Регулярное выражение записано с ошибкой";
 "search.error.rootMissing" = "Такой папки нет — проверьте поле «Где»";
 "search.error.rootNotFolder" = "В поле «Где» указан файл, а не папка";
 "search.error.noAccess" = "Нет доступа к этой папке";
-"search.spot.startFailed" = "Spotlight отклонил запрос.";
-"search.mode.content" = "По содержимому";
-"search.mode.duplicates" = "Дубликаты";
+"search.spot.startFailed" = "Индекс macOS отклонил запрос.";
 "search.dupMode" = "Критерий:";
 "search.dup.byName" = "Одинаковые имена";
 "search.dup.bySize" = "Одинаковый размер";
@@ -2504,7 +2503,7 @@ Totum Commander может забирать свои F-клавиши, пока 
 "ocr.dialog.saved" = "Сохранено файлов: %d";
 "ocr.dialog.copied" = "Скопировано в буфер";
 "search.readPictures" = "Искать и в картинках (распознавание)";
-"search.readPictures.hint" = "Каждая картинка, скан и PDF читаются распознавателем macOS — это доли секунды на файл, поэтому за один поиск читается не больше %d файлов. Обычные файлы находятся как всегда, картинки добавляются в список по мере чтения.";
+"search.readPictures.hint" = "Текст в картинках, сканах и PDF распознаёт macOS: до %d файлов за поиск, они появятся последними.";
 "search.readPictures.stopped" = "Картинок прочитано %d — дальше поиск остановился";
 
 /* Сведения о снимке */

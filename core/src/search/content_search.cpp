@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <fstream>
 #include <optional>
@@ -145,7 +146,8 @@ enum class FileKind {
     LinesAfterMark,  ///< The same, behind a three-byte UTF-8 mark.
     Wide16,      ///< UTF-16 with a byte-order mark.
     Wide32,      ///< UTF-32 with a byte-order mark.
-    Binary       ///< Not text, or not readable.
+    Binary,      ///< Not text.
+    Closed       ///< macOS did not let us look: what is inside is not known.
 };
 
 /// The same rule the editor and the viewer follow: a mark at the start names the encoding and
@@ -153,9 +155,11 @@ enum class FileKind {
 /// binary. In Latin text every second byte of UTF-16 is a zero, so the mark has to be looked
 /// for first.
 auto sniff_file(const std::filesystem::path& path) -> FileKind {
+    errno = 0;
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) {
-        return FileKind::Binary;
+        // Anything else — the file vanished meanwhile, say — leaves nothing to check.
+        return errno == EACCES || errno == EPERM ? FileKind::Closed : FileKind::Binary;
     }
     std::array<char, 512> buffer{};
     ifs.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
@@ -331,7 +335,16 @@ auto ContentSearch::search(std::string_view root_path,
                                    "Invalid regex pattern",
                                    root.string());
     }
-    const NameMaskSet name_masks(options.name_mask);
+    const NameMaskSet name_masks(options.name_is_regex ? std::string_view() : options.name_mask);
+    std::optional<TextRegex> name_regex;
+    if (options.name_is_regex && !options.name_mask.empty()) {
+        name_regex = TextRegex::compile(to_composed_form(options.name_mask), false);
+        if (!name_regex) {
+            return common::Error::make(common::ErrorCode::InvalidArgument,
+                                       "Invalid regex pattern",
+                                       root.string());
+        }
+    }
 
     cancelled_ = false;
     unchecked_.clear();
@@ -377,6 +390,10 @@ auto ContentSearch::search(std::string_view root_path,
 
     const auto read_file = [&](const std::filesystem::path& file) {
         const FileKind kind = sniff_file(file);
+        if (kind == FileKind::Closed) {
+            unchecked_.push_back(file);
+            return;
+        }
         if (kind == FileKind::Binary) {
             return;
         }
@@ -499,6 +516,16 @@ auto ContentSearch::search(std::string_view root_path,
             (!options.include_hidden && has_hidden_flag(entry_path)) ||
             !options.limits.allows(entry_path)) {
             continue;
+        }
+
+        if (name_regex) {
+            const auto answer = name_regex->find(to_composed_form(name), &cancelled_);
+            if (answer.outcome == TextRegex::Outcome::GaveUp && !cancelled_) {
+                unchecked_.push_back(entry_path);
+            }
+            if (answer.outcome != TextRegex::Outcome::Found) {
+                continue;
+            }
         }
 
         search_file(entry_path);

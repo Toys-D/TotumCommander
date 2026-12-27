@@ -2800,11 +2800,31 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     /// Single entry point for directory creation (F7, context menu, toolbar).
     /// Runloop callout so the FCXLDialog's input isn't starved when invoked from a
     /// parked main queue (SwiftUI context menu).
-    private func performMkdir(vm: PanelViewModel) {
-        fcxlPresentModal { [weak self] in self?.performMkdirNow(vm: vm) }
+    ///
+    /// `items` — кого новая папка может забрать к себе; nil — выделенных в панели.
+    private func performMkdir(vm: PanelViewModel, moving items: [FileItem]? = nil) {
+        fcxlPresentModal { [weak self] in self?.performMkdirNow(vm: vm, moving: items) }
     }
 
-    private func performMkdirNow(vm: PanelViewModel) {
+    /// Файлы, которые предложит забрать новая папка. Диск NTFS, открытый только на чтение, не в
+    /// счёт: создание папки его отключает, и переносить следом ещё неоткуда.
+    private func itemsForNewFolder(_ items: [FileItem]?, vm: PanelViewModel) -> [FileItem] {
+        let offered = items ?? FolderWithSelection.marked(in: vm)
+        guard !offered.isEmpty, FolderWithSelection.isAllowed(in: vm) else { return [] }
+        if !vm.insideRemote, !VolumeInterfaceDetector.isOnNetworkVolume(vm.currentPath),
+           operationsService.isReadOnlyNTFS(at: vm.currentPath) { return [] }
+        return offered
+    }
+
+    /// Папка создана — перенести в неё файлы: той же дорогой, что F6, только без вопроса «куда».
+    private func move(_ items: [FileItem], intoNewFolder folder: String, vm: PanelViewModel) {
+        let movable = FolderWithSelection.movable(items, into: folder)
+        guard !movable.isEmpty else { return }
+        performTransfer(items: movable, sourceVM: vm, isCopy: false,
+                        destination: folder, destinationVM: vm, skipConfirmation: true)
+    }
+
+    private func performMkdirNow(vm: PanelViewModel, moving items: [FileItem]?) {
         // Creating an empty folder inside an archive isn't supported — most
         // archive formats don't store standalone empty directories.
         guard !vm.insideArchive else {
@@ -2815,15 +2835,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             return
         }
 
-        guard let folderName = DialogService.shared.showTextInput(
-            title: L("mkdir.title"),
-            message: L("mkdir.message"),
-            defaultValue: "",
-            confirmButtonTitle: L("mkdir.create")
-        ) else { return }
+        let offered = itemsForNewFolder(items, vm: vm)
+        guard let answer = DialogService.shared.showNewFolder(moving: offered) else { return }
 
-        let trimmed = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = answer.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let moving = answer.moves ? offered : []
+        let parent = vm.currentPath
+        let newFolder = FolderWithSelection.path(ofNew: trimmed, in: parent)
         // Курсор — на первое звено: «toys/alsde/dk» создаёт цепочку, а в этой папке
         // появляется только «toys».
         let cursorName = FileOperationsService.folderComponents(of: trimmed).first ?? trimmed
@@ -2833,8 +2852,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             Task { @MainActor in
                 do {
                     try await remoteTransferService.createRemoteDirectory(
-                        name: trimmed, at: vm.currentPath, session: session)
+                        name: trimmed, at: parent, session: session)
                     vm.reloadKeepingCursor(preferredName: trimmed)
+                    // Пока сервер отвечал, панель могла уйти с него.
+                    if vm.insideRemote, vm.remoteSession?.id == session.id {
+                        move(moving, intoNewFolder: newFolder, vm: vm)
+                    }
                 } catch {
                     DialogService.shared.showOperationError(
                         title: L("mkdir.errorTitle"), error: error)
@@ -2843,15 +2866,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         } else {
             Task { @MainActor in
                 do {
-                    try operationsService.createDirectory(at: vm.currentPath, name: trimmed)
+                    try operationsService.createDirectory(at: parent, name: trimmed)
                     vm.reloadKeepingCursor(preferredName: cursorName)
+                    move(moving, intoNewFolder: newFolder, vm: vm)
                 } catch let nsError as NSError
                     where nsError.domain == "FileOperationsService" && nsError.code == -100 {
                     // Read-only NTFS volume — create the folder via libntfs-3g
                     // (unmount → mkdir → remount), same as copy/move to NTFS.
                     do {
                         try await operationsService.createDirectoryOnNTFS(
-                            at: vm.currentPath, name: trimmed)
+                            at: parent, name: trimmed)
                         vm.reloadKeepingCursor(preferredName: trimmed)
                         // The volume remounts asynchronously after the op — reload
                         // once more shortly in case it wasn't ready above.
@@ -4245,6 +4269,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
 
     func panelDidRequestMkdir(_ panel: PanelViewController) {
         performMkdir(vm: panel.viewModel)
+    }
+
+    func panelDidRequestMkdir(_ panel: PanelViewController, moving items: [FileItem]) {
+        performMkdir(vm: panel.viewModel, moving: items)
     }
 
     func panelDidRequestRename(_ panel: PanelViewController, item: FileItem) {

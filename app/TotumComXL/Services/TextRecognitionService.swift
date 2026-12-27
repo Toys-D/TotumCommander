@@ -564,7 +564,7 @@ extension TextRecognitionService {
         var reachedLimit = false
 
         for path in candidates(under: root, recursive: recursive, includeHidden: includeHidden,
-                               excludes: excludes) {
+                               excludes: excludes, shouldCancel: shouldCancel) {
             if shouldCancel() { break }
             if examined >= limit { reachedLimit = true; break }
             examined += 1
@@ -593,9 +593,11 @@ extension TextRecognitionService {
         return text.range(of: wanted, options: [.caseInsensitive, .diacriticInsensitive]) != nil
     }
 
-    /// The files worth opening: pictures, scans and PDFs, in reading order of the folder.
+    /// The files worth opening, in reading order of the folder: pictures, scans and PDFs — or
+    /// whatever `accepts` says (the search inside documents walks the same way).
     static func candidates(under root: String, recursive: Bool, includeHidden: Bool,
-                           excludes: [String]) -> [String] {
+                           excludes: [String], shouldCancel: () -> Bool = { false },
+                           accepts: (String) -> Bool = { canReadText(in: $0) }) -> [String] {
         let manager = FileManager.default
         var options: FileManager.DirectoryEnumerationOptions = []
         if !includeHidden { options.insert(.skipsHiddenFiles) }
@@ -607,12 +609,13 @@ extension TextRecognitionService {
         var found: [String] = []
         let excluded = SearchExclusions.sieve(excludes)
         for case let url as URL in walker {
+            if shouldCancel() { break }
             let path = url.path
             if excluded(path) {
                 walker.skipDescendants()
                 continue
             }
-            guard canReadText(in: path) else { continue }
+            guard accepts(path) else { continue }
             found.append(path)
         }
         return found.sorted()

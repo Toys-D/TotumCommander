@@ -185,7 +185,7 @@ Tabs come in four kinds: a folder, a **terminal** (section 10), a **remote conne
 | F4 | Edit | Section 7. |
 | F5 | Copy to the other panel | A dialog with the destination folder (any path can be typed), a "To queue (F2)" button and a "Don’t show this dialog again" checkbox. |
 | F6 | Move to the other panel | The same. |
-| F7 | New folder | The name is asked; not inside an archive. |
+| F7 | New folder | The name is asked; not inside an archive. With files selected there is a switch under the name, "Move the selection into it": it is on from the start, and the files move into the new folder. The same is in the menu of a file: "Create folder with selection". ⌘Z brings the files back, a second ⌘Z removes the folder. |
 | ⇧F4 | Create text file | As in Total Commander: the name is asked, the file is made and opened in the editor at once; an existing name simply opens. |
 | F8 | Delete | To the Trash, with confirmation (configurable). A single .app opens the **program uninstaller** instead (section 9.13). |
 | ⇧F8, ⇧Delete | Delete, bypassing the Trash | Permanently, with a separate warning. |
@@ -301,25 +301,29 @@ With the setting "Editor (F4) in the opposite panel" the editor is embedded in t
 
 The "Advanced Search" window.
 
-The form reads top to bottom: **how** to search (the tabs), **what** to look for (the tab's main field), **where** — and the folded **Filters** block that narrows the answer.
+The form reads top to bottom: **what** to look for, **where** — and the folded **Filters** block that narrows the answer.
 
-**Tabs**: **By name**, **By content** (text inside files), **Spotlight** (from the macOS index, instant, looks inside PDF, Pages, Word; no regular expressions and no hidden files; can search the whole Mac), **Duplicates** (exact copies, same name, same size). The list keeps the finds of the last search until a new one starts — the tab can be switched while preparing the next query.
+**Tabs**: **Files** (by name and by the text inside) and **Duplicates** (exact copies or same names). The list keeps the finds of the last search until a new one starts — the tab can be switched while preparing the next query.
 
-**What to look for**: by name — a mask, one or several separated by ";" (`*.jpg;*.png`), a word with no wildcards is looked for as a piece of a name, square brackets are just brackets; with **Regex** — a regular expression, which knows letters of any alphabet and ignores case in names; by content — the text, with the **Match case** and **Regex** buttons beside it and **search in pictures too** below (text recognition in pictures, scans and PDFs, with a cap on the number of files per search).
+**Name and text** work together: with one field filled in the search goes by it, with both it finds the files where both fit. **Name** is a mask, one or several separated by ";" (`*.jpg;*.png`); a word with no wildcards is looked for as a piece of a name, square brackets are just brackets; `*` or nothing means any name. **Text** is a word or a phrase inside files. Each field has a **Regex** button of its own: an expression knows letters of any alphabet and ignores case in names; in the text that is up to the **Match case** button.
 
-**Where**: the active panel's folder when the window opens. The search goes over the disks of this Mac: when the active panel is on a server, the field gets the other panel's folder, with a reminder under it. **Go to** then opens the find in a local tab, and the server's tab stays. The clock button next to the field offers quick places: the active panel, the other panel, the home folder and the places searched recently. Below — **In subfolders** and **Hidden files** (Spotlight has **Whole Mac** instead).
+**Fast, from the macOS index** answers at once, with no walk over the disk: the index (Spotlight) already knows the names and the text, including inside Excel, PowerPoint and Pages. It can search the whole Mac. In exchange there are no regular expressions, no hidden files and no package contents, and it works only on disks macOS keeps an index of.
 
-**Filters** — the same for every tab: **mask** (where it is not the main field: in "By content" it decides which files are opened, in "Duplicates" which groups are shown), **skip** (exclusion masks, remembered), **size** from–to (units as in the panel, by the thousand; "1.5" is fine; size is a condition for files, so such an answer has no folders), **type** (all, files, folders — where folders can be an answer), **date** (today, past week, past month, past year or a custom range; whole days). The folded block shows what is set inside; **Reset** clears this search's conditions and keeps "skip".
+**Read pictures too** — text recognition in pictures, scans and PDFs without text, with a cap on the number of files per search. Available once some text is entered.
 
-**Hidden files** off means neither dot-files nor the ones the system hides (like `~/Library`) are shown, and hidden folders are not entered at all — in every mode.
+**Where**: the active panel's folder when the window opens. The search goes over the disks of this Mac: when the active panel is on a server, the field gets the other panel's folder, with a reminder under it. **Go to** then opens the find in a local tab, and the server's tab stays. The clock button next to the field offers quick places: the active panel, the other panel, the home folder and the places searched recently. Below — **In subfolders** and **Hidden files** (with "Fast" on, **Whole Mac** instead).
 
-**By content**: letter case is ignored unless **Match case** is on. Files in UTF-8, Windows-1251 and UTF-16 are read. A file is listed once: under its name — the first matching line with its number, and how many more lines matched.
+**Filters** — the same for both tabs: **mask** (only on "Duplicates": which groups are shown), **skip** (exclusion masks, remembered), **size** from–to (units as in the panel, by the thousand; "1.5" is fine; size is a condition for files, so such an answer has no folders), **type** (all, files, folders — only on "Files"; with a text given, the condition "folders" does not apply: only files have text in them), **date** (today, past week, past month, past year or a custom range; whole days). The folded block shows what is set inside; **Reset** clears this search's conditions and keeps "skip".
+
+**Hidden files** off means neither dot-files nor the ones the system hides (like `~/Library`) are shown, and hidden folders are not entered at all — on both tabs.
+
+**Where the text is read**: in ordinary text files (UTF-8, Windows-1251 and UTF-16) and inside documents — PDF, Word (doc, docx), RTF and OpenDocument (odt). A file is listed once: under its name — the first matching line with its number, for a PDF the page number, and how many more places matched. A PDF made of scans is read by **Read pictures too**; Excel, PowerPoint and Pages by **Fast**.
 
 **Duplicates**: only separate files count as copies — a link to a file and a second name of the same file (a hard link) are left out. The groups wasting the most space come first. **Select spares** under the list marks every copy but one in each group — the newest, the oldest or the first by path; next to it stands how much space would be freed, and a warning when every copy of some group is selected.
 
 **The list of finds** is a table: name, folder (counted from where the search started), size, date modified. A click on a column header sets the order, another click reverses it; the order is remembered. Finds appear while the search is still running.
 
-**Places not checked** — an orange line under the list: some folders would not open (macOS gave no access, or the folder vanished during the search), or a regular expression took too long on a line of a file. Everything else was checked to the end; the tooltip names the places. "Full Disk Access" in System Settings opens the closed folders.
+**Places not checked** — an orange line under the list: some folders, files or documents would not open (macOS gave no access, the document has a password or is damaged, its contents are still in the cloud, the folder vanished during the search), or a regular expression took too long. Everything else was checked to the end; the tooltip names the places. "Full Disk Access" in System Settings opens the closed folders.
 
 **What to do with finds** — by button, key or right click:
 
@@ -333,7 +337,7 @@ The form reads top to bottom: **how** to search (the tabs), **what** to look for
 | **To panel** — all finds as a flat list in the active panel: everything a panel can do then works on them; ".." leads back to the plain folder | button |
 | Copy path | right click |
 
-While the search window is in front, the F-keys are about the finds, not about the panel behind it. The clock button next to the main field holds what was searched before. A big result list is capped with a hint to refine the query.
+While the search window is in front, the F-keys are about the finds, not about the panel behind it. The clock buttons next to "Name" and "Text" hold what was searched before. A big result list is capped with a hint to refine the query.
 
 ---
 

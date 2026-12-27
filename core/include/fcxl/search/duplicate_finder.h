@@ -42,7 +42,8 @@ public:
     /// The older, positional form: hidden places are left out.
     [[nodiscard]] auto find(std::string_view root_path, DuplicateStrategy strategy = DuplicateStrategy::ByHash, bool recursive = true, const std::vector<std::string>& exclude_patterns = {}, DuplicateCallback on_found = nullptr, ScanProgressCallback on_scan_dir = nullptr) -> common::Result<std::vector<common::DuplicateGroup>>;
     void cancel();
-    /// Folders of the last run that would not open. See FileSearch::unchecked.
+    /// What the last run passed by without an answer: folders that would not open, and files that
+    /// have another of their size but could not be read. See FileSearch::unchecked.
     [[nodiscard]] auto unchecked() const -> const std::vector<std::filesystem::path>& { return unchecked_; }
 private:
     bool cancelled_ = false;

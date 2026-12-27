@@ -40,7 +40,8 @@ typedef void (^FCXLFoundBlock)(NSArray<NSDictionary<NSString*, id>*> *batch);
 /// content search and the duplicates run alike.
 ///
 /// Content search. `nameMask` chooses which files are opened at all ("*.txt;*.md"; empty or
-/// "*" — every file); a hidden directory is not entered unless `includeHidden`.
+/// "*" — every file), and is a regular expression when `nameIsRegex`; a hidden directory is not
+/// entered unless `includeHidden`.
 - (nullable NSArray<NSDictionary<NSString*, id>*>*)findContentAtPath:(NSString *)rootPath
                                                               pattern:(NSString *)pattern
                                                              useRegex:(BOOL)useRegex
@@ -48,6 +49,7 @@ typedef void (^FCXLFoundBlock)(NSArray<NSDictionary<NSString*, id>*> *batch);
                                                         caseSensitive:(BOOL)caseSensitive
                                                         includeHidden:(BOOL)includeHidden
                                                              nameMask:(NSString *)nameMask
+                                                          nameIsRegex:(BOOL)nameIsRegex
                                                               minSize:(uint64_t)minSize
                                                               maxSize:(uint64_t)maxSize
                                                              dateFrom:(NSTimeInterval)dateFrom

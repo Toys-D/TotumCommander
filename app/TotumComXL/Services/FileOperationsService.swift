@@ -2496,8 +2496,7 @@ final class FileOperationsService {
         }
 
         // Check if this is NTFS — need special handling
-        if let vol = volumeInfo(for: path),
-           vol.fsType.lowercased() == "ntfs" && vol.isReadOnly {
+        if isReadOnlyNTFS(at: path) {
             throw NSError(
                 domain: "FileOperationsService",
                 code: -100,
@@ -2507,6 +2506,13 @@ final class FileOperationsService {
 
         try bridgeService.createDirectory(path: destinationPath)
         Self.journal(.created(path: destinationPath, isDirectory: true))
+    }
+
+    /// Диск NTFS, который macOS даёт только читать: писать на него — через libntfs-3g, с
+    /// отключением и подключением тома.
+    func isReadOnlyNTFS(at path: String) -> Bool {
+        guard let volume = volumeInfo(for: path) else { return false }
+        return volume.fsType.lowercased() == "ntfs" && volume.isReadOnly
     }
 
     /// Звенья имени-дороги: «toys/alsde/dk» → три; пустые (двойная черта, черта с краю)

@@ -6041,6 +6041,15 @@ final class PanelViewController: NSViewController,
             self.actionDelegate?.panelDidRequestMultiRename(self)
         }
 
+        // Новая папка, которая сразу забирает выделенное, — как F7 при отмеченных файлах.
+        if FolderWithSelection.isAllowed(in: viewModel) {
+            menu.addStyledItem(title: L("context.mkdirSelection"), symbolName: "folder.badge.plus",
+                               id: "context.mkdirSelection") { [weak self] in
+                guard let self else { return }
+                actionDelegate?.panelDidRequestMkdir(self, moving: selectedOrCursorItems())
+            }
+        }
+
         menu.addItem(.separator())
 
         // Clipboard operations. The context menu follows the Finder/Explorer model — put the

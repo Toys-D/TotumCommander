@@ -202,3 +202,44 @@ TEST_F(DuplicateFinderTest, should_say_so_when_the_folder_to_search_will_not_ope
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, common::ErrorCode::PermissionDenied);
 }
+
+TEST_F(DuplicateFinderTest, should_name_a_file_that_may_be_a_copy_but_will_not_open) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root opens everything";
+    write_file(test_dir_ / "a.bin", "same-content");
+    write_file(test_dir_ / "b.bin", "same-content");
+    const auto closed = test_dir_ / "closed.bin";
+    write_file(closed, "same-content");
+    stdfs::permissions(closed, stdfs::perms::none);
+    // The only file of its size is nobody's copy, open or not.
+    const auto alone = test_dir_ / "closed-alone.bin";
+    write_file(alone, "a size of its own");
+    stdfs::permissions(alone, stdfs::perms::none);
+
+    const auto groups = find();
+
+    ASSERT_EQ(groups.size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(groups[0].files.size(), static_cast<std::size_t>(2));
+    EXPECT_EQ(finder_.unchecked(), (std::vector<stdfs::path>{closed}));
+}
+
+// Two files that gave nothing when read are "equal" only in that. Called exact copies, one of
+// them was offered for deletion.
+TEST_F(DuplicateFinderTest, should_not_call_files_copies_when_they_were_not_read_in_full) {
+    const std::vector<stdfs::path> small{test_dir_ / "small-1.bin", test_dir_ / "small-2.bin"};
+    const std::vector<stdfs::path> large{test_dir_ / "large-1.bin", test_dir_ / "large-2.bin"};
+    for (const auto& path : small) write_file(path, "small");
+    for (const auto& path : large) write_file(path, "a larger file");
+    std::vector<stdfs::path> emptied;
+
+    const auto result = finder_.find(
+        test_dir_.string(), search::DuplicateOptions{},
+        [&](const common::DuplicateGroup& group) {
+            if (!emptied.empty()) return;
+            emptied = group.files == small ? large : small;
+            for (const auto& path : emptied) stdfs::resize_file(path, 0);
+        });
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result.value().size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(finder_.unchecked(), emptied);
+}

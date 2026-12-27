@@ -296,6 +296,32 @@ TEST_F(ContentSearchTest, should_only_open_files_the_name_mask_lets_through) {
     EXPECT_EQ(all.value().size(), static_cast<std::size_t>(3));
 }
 
+// The window asks for a name and a text together, and the name may be an expression too: it is
+// then read as the search by name reads it — anywhere in the name, capitals or not.
+TEST_F(ContentSearchTest, should_read_the_name_as_an_expression_when_asked) {
+    write_text_file(test_dir_ / "Отчёт 12.txt", "needle\n");
+    write_text_file(test_dir_ / "отчёт.txt", "needle\n");
+    write_text_file(test_dir_ / "смета 7.txt", "needle\n");
+    search::ContentOptions options;
+    options.name_is_regex = true;
+
+    options.name_mask = "^отч[а-яё]+ \\d+";
+    const auto one = content_search_.search(test_dir_.string(), "needle", options);
+    ASSERT_TRUE(one.has_value());
+    ASSERT_EQ(one.value().size(), static_cast<std::size_t>(1));
+    EXPECT_NE(one.value()[0].file.string().find("12"), std::string::npos);
+
+    options.name_mask = "";
+    const auto all = content_search_.search(test_dir_.string(), "needle", options);
+    ASSERT_TRUE(all.has_value());
+    EXPECT_EQ(all.value().size(), static_cast<std::size_t>(3)) << "no name asked for: every file";
+
+    options.name_mask = "отч[";
+    const auto broken = content_search_.search(test_dir_.string(), "needle", options);
+    ASSERT_FALSE(broken.has_value());
+    EXPECT_EQ(broken.error().code, common::ErrorCode::InvalidArgument);
+}
+
 // ---------------------------------------------------------------------------
 // A found line is a line to show, not a megabyte to keep
 // ---------------------------------------------------------------------------
@@ -428,6 +454,21 @@ TEST_F(ContentSearchTest, should_go_on_past_a_folder_that_vanishes) {
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result.value().size(), static_cast<std::size_t>(7));
     EXPECT_EQ(content_search_.unchecked(), (std::vector<stdfs::path>{gone}));
+}
+
+// A file closed by its permissions used to pass for a binary one: skipped without a word.
+TEST_F(ContentSearchTest, should_name_a_file_that_would_not_open) {
+    write_text_file(test_dir_ / "closed.txt", "договор\n");
+    write_text_file(test_dir_ / "open.txt", "договор\n");
+    stdfs::permissions(test_dir_ / "closed.txt", stdfs::perms::none);
+
+    const auto result = content_search_.search(test_dir_.string(), "договор", false);
+    stdfs::permissions(test_dir_ / "closed.txt", stdfs::perms::owner_all);
+
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result.value().size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(content_search_.unchecked(),
+              (std::vector<stdfs::path>{test_dir_ / "closed.txt"}));
 }
 
 TEST_F(ContentSearchTest, should_survive_a_regex_that_takes_forever) {

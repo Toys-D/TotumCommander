@@ -49,11 +49,14 @@ final class SearchNameMaskTests: XCTestCase {
         XCTAssertFalse(SearchNameMask.matchesEverything("*.txt;*.md"))
     }
 
-    func test_находки_просеиваютсяНесколькимиМасками() {
-        let hits = [hit("/x/скан.png", line: "договор"), hit("/x/фото.jpg", line: "договор"),
-                    hit("/x/письмо.txt", line: "договор")]
-        let kept = AdvancedSearchViewModel.filterHitsByName(hits, namePattern: "*.png;*.jpg")
-        XCTAssertEqual(kept.map(\.name), ["скан.png", "фото.jpg"])
+    /// Картинки и документы просеивает не ядро — но имя для них значит то же, маска это или
+    /// выражение.
+    func test_имяВнеЯдра_маскиИВыражение() {
+        let names = ["скан.png", "Фото 12.jpg", "письмо.txt"]
+        XCTAssertEqual(names.filter(SearchNameMask.matcher("*.png;*.jpg", isRegex: false)), ["скан.png", "Фото 12.jpg"])
+        XCTAssertEqual(names.filter(SearchNameMask.matcher("^фото \\d+", isRegex: true)), ["Фото 12.jpg"])
+        XCTAssertEqual(names.filter(SearchNameMask.matcher("", isRegex: true)), names)
+        XCTAssertEqual(["отче\u{0308}т.txt"].filter(SearchNameMask.matcher("отчёт", isRegex: true)).count, 1, "«ё» с диска — два знака")
     }
 
     func test_группыДубликатов_просеиваютсяНесколькимиМасками() {

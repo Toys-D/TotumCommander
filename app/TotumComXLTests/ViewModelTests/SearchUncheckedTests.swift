@@ -39,7 +39,7 @@ final class SearchUncheckedTests: XCTestCase {
         vm.sortDefaults = nil
         vm.placesDefaults = UserDefaults(suiteName: "search-unchecked-\(UUID().uuidString)")!
         vm.rootPath = root.path
-        vm.searchMode = mode
+        vm.ask(mode)
         return vm
     }
 
@@ -90,28 +90,10 @@ final class SearchUncheckedTests: XCTestCase {
         defer { remove(tree) }
         for mode in [SearchMode.byName, .byContent, .duplicates] {
             let vm = model(tree.closed, mode)
-            vm.contentQuery = "договор"
             vm.search()
             wait(vm)
             XCTAssertEqual(vm.errorMessage, L("search.error.noAccess"), "\(mode)")
         }
-    }
-
-    /// Слово, которое искали по имени, не должно решать, в каких файлах искать текст.
-    func test_поСодержимому_послеПоискаПоИмени_находитВЛюбыхФайлах() throws {
-        let tree = try tree()
-        defer { remove(tree) }
-        let vm = model(tree.root, .byName)
-        vm.pattern = "договор"
-        vm.search()
-        wait(vm)
-        XCTAssertTrue(vm.results.isEmpty, "файла с таким именем нет")
-
-        vm.searchMode = .byContent
-        vm.contentQuery = "договор"
-        vm.search()
-        wait(vm)
-        XCTAssertEqual(vm.results.map(\.name), ["видимый.txt"])
     }
 
     /// Остановленный поиск досчитывает и отвечает позже нового — список уже не его.

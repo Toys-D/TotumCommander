@@ -187,6 +187,7 @@ struct SearchResultsTable: NSViewRepresentable {
         if coordinator.revision != revision {
             coordinator.revision = revision
             coordinator.rows = makeRows()
+            coordinator.lookedUp = [:]      // the files may have changed since the last answer
             coordinator.indexByPath = [:]
             for (index, row) in coordinator.rows.enumerated() {
                 if let path = row.path { coordinator.indexByPath[path] = index }
@@ -224,8 +225,9 @@ struct SearchResultsTable: NSViewRepresentable {
         var lastAppliedSelection: Set<String> = []
         private var syncing = false
         private var syncingSort = false
-        /// Dates looked up for rows that came without one (the copies in a duplicate group).
-        private var lookedUpDates: [String: Date] = [:]
+        /// What was looked up for rows that came without a date or a size (duplicates: copies have
+        /// no date of their own, and files of one name have no size in common).
+        var lookedUp: [String: (date: Date, size: UInt64)] = [:]
 
         private static let dateFormatter: DateFormatter = {
             let formatter = DateFormatter()
@@ -311,7 +313,8 @@ struct SearchResultsTable: NSViewRepresentable {
                     cell.fill(SearchFolderText.text(itemPath: hit.path, root: parent.root),
                               alignment: .left, lineBreak: .byTruncatingHead, tip: hit.path)
                 case .size:
-                    let bytes = hit.isDirectory ? folderSizes[hit.path] : hit.size
+                    let bytes = hit.isDirectory ? folderSizes[hit.path]
+                        : hit.size ?? onDisk(hit.path)?.size
                     cell.fill(bytes.map { ByteText.file(Int64($0)) } ?? "",
                               alignment: .right, lineBreak: .byClipping)
                 case .date:
@@ -327,13 +330,16 @@ struct SearchResultsTable: NSViewRepresentable {
         /// The date a row shows. A row that came without one is looked up when it first
         /// scrolls into view — only the rows on screen cost a look at the disk.
         private func date(for hit: SearchHit) -> Date? {
-            if let known = hit.dateModified { return known }
-            if let cached = lookedUpDates[hit.path] { return cached }
+            hit.dateModified ?? onDisk(hit.path)?.date
+        }
+
+        private func onDisk(_ path: String) -> (date: Date, size: UInt64)? {
+            if let cached = lookedUp[path] { return cached }
             var info = stat()
-            guard lstat(hit.path, &info) == 0 else { return nil }
-            let date = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
-            lookedUpDates[hit.path] = date
-            return date
+            guard lstat(path, &info) == 0 else { return nil }
+            let found = (Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)), UInt64(info.st_size))
+            lookedUp[path] = found
+            return found
         }
 
         private var didFitColumns = false
