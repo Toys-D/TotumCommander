@@ -3138,6 +3138,7 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 
 "tunnel.more" = "More";
 "tunnel.fn" = "F-keys";
+"tunnel.short.fn" = "F-keys";
 "tunnel.short.terminal" = "Term.";
 
 "context.more" = "More";

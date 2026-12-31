@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SettingsDividerView: View {
-    @AppStorage("centerDividerWidth") private var centerDividerWidth: Double = 36
+    @AppStorage(TunnelWidth.defaultsKey) private var centerDividerWidth: Double = Double(TunnelWidth.standard)
     @AppStorage("quickLinksGap") private var quickLinksGap: Double = 12
     @AppStorage("dividerIconSpacing") private var dividerIconSpacing: Double = 2
     @AppStorage("dividerOffsetY") private var dividerOffsetY: Double = 0
@@ -15,7 +15,8 @@ struct SettingsDividerView: View {
     var body: some View {
         Form {
             Section(L("design.section.divider")) {
-                slider(L("design.centerDividerWidth"), value: $centerDividerWidth, in: 20...150, step: 2)
+                slider(L("design.centerDividerWidth"), value: $centerDividerWidth,
+                       in: Double(TunnelWidth.range.lowerBound)...Double(TunnelWidth.range.upperBound), step: 2)
                 slider(L("design.quickLinksGap"), value: $quickLinksGap, in: 0...30, step: 2)
                 slider(L("design.dividerIconSpacing"), value: $dividerIconSpacing, in: 0...20, step: 1)
                 slider(L("design.dividerOffsetY"), value: $dividerOffsetY, in: -100...100, step: 5)

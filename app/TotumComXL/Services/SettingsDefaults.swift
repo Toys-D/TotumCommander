@@ -142,7 +142,7 @@ enum SettingsDefaults {
         // MARK: divider
         case .divider: return [
             // Папки и операции самого туннеля хранит TunnelStore — их возвращает resetLive.
-            "centerDividerWidth", "quickLinksGap", "dividerIconSpacing", "dividerOffsetY",
+            TunnelWidth.defaultsKey, "quickLinksGap", "dividerIconSpacing", "dividerOffsetY",
             "dividerShowQuickLinks", "dividerShowLabels", TunnelLabelFont.defaultsKey,
             TunnelIconTint.coloredKey, TunnelIconLook.styleKey, TunnelIconLook.sizeKey,
         ]

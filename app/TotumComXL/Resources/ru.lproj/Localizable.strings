@@ -3144,6 +3144,7 @@ Totum Commander может забирать свои F-клавиши, пока 
 
 "tunnel.more" = "Ещё";
 "tunnel.fn" = "Клавиши F";
+"tunnel.short.fn" = "Кл. F";
 "tunnel.short.terminal" = "Терм.";
 
 "context.more" = "Ещё";

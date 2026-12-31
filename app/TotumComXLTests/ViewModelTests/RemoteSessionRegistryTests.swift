@@ -2,22 +2,6 @@ import SwiftUI
 import XCTest
 @testable import TotumComXLApp
 
-private final class StubRemoteFileSystem: RemoteFileSystemProtocol {
-    var isConnected = false
-    let protocolDisplayName = "STUB"
-    func connect() async throws { isConnected = true }
-    func disconnect() { isConnected = false }
-    func listDirectory(at path: String) async throws -> [FileItem] { [] }
-    func createDirectory(at path: String, name: String) async throws {}
-    func deleteItem(at path: String, isDirectory: Bool) async throws {}
-    func rename(at path: String, to newName: String) async throws {}
-    func moveItem(from sourcePath: String, to destinationPath: String) async throws {}
-    func download(remotePath: String, to localPath: String,
-                  progress: @escaping (Int64, Int64) -> Bool) async throws {}
-    func upload(localPath: String, to remotePath: String,
-                progress: @escaping (Int64, Int64) -> Bool) async throws {}
-}
-
 /// Подключение видно из обеих панелей — как примонтированный том. Раньше чип сессии
 /// был только у панели-хозяйки, и второй панели приходилось подключаться заново вслепую.
 @MainActor

@@ -252,7 +252,8 @@ final class TunnelBottomButtonsTests: XCTestCase {
     func test_картинкиНижнихКнопок() throws {
         guard let dir = ProcessInfo.processInfo.environment["FCXL_LOOK_DIR"] else { return }
         for (theme, scheme, look) in [("тёмный", ColorScheme.dark, NSAppearance.Name.darkAqua), ("светлый", .light, .aqua)] {
-            for (width, height) in [(150.0, 560.0), (150.0, 330.0), (60.0, 560.0), (36.0, 560.0)] {
+            for (width, height) in [(20.0, 560.0), (36.0, 560.0), (42.0, 560.0), (60.0, 560.0), (105.0, 560.0),
+                                    (125.0, 560.0), (150.0, 560.0), (150.0, 330.0), (240.0, 560.0)] {
                 for on in [true, false] {
                     UserDefaults.standard.set(width, forKey: "centerDividerWidth")
                     let store = UserDefaults(suiteName: "test.fn.look")!

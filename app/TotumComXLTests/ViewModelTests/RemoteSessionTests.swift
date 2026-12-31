@@ -4,7 +4,7 @@ import XCTest
 
 /// A no-op RemoteFileSystemProtocol used to drive RemoteSession without any real network.
 /// It records connect/disconnect and inherits the protocol's default `parentPath`/`rootPath`.
-private final class StubRemoteFileSystem: RemoteFileSystemProtocol {
+final class StubRemoteFileSystem: RemoteFileSystemProtocol {
     var isConnected = false
     let protocolDisplayName = "STUB"
     private(set) var didConnect = false

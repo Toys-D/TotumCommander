@@ -81,6 +81,8 @@ struct DividerButtonView: View {
         self.look = look
         self.action = action
     }
+    /// Отступ строки слева: туннель ставит столбик кнопок по своей середине.
+    @Environment(\.tunnelRowInset) private var rowInset
     @State private var isHovered = false
     @State private var isDragging = false
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
@@ -148,14 +150,16 @@ struct DividerButtonView: View {
         Group {
             Group {
                 if horizontal, let subtitle {
-                    HStack(spacing: 6) {
+                    HStack(spacing: TunnelWidth.rowSpacing) {
                         iconView
                         Text(subtitle)
                             .font(.system(size: TunnelLabelFont.size(labelFontSize, row: true)))
                             .lineLimit(1)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.leading, rowInset)
+                    // Справа — обычное поле: место имени нужнее пустоты (под мышью оно крупнее).
+                    .padding(.trailing, TunnelWidth.rowPadding)
                 } else {
                     VStack(spacing: 1) {
                         iconView
@@ -208,6 +212,18 @@ private struct TunnelFnButton: View {
         }
         .accessibilityLabel(L("tunnel.fn"))
         .accessibilityAddTraits(mode.isEnabled ? .isSelected : [])
+    }
+}
+
+private struct TunnelRowInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = TunnelWidth.rowPadding
+}
+
+private extension EnvironmentValues {
+    /// Один на все кнопки туннеля — чтобы значки стояли в одной колонке.
+    var tunnelRowInset: CGFloat {
+        get { self[TunnelRowInsetKey.self] }
+        set { self[TunnelRowInsetKey.self] = newValue }
     }
 }
 
@@ -298,7 +314,10 @@ struct CenterDividerView: View {
     /// Бросок папки извне: AppKit ведёт точку, вид рисует черту там, куда она встанет.
     @ObservedObject var drop: TunnelDropState = TunnelDropState()
 
-    @AppStorage("centerDividerWidth") private var centerDividerWidth: Double = 36
+    @AppStorage(TunnelWidth.defaultsKey) private var storedWidth: Double = Double(TunnelWidth.standard)
+    /// Ширина на экране: пока край тянут или окно узкое, она не та, что в настройках.
+    @ObservedObject var width: TunnelWidthState = TunnelWidthState()
+    private var tunnelWidth: CGFloat { width.shown ?? CGFloat(storedWidth) }
     @AppStorage("dividerShowLabels") private var dividerShowLabels: Bool = true
     @AppStorage("dividerIconSpacing") private var dividerIconSpacing: Double = 2
     @AppStorage("dividerOffsetY") private var dividerOffsetY: Double = 0
@@ -332,7 +351,7 @@ struct CenterDividerView: View {
     private var iconLook: TunnelIconLook {
         TunnelIconLook(size: CGFloat(TunnelIconLook.clampedSize(iconSize)),
                        style: TunnelIconLook.Style(rawValue: iconStyleRaw) ?? .glyph,
-                       maxBox: CGFloat(centerDividerWidth) - 8)
+                       maxBox: tunnelWidth - 8)
     }
 
     private func folderTint(_ folder: TunnelStore.Folder) -> Color? {
@@ -351,15 +370,34 @@ struct CenterDividerView: View {
 
     private var effectiveLabelMode: LabelMode {
         guard dividerShowLabels else { return .none }
-        if centerDividerWidth >= 46 { return .full }
-        if centerDividerWidth >= 40 { return .short }
+        if tunnelWidth >= 46 { return .full }
+        if tunnelWidth >= 40 { return .short }
         return .none
     }
 
     /// Wide enough for "icon — name" in one line: the row layout. The threshold is where the
-    /// longest full label ("Рабочий стол") plus the icon stops being cramped.
+    /// longest label here plus the icon stops being cramped.
     private var rowLayout: Bool {
-        dividerShowLabels && centerDividerWidth >= 100
+        guard dividerShowLabels, tunnelWidth >= 100 else { return false }
+        return tunnelWidth >= TunnelWidth.rowThreshold(labels: rowLabels,
+                                                       fontSize: TunnelLabelFont.size(labelFontSize, row: true),
+                                                       iconBox: iconLook.boxSide)
+    }
+
+    /// Все имена, которые могут встать строками, — и те, что сейчас под «Ещё»: иначе столбик
+    /// сдвигался бы вбок от одной лишь высоты окна.
+    private var rowLabels: [String] {
+        var labels = tunnel.actions.map(\.label)
+        if dividerShowQuickLinks { labels += tunnel.folders.map(\.label) + [L("quickLink.network")] }
+        if bottomButtons { labels += [L("tunnel.fn"), L("terminal.title")] }
+        return labels
+    }
+
+    private var rowInset: CGFloat {
+        guard rowLayout else { return TunnelWidth.rowPadding }
+        return TunnelWidth.rowInset(labels: rowLabels, width: tunnelWidth,
+                                    fontSize: TunnelLabelFont.size(labelFontSize, row: true),
+                                    iconBox: iconLook.boxSide)
     }
 
     private func labelText(_ full: String, short: String, mode: LabelMode) -> String? {
@@ -423,7 +461,7 @@ struct CenterDividerView: View {
             .overlay(alignment: .bottom) {
                 if bottomButtons { bottomBlock(labelMode: labelMode) }
             }
-            .frame(width: CGFloat(centerDividerWidth))
+            .frame(width: tunnelWidth)
             .overlay(alignment: .leading) {
                 borderColor.frame(width: dividerBorderWidth)
             }
@@ -455,13 +493,14 @@ struct CenterDividerView: View {
                     if let index = drop.insertionIndex,
                        let y = TunnelDrop.lineY(index: index, slots: drop.folderSlots, gap: drop.gap) {
                         Capsule().fill(accent)
-                            .frame(width: max(CGFloat(centerDividerWidth) - 12, 8), height: 3)
-                            .position(x: CGFloat(centerDividerWidth) / 2, y: y)
+                            .frame(width: max(tunnelWidth - 12, 8), height: 3)
+                            .position(x: tunnelWidth / 2, y: y)
                             .allowsHitTesting(false)
                     }
                 }
             }
             .focusEffectDisabled()
+            .environment(\.tunnelRowInset, rowInset)
     }
 
     /// Стопка кнопок: шапка, папки, разделитель, операции — с «Ещё» там, где не влезло.
@@ -480,7 +519,7 @@ struct CenterDividerView: View {
                     .accessibilityLabel(L("accessibility.swap_panels"))
 
                     let readoutSize = TunnelLabelFont.size(labelFontSize, labelsShown: labelMode != .none)
-                    Text(String(format: "%.1f / %.1f", splitRatio * 100, (1 - splitRatio) * 100))
+                    Text(TunnelWidth.ratioText(splitRatio, width: tunnelWidth, fontSize: readoutSize))
                         .font(.system(size: readoutSize))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -494,7 +533,7 @@ struct CenterDividerView: View {
                 // inside; when something is queued, the CLOCK gives its place to the count —
                 // the icon itself answers "how many", no separate badge anywhere. Drawn a step
                 // larger than the other tunnel buttons so the digit is legible at a glance.
-                QueueTunnelButton(queueVM: queueVM, accent: accent) {
+                QueueTunnelButton(queueVM: queueVM, accent: accent, width: tunnelWidth) {
                     showQueuePopover.toggle()
                 }
                 .fcxlPopover(isPresented: $showQueuePopover, arrowEdge: .bottom) {
@@ -600,7 +639,7 @@ struct CenterDividerView: View {
 
             Rectangle().fill(Color.clear).frame(maxHeight: .infinity).contentShape(Rectangle())
         }
-        .frame(width: CGFloat(centerDividerWidth))
+        .frame(width: tunnelWidth)
     }
 
     // MARK: - Нижние кнопки
@@ -610,7 +649,7 @@ struct CenterDividerView: View {
         VStack(spacing: CGFloat(dividerIconSpacing)) {
             Divider().padding(.horizontal, 4)
             TunnelFnButton(mode: keyMode,
-                           subtitle: labelText(L("tunnel.fn"), short: L("tunnel.fn"), mode: labelMode),
+                           subtitle: labelText(L("tunnel.fn"), short: L("tunnel.short.fn"), mode: labelMode),
                            horizontal: rowLayout, look: iconLook, accent: accent)
             DividerButtonView(icon: "terminal", tooltip: L("terminal.title") + " (Cmd+`)",
                               subtitle: labelText(L("terminal.title"), short: L("tunnel.short.terminal"),
@@ -620,7 +659,7 @@ struct CenterDividerView: View {
                 .background(MenuAnchorProbe(terminalAnchor))
         }
         .padding(.bottom, 6)
-        .frame(width: CGFloat(centerDividerWidth))
+        .frame(width: tunnelWidth)
         .interfaceBackground()
         .reportsTunnelFrame(id: Self.bottomBlockID)
     }
@@ -790,8 +829,8 @@ struct CenterDividerView: View {
                               subtitle: labelText(look.label, short: look.short, mode: labelMode),
                               horizontal: rowLayout, lifted: true, tint: look.tint,
                               look: iconLook) {}
-                .frame(width: CGFloat(centerDividerWidth), height: reorder.slotHeight)
-                .position(x: CGFloat(centerDividerWidth) / 2, y: reorder.ghostCenter)
+                .frame(width: tunnelWidth, height: reorder.slotHeight)
+                .position(x: tunnelWidth / 2, y: reorder.ghostCenter)
                 .allowsHitTesting(false)
         }
     }
@@ -836,6 +875,8 @@ private struct EscapeClosesPopover: ViewModifier {
 private struct QueueTunnelButton: View {
     var queueVM: OperationQueueViewModel?
     let accent: Color
+    /// Ширина туннеля: в самом узком значок сжимается, чтобы стрелки не резало краями.
+    let width: CGFloat
     let action: () -> Void
     @State private var isHovered = false
 
@@ -855,6 +896,7 @@ private struct QueueTunnelButton: View {
                         .font(.system(size: 8, weight: .bold))
                 }
             }
+            .scaleEffect(min(1, max(width - 2, 1) / 28))
             .frame(maxWidth: .infinity)
             .frame(minHeight: 30)
             .foregroundStyle(isHovered ? accent : Color.secondary)

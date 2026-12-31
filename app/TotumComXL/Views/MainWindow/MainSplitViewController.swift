@@ -34,6 +34,7 @@ final class MainSplitViewController: NSViewController {
     // Constraints managed dynamically
     private var leftWidthConstraint: NSLayoutConstraint!
     private var dividerWidthConstraint: NSLayoutConstraint!
+    private var dividerMinimumWidth: NSLayoutConstraint!
 
     weak var panelActionDelegate: PanelActionDelegate? {
         didSet {
@@ -70,6 +71,18 @@ final class MainSplitViewController: NSViewController {
     let tunnelHasBottomButtons: Bool
     /// Рамки кнопок туннеля и черта броска — свои у каждого окна.
     let tunnelDrop = TunnelDropState()
+    /// Ширина туннеля на экране: её рисует содержимое.
+    let tunnelWidth = TunnelWidthState()
+    /// Ручки на краях туннеля: за край — ширина, за середину — пропорции панелей.
+    private(set) var tunnelEdgeHandles: [TunnelEdgeHandle] = []
+    /// Каким всё было, когда край туннеля взяли мышью.
+    private var tunnelDragStart: (width: CGFloat, left: CGFloat, right: CGFloat)?
+    /// Ширина, пока край тянут. В настройки — когда отпустят: каждую запись там замечает вся
+    /// программа, а мышь шлёт их десятками в секунду.
+    private var draggedTunnelWidth: CGFloat?
+    /// Уже этого панели не сжимаются: полосы вокруг списка держат окно. Меряется, когда ширина
+    /// решается заново, а не на каждой раскладке.
+    private var panelMinimums: (left: CGFloat, right: CGFloat) = (TunnelWidth.panelMinimum, TunnelWidth.panelMinimum)
 
     init(leftPanel: PanelViewModel, rightPanel: PanelViewModel,
          leftTabs: PanelTabsViewModel, rightTabs: PanelTabsViewModel,
@@ -110,7 +123,7 @@ final class MainSplitViewController: NSViewController {
         rightPanelVC.view.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(rightPanelVC.view)
 
-        let dividerWidth = resolvedDividerWidth()
+        let dividerWidth = TunnelWidth.stored()
 
         // Prevent hosting view from collapsing
         dividerHosting.setContentHuggingPriority(.required, for: .horizontal)
@@ -122,13 +135,22 @@ final class MainSplitViewController: NSViewController {
         rightPanelVC.view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         rightPanelVC.view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        // Сильнее доли панелей, но слабее размера окна (500): когда панелям тесно — окно сузили,
+        // в шапке прибавилась кнопка диска или сервера, — место отдаёт туннель. Обязательной эта
+        // ширина растягивала окно: с одним подключённым сервером 980 превращались в 1044.
         dividerWidthConstraint = dividerHosting.widthAnchor.constraint(equalToConstant: dividerWidth)
-        dividerWidthConstraint.priority = .required
+        dividerWidthConstraint.priority = NSLayoutConstraint.Priority(495)
+        dividerMinimumWidth = dividerHosting.widthAnchor
+            .constraint(greaterThanOrEqualToConstant: TunnelWidth.range.lowerBound)
 
         // Left panel width — managed by splitRatio
         // We'll compute actual width in viewDidLayout
-        leftWidthConstraint = leftPanelVC.view.widthAnchor.constraint(equalToConstant: 500)
-        leftWidthConstraint.priority = .defaultHigh
+        // От края окна, а не шириной самой панели: своя ширина входила бы в её fittingSize, и
+        // наименьшей ширины у неё было бы не узнать (measurePanels).
+        leftWidthConstraint = leftPanelVC.view.trailingAnchor.constraint(equalTo: container.leadingAnchor, constant: 500)
+        // Слабее размера окна: доля панели уступает окну, а не растягивает его. С прежним .defaultHigh
+        // «70/30» в небольшом окне делало его шире, а при сужении оно изредка застревало.
+        leftWidthConstraint.priority = .dragThatCannotResizeWindow
 
         leftLeading = leftPanelVC.view.leadingAnchor.constraint(equalTo: container.leadingAnchor)
         dividerAfterLeft = dividerHosting.leadingAnchor.constraint(equalTo: leftPanelVC.view.trailingAnchor)
@@ -149,6 +171,7 @@ final class MainSplitViewController: NSViewController {
             dividerAfterLeft,
             dividerHosting.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             dividerWidthConstraint,
+            dividerMinimumWidth,
 
             // Right panel
             rightPanelVC.view.topAnchor.constraint(equalTo: container.topAnchor),
@@ -158,11 +181,15 @@ final class MainSplitViewController: NSViewController {
         ])
 
         // Minimum widths
-        leftPanelVC.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
-        rightMinimumWidth = rightPanelVC.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 200)
+        leftPanelVC.view.widthAnchor
+            .constraint(greaterThanOrEqualToConstant: TunnelWidth.panelMinimum).isActive = true
+        rightMinimumWidth = rightPanelVC.view.widthAnchor
+            .constraint(greaterThanOrEqualToConstant: TunnelWidth.panelMinimum)
         rightMinimumWidth.isActive = true
         // Одна панель: левая до правого края, правая и разделитель сжимаются в ноль.
         singlePanelTrailing = leftPanelVC.view.trailingAnchor.constraint(equalTo: container.trailingAnchor)
+
+        addTunnelEdgeHandles(to: container)
 
         self.view = container
     }
@@ -204,6 +231,9 @@ final class MainSplitViewController: NSViewController {
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        applyTunnelWidth()
+        // Сколько туннелю досталось на деле, по той ширине он и рисует свои кнопки.
+        if tunnelPlace != .hidden { showTunnelContent(width: dividerHosting.frame.width) }
         applySplitRatio()
     }
 
@@ -222,10 +252,7 @@ final class MainSplitViewController: NSViewController {
     override func observeValue(forKeyPath keyPath: String?, of object: Any?,
                                 change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
         if keyPath == "centerDividerWidth" {
-            guard tunnelPlace != .hidden else { return }
-            let newWidth = resolvedDividerWidth()
-            dividerWidthConstraint?.constant = newWidth
-            applySplitRatio()
+            applyTunnelWidth()
         } else {
             super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
         }
@@ -233,14 +260,14 @@ final class MainSplitViewController: NSViewController {
 
     // MARK: - Split Ratio
 
-    private func availableWidth() -> CGFloat {
-        let total = view.bounds.width
-        let divider = dividerWidthConstraint?.constant ?? resolvedDividerWidth()
-        return max(1, total - divider)
+    /// Сколько достаётся обеим панелям. `tunnel` — ширина туннеля, если она сейчас станет
+    /// другой, чем на экране.
+    private func availableWidth(tunnel: CGFloat? = nil) -> CGFloat {
+        max(1, view.bounds.width - (tunnel ?? dividerHosting.frame.width))
     }
 
-    private func applySplitRatio() {
-        let available = availableWidth()
+    private func applySplitRatio(tunnel: CGFloat? = nil) {
+        let available = availableWidth(tunnel: tunnel)
         let leftWidth = max(200, min(available - 200, available * splitRatio))
         leftWidthConstraint?.constant = leftWidth
     }
@@ -326,7 +353,8 @@ final class MainSplitViewController: NSViewController {
             switch event.type {
             case .leftMouseDown:
                 // Одна панель — делить нечего: туннель не тянется и пропорций не сбрасывает.
-                guard !self.isSinglePanel, self.isMouseOverDivider(event) else { break }
+                guard event.window === self.view.window,
+                      self.startsRatioDrag(at: event.locationInWindow) else { break }
                 let now = Date()
                 // Double-click detection (uses user-configured interval)
                 if now.timeIntervalSince(self.lastClickTime) < DoubleClickSettings.currentInterval {
@@ -353,19 +381,103 @@ final class MainSplitViewController: NSViewController {
         }
     }
 
-    private func isMouseOverDivider(_ event: NSEvent) -> Bool {
-        guard let window = view.window, event.window === window else { return false }
-        let pointInView = dividerHosting.convert(event.locationInWindow, from: nil)
-        return dividerHosting.bounds.contains(pointInView)
+    /// Нажатие в этой точке окна тянет пропорции панелей: на туннеле, но не на его крае —
+    /// там ручка ширины.
+    func startsRatioDrag(at point: NSPoint) -> Bool {
+        func hit(_ target: NSView) -> Bool {
+            !target.isHidden && target.bounds.contains(target.convert(point, from: nil))
+        }
+        return !isSinglePanel && hit(dividerHosting) && !tunnelEdgeHandles.contains(where: hit)
     }
 
-    // MARK: - Context Menu
+    // MARK: - Ширина туннеля
 
-    // MARK: - Helpers
+    private func measurePanels() {
+        // Спрятанная под просмотром или правкой панель место держит, как видимая: они стоят
+        // ровно в её границах. Нуль — только у второй панели, когда панель одна.
+        func minimum(_ panel: NSView) -> CGFloat {
+            max(TunnelWidth.panelMinimum, panel.fittingSize.width.rounded(.up))
+        }
+        panelMinimums = (minimum(leftPanelVC.view), isSinglePanel ? 0 : minimum(rightPanelVC.view))
+    }
 
-    private func resolvedDividerWidth() -> CGFloat {
-        let raw = UserDefaults.standard.double(forKey: "centerDividerWidth")
-        return CGFloat(raw > 0 ? raw : 36)
+    /// Ширина туннеля: заданная или та, до которой тянут. Если панелям не остаётся их минимума,
+    /// раскладка ужимает его сама.
+    private func applyTunnelWidth() {
+        guard tunnelPlace != .hidden, let constraint = dividerWidthConstraint else { return }
+        let width = draggedTunnelWidth ?? TunnelWidth.stored()
+        if constraint.constant != width { constraint.constant = width }
+    }
+
+    private func showTunnelContent(width: CGFloat) {
+        if width > 0, tunnelWidth.shown != width { tunnelWidth.shown = width }
+    }
+
+    private func addTunnelEdgeHandles(to container: NSView) {
+        tunnelEdgeHandles = TunnelWidth.Edge.allCases.map { edge in
+            let handle = TunnelEdgeHandle(edge: edge)
+            handle.onBegin = { [weak self] in self?.tunnelEdgeTaken() }
+            handle.onDrag = { [weak self] dx in self?.tunnelEdge(edge, draggedBy: dx) }
+            handle.onEnd = { [weak self] in self?.tunnelEdgeReleased() }
+            container.addSubview(handle)
+            NSLayoutConstraint.activate([
+                handle.topAnchor.constraint(equalTo: container.topAnchor),
+                handle.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                handle.widthAnchor.constraint(equalToConstant: TunnelEdgeHandle.inside + TunnelEdgeHandle.outside),
+                edge == .left
+                    ? handle.leadingAnchor.constraint(equalTo: dividerHosting.leadingAnchor,
+                                                      constant: -TunnelEdgeHandle.outside)
+                    : handle.trailingAnchor.constraint(equalTo: dividerHosting.trailingAnchor,
+                                                       constant: TunnelEdgeHandle.outside),
+            ])
+            return handle
+        }
+        showTunnelEdgeHandles()
+    }
+
+    /// Ручка — там, где за краем туннеля панель. У края окна тянут само окно.
+    private func showTunnelEdgeHandles() {
+        for handle in tunnelEdgeHandles {
+            switch tunnelPlace {
+            case .between: handle.isHidden = false
+            case .leading: handle.isHidden = handle.edge == .left
+            case .trailing: handle.isHidden = handle.edge == .right
+            case .hidden: handle.isHidden = true
+            }
+        }
+    }
+
+    private func tunnelEdgeTaken() {
+        measurePanels()
+        tunnelDragStart = (dividerHosting.frame.width, leftPanelVC.view.frame.width,
+                           rightPanelVC.view.frame.width)
+    }
+
+    private func tunnelEdge(_ edge: TunnelWidth.Edge, draggedBy dx: CGFloat) {
+        guard let start = tunnelDragStart else { return }
+        // Место отдаёт панель за этим краем; у одной панели она всегда левая, с какой бы стороны ни стояла.
+        let room = tunnelPlace == .between && edge == .right ? start.right - panelMinimums.right
+                                                             : start.left - panelMinimums.left
+        let width = TunnelWidth.dragged(from: start.width, by: dx, edge: edge, room: room)
+        guard width != (draggedTunnelWidth ?? start.width) else { return }
+        draggedTunnelWidth = width
+        let total = view.bounds.width
+        applyTunnelWidth()
+        showTunnelContent(width: width)
+        guard tunnelPlace == .between, total > width else { return }
+        // Другая граница стоит: меняется только та панель, в чью сторону тянут. Пределы пропорций
+        // (15–85 %) тут ни при чём — в широком окне из-за них поехал бы и соседний край.
+        let left = edge == .right ? start.left : total - start.right - width
+        splitRatio = left / (total - width)
+        applySplitRatio(tunnel: width)
+        updateDividerActivePath()
+    }
+
+    private func tunnelEdgeReleased() {
+        tunnelDragStart = nil
+        guard let width = draggedTunnelWidth else { return }
+        UserDefaults.standard.set(Double(width), forKey: TunnelWidth.defaultsKey)
+        draggedTunnelWidth = nil
     }
 
     // MARK: - Center Divider
@@ -415,7 +527,8 @@ final class MainSplitViewController: NSViewController {
             onTerminal: { [weak self] in self?.onDividerTerminal?() },
             onTerminalPlacement: { [weak self] in self?.onDividerTerminalPlacement?($0) },
             tunnel: tunnelStore,
-            drop: tunnelDrop
+            drop: tunnelDrop,
+            width: tunnelWidth
         )
     }
 
@@ -533,7 +646,9 @@ final class MainSplitViewController: NSViewController {
         if single { setActivePanel(.left) }
         rightPanelVC.view.isHidden = single
         dividerHosting.isHidden = place == .hidden
-        dividerWidthConstraint.constant = place == .hidden ? 0 : resolvedDividerWidth()
+        dividerMinimumWidth.isActive = place != .hidden
+        if place == .hidden { dividerWidthConstraint.constant = 0 } else { applyTunnelWidth() }
+        showTunnelEdgeHandles()
 
         // Сначала снять всё, что меняется, и только потом поставить нужное — иначе на миг два
         // набора правил спорят, и система пишет в журнал «не могу выполнить».
