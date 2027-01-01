@@ -8,6 +8,7 @@
 #include <system_error>
 #include <vector>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "fcxl/filesystem/tree_walk.h"
@@ -98,4 +99,47 @@ TEST_F(TreeWalkTest, should_report_a_root_that_will_not_open) {
     const fs::TreeWalk empty(root_ / "c/empty", ec);
     EXPECT_FALSE(ec);
     EXPECT_TRUE(empty.at_end());
+}
+
+// macOS shows the data volume in two places: "/Users" is a firmlink, and the same folder also
+// lies at "/System/Volumes/Data/Users". A walk from the root must see it once, by its short name.
+namespace {
+
+const stdfs::path kData = "/System/Volumes/Data";
+
+auto same_folder(const stdfs::path& a, const stdfs::path& b) -> bool {
+    struct stat left {}, right {};
+    return ::lstat(a.c_str(), &left) == 0 && ::lstat(b.c_str(), &right) == 0 &&
+           left.st_dev == right.st_dev && left.st_ino == right.st_ino;
+}
+
+/// What a walk from @p root shows directly in the data volume; nothing else is entered.
+auto data_volume_entries(const stdfs::path& root) -> std::vector<stdfs::path> {
+    std::vector<stdfs::path> seen;
+    std::error_code ec;
+    fs::TreeWalk walk(root, ec);
+    for (; !walk.at_end(); walk.next()) {
+        const stdfs::path path = walk.entry().path();
+        if (path.parent_path() == kData) seen.push_back(path);
+        if (path != "/System" && path != "/System/Volumes" && path != kData) walk.skip_children();
+    }
+    return seen;
+}
+
+}  // namespace
+
+TEST(TreeWalkFirmlinkTest, should_show_the_data_volume_once_when_walking_from_the_root) {
+    if (!same_folder("/Users", kData / "Users")) GTEST_SKIP() << "no firmlinks here";
+    for (const auto& path : data_volume_entries("/")) {
+        EXPECT_FALSE(same_folder(path, "/" / path.filename()))
+            << path << " was already met as /" << path.filename().string();
+    }
+}
+
+TEST(TreeWalkFirmlinkTest, should_show_the_data_volume_when_the_short_names_are_out_of_the_walk) {
+    if (!same_folder("/Users", kData / "Users")) GTEST_SKIP() << "no firmlinks here";
+    for (const char* root : {"/System/Volumes", "/System/Volumes/Data"}) {
+        const auto seen = data_volume_entries(root);
+        EXPECT_NE(std::find(seen.begin(), seen.end(), kData / "Users"), seen.end()) << root;
+    }
 }

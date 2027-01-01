@@ -14,9 +14,9 @@ final class MultiRenameViewModel: ObservableObject {
     @Published private(set) var isExecuting = false
     @Published private(set) var presets: [RenamePreset] = []
 
-    /// Files being renamed (".." already excluded), all in `rootPath`.
+    /// Files being renamed (".." already excluded). In «Ветвь» and among search results they come
+    /// from DIFFERENT folders; each one stays in its own.
     let items: [FileItem]
-    let rootPath: String
     let session: RemoteSession?          // nil = local
     /// Called after the batch finishes so the panel reloads.
     var onRenamed: (() -> Void)?
@@ -29,17 +29,45 @@ final class MultiRenameViewModel: ObservableObject {
     private let presetStore: RenamePresetStore
     private var dimensionsCache: [String: (w: Int, h: Int)] = [:]   // path -> image pixel size
 
-    init(items: [FileItem], rootPath: String, session: RemoteSession?,
+    init(items: [FileItem], session: RemoteSession?,
          queue: OperationQueueService, presetStore: RenamePresetStore = RenamePresetStore()) {
         self.items = items.filter { $0.name != ".." }
-        self.rootPath = rootPath
         self.session = session
         self.queue = queue
         self.presetStore = presetStore
         self.rule = RenameRule()
         self.presets = presetStore.all()
         recomputeNow()
-        Task { [weak self] in await self?.loadDimensions() }
+        Task { [weak self] in
+            await self?.loadDimensions()
+            await self?.loadServerNames()
+        }
+    }
+
+    // MARK: - Где файл окажется
+
+    /// Новое имя отсчитывается от папки самого файла: переименование его никуда не уносит, если
+    /// «/» не стоит в самом имени.
+    private static func finalPath(_ sourcePath: String, _ newName: String) -> String {
+        ((sourcePath as NSString).deletingLastPathComponent as NSString).appendingPathComponent(newName)
+    }
+
+    /// Что лежит на сервере в папках переименовываемых файлов (пути в нижнем регистре).
+    private var serverPaths: Set<String> = []
+
+    /// Перечитать эти папки. Не отдали список — окно о занятых именах не предупредит, но и очередь
+    /// без списка ничего не переименует (см. `runRemoteMultiRename`).
+    func loadServerNames() async {
+        guard let session else { return }
+        var found: Set<String> = []
+        for (folder, sources) in Dictionary(grouping: items.map(\.path), by: session.fileSystem.parentPath(for:)) {
+            guard let listed = try? await session.fileSystem.listDirectory(at: folder) else { continue }
+            for entry in listed where entry.name != ".." {
+                found.insert(Self.finalPath(sources[0], entry.name).lowercased())
+            }
+        }
+        serverPaths = found
+        recomputeNow()
     }
 
     // MARK: - Image dimensions (for [=tc.width] / [=tc.height])
@@ -129,8 +157,8 @@ final class MultiRenameViewModel: ObservableObject {
     }
 
     /// Classify final names: unchanged / error / on-disk collision / duplicate / ok. Mirrors the
-    /// engine's pure classification but adds the on-disk collision check (local only) and honors
-    /// hand-edited overrides.
+    /// engine's pure classification but adds the collision check against what is already there and
+    /// honors hand-edited overrides.
     private func classify(_ input: [RenamePlan]) -> [RenamePlan] {
         var plans = input
         let sourceLower = Set(items.map { $0.path.lowercased() })
@@ -141,17 +169,18 @@ final class MultiRenameViewModel: ObservableObject {
             let target = plans[i].newName
             if let reason = RenameMaskEngine.validate(target) { plans[i].status = .error(reason); continue }
             if target == plans[i].originalName { plans[i].status = .unchanged; continue }
-            if session == nil {
-                let abs = (rootPath as NSString).appendingPathComponent(target)
-                if FileManager.default.fileExists(atPath: abs), !sourceLower.contains(abs.lowercased()) {
-                    plans[i].status = .collidesOnDisk; continue
-                }
+            let final = Self.finalPath(plans[i].sourcePath, target)
+            let isThere = session == nil ? DarwinFileOperations.rawStat(final).exists
+                                         : serverPaths.contains(final.lowercased())
+            if isThere, !sourceLower.contains(final.lowercased()) {
+                plans[i].status = .collidesOnDisk; continue
             }
             plans[i].status = .ok
-            seen[target.lowercased(), default: 0] += 1
+            seen[final.lowercased(), default: 0] += 1
         }
         for i in plans.indices {
-            if case .ok = plans[i].status, (seen[plans[i].newName.lowercased()] ?? 0) > 1 {
+            if case .ok = plans[i].status,
+               (seen[Self.finalPath(plans[i].sourcePath, plans[i].newName).lowercased()] ?? 0) > 1 {
                 plans[i].status = .duplicate
             }
         }
@@ -171,7 +200,7 @@ final class MultiRenameViewModel: ObservableObject {
             }
             for i in plans.indices {
                 guard case .ok = plans[i].status else { continue }
-                let target = (rootPath as NSString).appendingPathComponent(plans[i].newName).lowercased()
+                let target = Self.finalPath(plans[i].sourcePath, plans[i].newName).lowercased()
                 if target != plans[i].sourcePath.lowercased(), staying.contains(target) {
                     plans[i].status = .collidesOnDisk
                     changed = true
@@ -217,7 +246,7 @@ final class MultiRenameViewModel: ObservableObject {
     func currentMoves() -> [RenameExecutionPlanner.Move] {
         actionablePlans.map { plan in
             RenameExecutionPlanner.Move(source: plan.sourcePath,
-                                        final: (rootPath as NSString).appendingPathComponent(plan.newName))
+                                        final: Self.finalPath(plan.sourcePath, plan.newName))
         }
     }
 
@@ -229,6 +258,18 @@ final class MultiRenameViewModel: ObservableObject {
 
     func execute() {
         recomputeNow()   // refresh so [Y][M][D][h][m][s] stamp the current moment, not dialog-open
+        guard canExecute else { return }
+        guard session != nil else { start(); return }
+        // Пока окно было открыто, на сервере могло появиться что угодно.
+        isExecuting = true
+        Task {
+            await loadServerNames()
+            isExecuting = false
+            start()
+        }
+    }
+
+    private func start() {
         guard canExecute else { return }
         let actionable = actionablePlans
         let moves = currentMoves()
@@ -261,7 +302,8 @@ final class MultiRenameViewModel: ObservableObject {
     }
 
     /// Reverse the last successful batch. Locally, skips any file no longer at its post-rename
-    /// location; on a remote server we reverse them all (a cheap fileExists probe isn't available).
+    /// location; on a remote server we reverse them all — the queue checks there, name by name,
+    /// that nothing else has taken the old one.
     func undo() {
         guard undoAvailable else { return }
         let moves = session == nil

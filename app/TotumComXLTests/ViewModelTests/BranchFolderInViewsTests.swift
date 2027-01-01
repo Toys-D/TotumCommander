@@ -94,6 +94,26 @@ final class BranchFolderInViewsTests: XCTestCase {
     }
 
     /// Колонка имени — самая узкая, какую даёт программа.
+    // MARK: - Курсор
+
+    /// Возврат в программу перечитывает ветвь, а щелчок, которым вернулись, ставит курсор, пока
+    /// обход ещё идёт. Обход не вправе отбросить курсор туда, где он стоял до щелчка: следующая
+    /// клавиша досталась бы другому файлу.
+    func test_перечитываниеВетви_неОтбрасываетКурсор() throws {
+        try withPanel(.detailed) { vm, _ in
+            vm.toggleBranchView()
+            wait { vm.items.count == 4 && !vm.isBranchScanning }
+            XCTAssertEqual(vm.cursorIndex, 0)
+
+            vm.rebuildBranchView(resetCursor: false)
+            let clicked = try XCTUnwrap(vm.items.firstIndex { $0.path.hasSuffix("письма/отчёт.txt") })
+            vm.setCursor(index: clicked)
+            wait { !vm.isBranchScanning }
+            XCTAssertEqual(vm.cursorItem?.path, vm.items[clicked].path)
+            XCTAssertTrue(vm.cursorItem?.path.hasSuffix("письма/отчёт.txt") == true, "курсор: \(vm.cursorItem?.name ?? "нет")")
+        }
+    }
+
     private func narrow(_ table: NSTableView, _ vm: PanelViewModel) throws {
         let column = try XCTUnwrap(table.tableColumn(withIdentifier: .init("name")))
         vm.userColumnWidths["name"] = column.minWidth

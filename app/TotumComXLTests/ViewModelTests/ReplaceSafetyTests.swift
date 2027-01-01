@@ -421,6 +421,65 @@ final class ReplaceSafetyTests: XCTestCase {
         XCTAssertEqual(names(in: path("b")), ["имя"])
     }
 
+    /// «Заменить все» сказано про файлы. Папка с тем же именем под этот ответ не попадает.
+    func test_заменитьВсеНеСтираетПапкуСИменемФайла() async throws {
+        for move in [false, true] {
+            let to = move ? "перенос" : "копия"
+            try write("a", "1.txt", text: "новое")
+            try write("a", "backup", text: "файл")
+            try makeFolder(to, "backup")
+            try write(to, "1.txt", text: "прежнее")
+            try write(to, "backup", "снимок.jpg", text: "годы")
+            var asked: [String] = []
+            ops.askFileConflict = { _, destination in
+                asked.append((destination as NSString).lastPathComponent)
+                return (.replace, true)
+            }
+            let items = [item(at: path("a", "1.txt")), item(at: path("a", "backup"))]
+
+            if move {
+                try await ops.moveItems(items, to: path(to))
+            } else {
+                try await ops.copyItems(items, to: path(to))
+            }
+
+            XCTAssertEqual(asked, ["1.txt", "backup"], "про папку спрашивают отдельно")
+            XCTAssertEqual(read(path(to, "1.txt")), "новое")
+            XCTAssertEqual(read(path(to, "backup", "снимок.jpg")), "годы")
+            XCTAssertEqual(names(in: path(to)).count, 3, "файл встал рядом, под свободным именем")
+        }
+    }
+
+    func test_заменитьВсеВнутриСлиянияНеСтираетПапкуСИменемФайла() async throws {
+        try makeFolder("a", "Папка")
+        try write("a", "Папка", "1.txt", text: "новое")
+        try write("a", "Папка", "backup", text: "файл")
+        try makeFolder("b", "Папка", "backup")
+        try write("b", "Папка", "1.txt", text: "прежнее")
+        try write("b", "Папка", "backup", "снимок.jpg", text: "годы")
+        ops.askFileConflict = { _, _ in (.replace, true) }
+
+        try await ops.copyItems([item(at: path("a", "Папка"))], to: path("b"))
+
+        XCTAssertEqual(read(path("b", "Папка", "1.txt")), "новое")
+        XCTAssertEqual(read(path("b", "Папка", "backup", "снимок.jpg")), "годы")
+    }
+
+    func test_пропуститьВсеДействуетИНаПапку() async throws {
+        try write("a", "1.txt", text: "новое")
+        try write("a", "backup", text: "файл")
+        try makeFolder("b", "backup")
+        try write("b", "1.txt", text: "прежнее")
+        var asked = 0
+        ops.askFileConflict = { _, _ in asked += 1; return (.skip, true) }
+
+        try await ops.copyItems([item(at: path("a", "1.txt")), item(at: path("a", "backup"))], to: path("b"))
+
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(read(path("b", "1.txt")), "прежнее")
+        XCTAssertEqual(names(in: path("b")), ["1.txt", "backup"])
+    }
+
     func test_симлинкВПриёмникеЗаменяетсяСамАЕгоЦельНеТрогается() async throws {
         let source = try write("a", "файл.txt", text: "новое")
         let target = try write("цель.txt", text: "цель")

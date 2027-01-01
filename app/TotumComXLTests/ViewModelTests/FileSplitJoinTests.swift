@@ -59,6 +59,61 @@ final class FileSplitJoinTests: XCTestCase {
         XCTAssertEqual(parts?.count, 3)
     }
 
+    // MARK: - Под итоговым именем уже лежит файл
+
+    private func names() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+    }
+
+    /// Разрезанный файл остался рядом, и с ним работали дальше.
+    private func splitThenEdit() throws -> (parts: [String], original: Data, output: URL) {
+        let output = try makeFile(named: "a.zip", bytes: 250_000)
+        let original = try Data(contentsOf: output)
+        let parts = try XCTUnwrap(try FCXLToolsBridge().splitFile(
+            atPath: output.path, chunkSize: 100_000, outputDir: directory.path) as? [String])
+        try Data("работа".utf8).write(to: output)
+        return (parts, original, output)
+    }
+
+    func test_сборкаБезСогласияНеТрогаетЛежащийФайл() throws {
+        let (parts, _, output) = try splitThenEdit()
+        let before = try names()
+        XCTAssertEqual(FileJoiner.join(parts, to: output.path, replacing: false, checksumFile: nil) { _, _ in false },
+                       .failed)
+        XCTAssertEqual(try Data(contentsOf: output), Data("работа".utf8))
+        XCTAssertEqual(try names(), before)
+    }
+
+    func test_сборкаСЗаменойСтавитСобранное() throws {
+        let (parts, original, output) = try splitThenEdit()
+        let before = try names()
+        XCTAssertEqual(FileJoiner.join(parts, to: output.path, replacing: true, checksumFile: nil) { _, _ in false },
+                       .joined(verified: false))
+        XCTAssertEqual(try Data(contentsOf: output), original)
+        XCTAssertEqual(try names(), before, "временных имён не осталось")
+    }
+
+    func test_отменаСборкиСЗаменойОставляетПрежний() throws {
+        let (parts, _, output) = try splitThenEdit()
+        let before = try names()
+        XCTAssertEqual(FileJoiner.join(parts, to: output.path, replacing: true, checksumFile: nil) { _, _ in true },
+                       .cancelled)
+        XCTAssertEqual(try Data(contentsOf: output), Data("работа".utf8))
+        XCTAssertEqual(try names(), before)
+    }
+
+    /// Собранное не сошлось с контрольной суммой — прежний файл ему не уступает.
+    func test_несошедшаясяСуммаОставляетПрежний() throws {
+        let (parts, _, output) = try splitThenEdit()
+        let sum = directory.appendingPathComponent("a.zip.sha256")
+        try Data("\(String(repeating: "0", count: 64))  a.zip\n".utf8).write(to: sum)
+        let before = try names()
+        XCTAssertEqual(FileJoiner.join(parts, to: output.path, replacing: true, checksumFile: sum.path) { _, _ in false },
+                       .mismatch(oldKept: true))
+        XCTAssertEqual(try Data(contentsOf: output), Data("работа".utf8))
+        XCTAssertEqual(try names(), before)
+    }
+
     // MARK: - Finding the set from one part
 
     func test_parts_areFoundFromAnyMember_andOrderedNumerically() throws {

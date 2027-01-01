@@ -172,13 +172,17 @@ struct TextRecognitionDialogView: View {
 
     /// Put each file's text in a .txt beside the file itself — where the person will look for it.
     private func saveBeside() {
-        var written = 0
-        for result in results where !result.text.isEmpty {
-            let target = (result.path as NSString).deletingPathExtension + ".txt"
-            guard (try? result.text.write(toFile: target, atomically: true,
-                                          encoding: .utf8)) != nil else { continue }
-            written += 1
+        let (saved, failed) = TextRecognitionService.saveBeside(
+            results.filter { !$0.text.isEmpty }.map { ($0.path, $0.text) })
+        func names(_ paths: [String]) -> String { paths.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ") }
+        var notes: [String] = []
+        if saved.count == 1 {
+            // Имя могло оказаться занятым, и файл назван иначе.
+            notes.append(String(format: L("viewer.image.savedAs"), names(saved)))
+        } else if !saved.isEmpty {
+            notes.append(String(format: L("ocr.dialog.saved"), saved.count))
         }
-        savedNote = String(format: L("ocr.dialog.saved"), written)
+        if !failed.isEmpty { notes.append(String(format: L("ocr.dialog.saveFailed"), names(failed))) }
+        savedNote = notes.joined(separator: ". ")
     }
 }

@@ -21,7 +21,10 @@ struct ConflictSideInfo {
     static func make(label: String, path: String) -> (info: ConflictSideInfo, size: Int64, date: Date?) {
         let attrs = try? FileManager.default.attributesOfItem(atPath: path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        let date = attrs?[.modificationDate] as? Date
+        return make(label: label, size: size, date: attrs?[.modificationDate] as? Date)
+    }
+
+    static func make(label: String, size: Int64, date: Date?) -> (info: ConflictSideInfo, size: Int64, date: Date?) {
         let fmt = DateFormatter.fcxlDisplay(date: .short, time: .short)
         let info = ConflictSideInfo(
             label: label,

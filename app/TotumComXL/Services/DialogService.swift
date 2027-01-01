@@ -242,7 +242,14 @@ final class DialogService {
         }
     }
 
-    func showDeleteConfirmation(items: [FileItem], totalBytes: Int64 = 0) -> Bool {
+    /// Вопрос перед удалением — один для всех дорог. Отключить можно только вопрос о корзине.
+    func confirmDeletion(items: [FileItem], fate: DeletionFate) -> Bool {
+        let totalBytes = items.reduce(Int64(0)) { $0 + Int64(clamping: $1.size) }
+        return fate == .trash ? showDeleteConfirmation(items: items, totalBytes: totalBytes)
+                              : showPermanentDeleteConfirmation(items: items, totalBytes: totalBytes, fate: fate)
+    }
+
+    private func showDeleteConfirmation(items: [FileItem], totalBytes: Int64) -> Bool {
         if UserDefaults.standard.bool(forKey: Self.skipDeleteDialogKey) {
             return true
         }
@@ -268,15 +275,20 @@ final class DialogService {
         return confirmed
     }
 
-    /// Shift+Del confirmation. Unlike the ordinary delete dialog there is NO "don't ask again":
+    /// Permanent delete confirmation. Unlike the ordinary delete dialog there is NO "don't ask again":
     /// this is the one action the app cannot undo, so the question is never skippable.
     ///
-    /// `noTrash` — вопрос задан не из-за Shift, а потому что у тома нет корзины (сетевая папка):
-    /// об этом сказано первой строкой, иначе красное окно на обычный F8 было бы загадкой.
-    func showPermanentDeleteConfirmation(items: [FileItem], totalBytes: Int64 = 0,
-                                         noTrash: Bool = false) -> Bool {
+    /// Почему корзины не будет, сказано первой строкой: красное окно на обычный F8 было бы загадкой.
+    private func showPermanentDeleteConfirmation(items: [FileItem], totalBytes: Int64,
+                                                 fate: DeletionFate) -> Bool {
         let body = deleteConfirmationText(items: items, totalBytes: totalBytes)
-        let warning = noTrash ? L("delete.noTrash.warning") : L("delete.permanent.warning")
+        let warning: String
+        switch fate {
+        case .noTrash: warning = L("delete.noTrash.warning")
+        case .server: warning = L("delete.server.warning")
+        case .archive: warning = L("delete.archive.warning")
+        case .erased, .trash: warning = L("delete.permanent.warning")
+        }
         let result = FCXLMessageDialog.run(FCXLMessageConfig(
             title: L("delete.permanent.title"),
             message: warning + "\n\n" + body,
@@ -291,23 +303,30 @@ final class DialogService {
         return result.buttonIndex == 1
     }
 
+    /// - Parameter allowReplace: false — с одной из сторон папка: её замена стёрла бы всё, что в ней.
     func showFileConflict(
         sourcePath: String,
-        destinationPath: String
+        destinationPath: String,
+        allowReplace: Bool = true
     ) -> (resolution: ConflictResolution, applyToAll: Bool) {
         let fileName = (destinationPath as NSString).lastPathComponent
-        let sides = conflictSides(source: sourcePath, sourceLabel: L("conflict.sourceNew"),
-                                  destination: destinationPath,
-                                  destinationLabel: L("conflict.destinationExisting"))
+        // Сравнение — только двух файлов: «размер» папки ничего не говорит.
+        let sides = allowReplace
+            ? conflictSides(source: sourcePath, sourceLabel: L("conflict.sourceNew"),
+                            destination: destinationPath,
+                            destinationLabel: L("conflict.destinationExisting"))
+            : nil
 
         let choice: ConflictDialogChoice? = FCXLDialog.runModal(
-            size: NSSize(width: 700, height: 300)
+            size: NSSize(width: 700, height: allowReplace ? 300 : 190)
         ) { session in
             ConflictDialogView(
                 session: session,
                 fileName: fileName,
-                source: sides.source,
-                destination: sides.destination
+                message: allowReplace ? nil : L("conflict.messageFolder"),
+                source: sides?.source,
+                destination: sides?.destination,
+                allowReplace: allowReplace
             )
         }
         switch choice {
@@ -324,12 +343,29 @@ final class DialogService {
     /// «…все»: заменить (файл файлом) или дать свободное имя с номером, `copyName`.
     func showRenameConflict(renaming source: String, occupied: String, copyName: String,
                             allowReplace: Bool) -> ConflictResolution {
-        let name = (occupied as NSString).lastPathComponent
-        // Сравнение — только двух файлов: «размер» папки ничего не говорит.
-        let sides = allowReplace
+        renameConflict(name: (occupied as NSString).lastPathComponent, copyName: copyName, sides: allowReplace
             ? conflictSides(source: source, sourceLabel: L("rename.conflict.renamed"),
                             destination: occupied, destinationLabel: L("rename.conflict.existing"))
-            : nil
+            : nil)
+    }
+
+    /// То же о файлах на сервере: размер и дата — из списка папки.
+    func showRenameConflict(renaming source: FileItem, occupied: FileItem, copyName: String,
+                            allowReplace: Bool) -> ConflictResolution {
+        func side(_ item: FileItem, _ label: String) -> (info: ConflictSideInfo, size: Int64, date: Date?) {
+            ConflictSideInfo.make(label: label, size: Int64(clamping: item.size),
+                                  date: item.dateModified == .distantPast ? nil : item.dateModified)
+        }
+        return renameConflict(name: occupied.name, copyName: copyName, sides: allowReplace
+            ? hinted(side(source, L("rename.conflict.renamed")), side(occupied, L("rename.conflict.existing")))
+            : nil)
+    }
+
+    /// - Parameter sides: сравнение — только двух файлов: «размер» папки ничего не говорит. Нет его —
+    ///   нет и замены.
+    private func renameConflict(name: String, copyName: String,
+                                sides: (source: ConflictSideInfo, destination: ConflictSideInfo)?) -> ConflictResolution {
+        let allowReplace = sides != nil
         let message = allowReplace
             ? L("rename.conflict.message", copyName, name)
             : L("rename.conflict.messageNoReplace", copyName)
@@ -357,8 +393,14 @@ final class DialogService {
     private func conflictSides(source: String, sourceLabel: String,
                                destination: String, destinationLabel: String)
         -> (source: ConflictSideInfo, destination: ConflictSideInfo) {
-        let (srcBase, srcSize, srcDate) = ConflictSideInfo.make(label: sourceLabel, path: source)
-        let (dstBase, dstSize, dstDate) = ConflictSideInfo.make(label: destinationLabel, path: destination)
+        hinted(ConflictSideInfo.make(label: sourceLabel, path: source),
+               ConflictSideInfo.make(label: destinationLabel, path: destination))
+    }
+
+    private func hinted(_ source: (info: ConflictSideInfo, size: Int64, date: Date?),
+                        _ destination: (info: ConflictSideInfo, size: Int64, date: Date?))
+        -> (source: ConflictSideInfo, destination: ConflictSideInfo) {
+        let (srcBase, srcSize, srcDate) = source, (dstBase, dstSize, dstDate) = destination
         var srcHints: [String] = []
         var dstHints: [String] = []
         if let s = srcDate, let d = dstDate, s != d {
@@ -686,33 +728,40 @@ final class DialogService {
     /// Conflict dialog for archive operations. Returns the RAW choice: showFileConflictDialog
     /// collapses skip/skipAll into `.cancel`, which is fine for copy but not here — skipping
     /// one entry and aborting the whole extraction are different outcomes. "Create copy" is
-    /// disabled because extraction cannot write an entry under another name.
-    func showArchiveConflictDialog(fileName: String) -> ConflictDialogChoice? {
+    /// disabled because an archive entry cannot be written under another name here.
+    /// - Parameter canReplace: false — файл встал бы на место папки или папка на место файла:
+    ///   замена стёрла бы всё, что в папке.
+    func showArchiveConflictDialog(fileName: String, canReplace: Bool = true) -> ConflictDialogChoice? {
         FCXLDialog.runModal(size: NSSize(width: 700, height: 190)) { session in
             ConflictDialogView(
                 session: session,
                 fileName: fileName,
-                message: L("conflict.message"),
-                allowReplace: true,
+                message: canReplace ? L("conflict.message") : L("conflict.messageFolder"),
+                allowReplace: canReplace,
                 showApplyToAll: true,
                 allowCreateCopy: false
             )
         }
     }
 
-    /// Generate a unique copy name: "file.txt" → "file (копия).txt", "file (копия 2).txt", etc.
-    static func generateCopyName(for originalName: String, in directory: String) -> String {
-        let nsName = originalName as NSString
-        let ext = nsName.pathExtension
-        let baseName = ext.isEmpty ? originalName : nsName.deletingPathExtension
+    /// "file.txt" → "file (копия).txt", "file (копия 2).txt", …
+    static func copyName(for originalName: String, number: Int) -> String {
+        let (base, ext) = ClaimedNames.parts(of: originalName)
+        let mark = number == 1 ? L("file.copySuffix") : L("file.copySuffixNumbered", number)
+        return ext.isEmpty ? "\(base) \(mark)" : "\(base) \(mark).\(ext)"
+    }
 
-        var candidate = ext.isEmpty ? "\(baseName) \(L("file.copySuffix"))" : "\(baseName) \(L("file.copySuffix")).\(ext)"
-        var counter = 2
-        while FileManager.default.fileExists(atPath: (directory as NSString).appendingPathComponent(candidate)) {
-            candidate = ext.isEmpty ? "\(baseName) \(L("file.copySuffixNumbered", counter))" : "\(baseName) \(L("file.copySuffixNumbered", counter)).\(ext)"
-            counter += 1
-        }
-        return candidate
+    /// Generate a unique copy name: "file.txt" → "file (копия).txt", "file (копия 2).txt", etc.
+    /// - Parameter claimed: имена, занятые самой операцией, — на диске их ещё нет.
+    static func generateCopyName(for originalName: String, in directory: String,
+                                 avoiding claimed: ClaimedNames? = nil) -> String {
+        func path(_ name: String) -> String { (directory as NSString).appendingPathComponent(name) }
+        // Недокачанный черновик «имя.part» держит и само имя: иначе к чужому началу дописали бы своё.
+        let taken = (claimed ?? ClaimedNames(caseSensitive: true)).numbered(path(originalName), isTaken: {
+            DarwinFileOperations.rawStat($0).exists
+                || DarwinFileOperations.rawStat(ResumableTransfer.partPath(for: $0)).exists
+        }, candidate: { path(copyName(for: originalName, number: $0)) })
+        return (taken as NSString).lastPathComponent
     }
 
     func showArchivePackDialog(

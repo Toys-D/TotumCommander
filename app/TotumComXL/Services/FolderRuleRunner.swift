@@ -40,11 +40,14 @@ final class SilentProgressReporter: OperationProgressReporter {
 @MainActor
 enum FolderRuleRunner {
 
-    static func run(_ steps: [RuleStep], ops: FileOperationsService,
-                    mode: FolderRuleRunMode) async -> (outcomes: [FolderRuleOutcome], firstError: Error?) {
+    /// `stillWanted` — для фона: спрашивается прямо перед каждым шагом. Пачка может идти минуты,
+    /// и за это время правило выключают, а файл переименовывают или подменяют.
+    static func run(_ steps: [RuleStep], ops: FileOperationsService, mode: FolderRuleRunMode,
+                    stillWanted: @MainActor (RuleStep) -> Bool = { _ in true }
+    ) async -> (outcomes: [FolderRuleOutcome], firstError: Error?) {
         switch mode {
         case .interactive: return await runInteractive(steps, ops: ops)
-        case .quiet:       return await runQuietly(steps, ops: ops)
+        case .quiet:       return await runQuietly(steps, ops: ops, stillWanted: stillWanted)
         }
     }
 
@@ -111,15 +114,24 @@ enum FolderRuleRunner {
 
     // MARK: - В фоне
 
-    private static func runQuietly(_ steps: [RuleStep],
-                                   ops: FileOperationsService) async -> ([FolderRuleOutcome], Error?) {
+    private static func runQuietly(_ steps: [RuleStep], ops: FileOperationsService,
+                                   stillWanted: @MainActor (RuleStep) -> Bool
+    ) async -> ([FolderRuleOutcome], Error?) {
         var outcomes: [FolderRuleOutcome] = []
         var firstError: Error?
         for step in steps {
+            // Уже не в силе — не исполняется и строки не получает: по этому автоматика знает,
+            // что к файлу надо вернуться и разобрать его заново.
+            guard stillWanted(step) else { continue }
             var outcome = FolderRuleOutcome(source: step.source, result: "", kind: step.action.kind,
                                             trashPath: nil, error: nil, ruleName: step.ruleName)
             do {
                 try await runOne(step, ops: ops, outcome: &outcome)
+            } catch where DarwinFileOperations.isSourceChanged(error) {
+                // В файл писали, пока он переносился: он на месте, и это не сбой, а «рано».
+                // Строки о нём нет — по этому автоматика и знает, что вернуться к нему позже.
+                if firstError == nil { firstError = error }
+                continue
             } catch {
                 outcome.error = error.localizedDescription
                 if firstError == nil { firstError = error }

@@ -1,4 +1,6 @@
 #include "fcxl/network/sftp_client.h"
+
+#include "local_file_sink.h"
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 #include <sys/socket.h>
@@ -327,9 +329,7 @@ auto SftpClient::download(std::string_view remote, std::string_view local,
     }
     if (resume_from > 0) libssh2_sftp_seek64(handle, static_cast<libssh2_uint64_t>(resume_from));
 
-    std::ofstream file(std::string(local),
-                       resume_from > 0 ? (std::ios::binary | std::ios::app)
-                                       : (std::ios::binary | std::ios::trunc));
+    LocalFileSink file{std::string(local), resume_from};
     if (!file.is_open()) {
         libssh2_sftp_close(handle);
         return common::Error::make(common::ErrorCode::IOError,
@@ -342,24 +342,23 @@ auto SftpClient::download(std::string_view remote, std::string_view local,
     while (true) {
         auto n = libssh2_sftp_read(handle, buf, sizeof(buf));
         if (n < 0) {
-            file.close();
+            (void)file.close();
             libssh2_sftp_close(handle);
             return common::Error::make(common::ErrorCode::NetworkError, "SFTP read error");
         }
         if (n == 0) break;
-        file.write(buf, n);
+        if (!file.write(buf, static_cast<size_t>(n))) break;   // диск отказал — причину скажет close()
         done += n;
         pacer.wait_out(n);
         if (progress && progress(done, total)) {
-            file.close();
+            (void)file.close();
             libssh2_sftp_close(handle);
             return common::Error::make(common::ErrorCode::Cancelled, "Download cancelled");
         }
     }
 
-    file.close();
     libssh2_sftp_close(handle);
-    return {};
+    return file.close();
 }
 
 auto SftpClient::upload(std::string_view local, std::string_view remote,

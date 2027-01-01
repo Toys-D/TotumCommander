@@ -1,12 +1,49 @@
 #include "fcxl/filesystem/tree_walk.h"
 
+#include <algorithm>
+#include <string>
+#include <string_view>
 #include <utility>
 
-namespace fcxl::fs {
+#include <sys/stat.h>
 
-TreeWalk::TreeWalk(const std::filesystem::path& root, std::error_code& ec) {
+namespace fcxl::fs {
+namespace {
+
+/// Where macOS shows the whole data volume a second time.
+constexpr std::string_view kDataVolume = "/System/Volumes/Data/";
+
+/// Whether @p path lies in the folder @p folder.
+auto lies_in(const std::filesystem::path& path, const std::filesystem::path& folder) -> bool {
+    return std::mismatch(folder.begin(), folder.end(), path.begin(), path.end()).first ==
+           folder.end();
+}
+
+}  // namespace
+
+TreeWalk::TreeWalk(const std::filesystem::path& root, std::error_code& ec)
+    : root_(root.lexically_normal()) {
+    if (!root_.has_filename() && root_.has_relative_path()) {
+        root_ = root_.parent_path();   // "/System/" is "/System"
+    }
     ec.clear();
-    enter(root, ec);
+    if (enter(root, ec) && is_second_view()) {
+        skip_children();
+        next();
+    }
+}
+
+/// Whether the walk stands on a folder of the data volume that it also meets under its short
+/// name: "/System/Volumes/Data/Users" when "/Users" lies in the same walk.
+auto TreeWalk::is_second_view() const -> bool {
+    const std::string& path = entry().path().native();
+    if (!path.starts_with(kDataVolume)) return false;
+    const std::filesystem::path twin = path.substr(kDataVolume.size() - 1);
+    if (!lies_in(twin, root_)) return false;
+    struct stat here {}, there {};
+    return ::lstat(path.c_str(), &here) == 0 && S_ISDIR(here.st_mode) &&
+           ::lstat(twin.c_str(), &there) == 0 && here.st_dev == there.st_dev &&
+           here.st_ino == there.st_ino;
 }
 
 auto TreeWalk::entry() const -> const std::filesystem::directory_entry& {
@@ -25,6 +62,14 @@ auto TreeWalk::enter(const std::filesystem::path& folder, std::error_code& ec) -
 }
 
 void TreeWalk::next() {
+    step();
+    while (!at_end() && is_second_view()) {
+        skip_children();
+        step();
+    }
+}
+
+void TreeWalk::step() {
     const bool descend = std::exchange(descend_, true);
     if (descend) {
         std::error_code link_ec;

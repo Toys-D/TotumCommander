@@ -1,4 +1,5 @@
 #include "fcxl/archive/archive_reader.h"
+#include "entry_names.h"
 #include "single_stream.h"
 
 #include <archive.h>
@@ -802,6 +803,47 @@ auto zip_output_occupied(const stdfs::path& path) -> bool {
     return stdfs::symlink_status(path, ec).type() != stdfs::file_type::not_found;
 }
 
+/// Где лежит то, что эта распаковка уже записала.
+///
+/// «Makefile» и «makefile» в архиве — два файла, а на диске Mac — одно имя: второй ложился поверх
+/// первого или молча пропускался. Второй получает номер — «makefile (1)», как при копировании.
+class UnpackedFiles {
+public:
+    UnpackedFiles(stdfs::path root, bool overwrite) : root_(std::move(root)), overwrite_(overwrite) {}
+
+    /// Куда лечь файлу @p entry; nullopt — место занято не нами, а заменять не велено.
+    auto place(const std::string& entry) -> std::optional<stdfs::path> {
+        const std::string key = detail::entry_key(entry);
+        const auto owner = owners_.find(key);
+        stdfs::path path = root_ / stdfs::path(entry);
+        if (owner != owners_.end() && owner->second != entry && zip_output_occupied(path)) {
+            const stdfs::path folder = path.parent_path();
+            detail::EntryNames names([&](const std::string& name) { return zip_output_occupied(folder / name); });
+            const std::string name = path.filename().string();
+            (void)names.give(name);
+            path = folder / names.give(name);
+            moved_[entry] = path;
+            owners_.emplace(detail::entry_key(path.lexically_relative(root_).string()), "");
+            return path;
+        }
+        if (!overwrite_ && zip_output_occupied(path)) return std::nullopt;
+        owners_.emplace(key, entry);
+        return path;
+    }
+
+    /// Где лежит записанный раньше файл @p entry.
+    [[nodiscard]] auto find(const std::string& entry) const -> stdfs::path {
+        const auto moved = moved_.find(entry);
+        return moved == moved_.end() ? root_ / stdfs::path(entry) : moved->second;
+    }
+
+private:
+    stdfs::path root_;
+    bool overwrite_;
+    std::unordered_map<std::string, std::string> owners_;   // имя для диска → имя в архиве
+    std::unordered_map<std::string, stdfs::path> moved_;
+};
+
 // Ссылку на месте файла сначала убрать: иначе запись прошла бы сквозь неё в её цель.
 void remove_symlink_in_the_way(const stdfs::path& path) {
     std::error_code ec;
@@ -973,6 +1015,7 @@ auto extract_single_zip_entry_with_minizip(
     bool found_target = false;
     uint64_t bytes_done = 0;
     int files_done = 0;
+    UnpackedFiles unpacked(destination_root, overwrite_existing);
 
     for (;;) {
         if (should_cancel(cancelled)) {
@@ -999,22 +1042,25 @@ auto extract_single_zip_entry_with_minizip(
                                   entry_path);
             }
 
-            const stdfs::path output_path = destination_root / stdfs::path(entry_path);
-            if (zip_path_escapes(output_path.parent_path(), destination_root)) {
+            const bool is_symlink = zip_entry_is_symlink(file_info);
+            const bool is_directory = !is_symlink &&
+                mz_zip_reader_entry_is_dir(reader.handle) == MZ_OK;
+            const stdfs::path wanted_path = destination_root / stdfs::path(entry_path);
+            if (zip_path_escapes(wanted_path.parent_path(), destination_root)) {
                 return make_error(common::ErrorCode::InvalidArgument,
                                   "Unsafe entry path in archive",
                                   entry_path);
             }
-            stdfs::create_directories(output_path.parent_path(), ec);
+            stdfs::create_directories(wanted_path.parent_path(), ec);
             if (ec) {
                 return make_error(common::ErrorCode::IOError,
                                   "Failed to create output directory",
-                                  output_path.parent_path().string());
+                                  wanted_path.parent_path().string());
             }
 
-            const bool is_symlink = zip_entry_is_symlink(file_info);
-            const bool is_directory = !is_symlink &&
-                mz_zip_reader_entry_is_dir(reader.handle) == MZ_OK;
+            const std::optional<stdfs::path> place =
+                is_directory ? std::make_optional(wanted_path) : unpacked.place(entry_path);
+            const stdfs::path output_path = place.value_or(wanted_path);
             const bool is_the_target_itself = comparable_entry == normalized_target;
             if (is_directory) {
                 // Запись-каталог — только папка на диске; её файлы идут отдельными записями
@@ -1025,7 +1071,7 @@ auto extract_single_zip_entry_with_minizip(
                                       "Failed to create output directory",
                                       output_path.string());
                 }
-            } else if (!overwrite_existing && zip_output_occupied(output_path)) {
+            } else if (!place.has_value()) {
                 ++files_done;
                 if (progress_callback) {
                     progress_callback(entry_path, bytes_done, std::max<uint64_t>(total_bytes, 1),
@@ -1218,6 +1264,7 @@ auto extract_all_zip_entries_with_minizip(
 
     uint64_t bytes_done = 0;
     int files_done = 0;
+    UnpackedFiles unpacked(destination_root, overwrite_existing);
 
     for (;;) {
         if (should_cancel(cancelled)) {
@@ -1240,22 +1287,25 @@ auto extract_all_zip_entries_with_minizip(
                                   entry_path);
             }
 
-            const stdfs::path output_path = destination_root / stdfs::path(entry_path);
-            if (zip_path_escapes(output_path.parent_path(), destination_root)) {
+            const bool is_symlink = zip_entry_is_symlink(file_info);
+            const bool is_directory = !is_symlink &&
+                mz_zip_reader_entry_is_dir(reader.handle) == MZ_OK;
+            const stdfs::path wanted_path = destination_root / stdfs::path(entry_path);
+            if (zip_path_escapes(wanted_path.parent_path(), destination_root)) {
                 return make_error(common::ErrorCode::InvalidArgument,
                                   "Unsafe entry path in archive",
                                   entry_path);
             }
-            stdfs::create_directories(output_path.parent_path(), ec);
+            stdfs::create_directories(wanted_path.parent_path(), ec);
             if (ec) {
                 return make_error(common::ErrorCode::IOError,
                                   "Failed to create output directory",
-                                  output_path.parent_path().string());
+                                  wanted_path.parent_path().string());
             }
 
-            const bool is_symlink = zip_entry_is_symlink(file_info);
-            const bool is_directory = !is_symlink &&
-                mz_zip_reader_entry_is_dir(reader.handle) == MZ_OK;
+            const std::optional<stdfs::path> place =
+                is_directory ? std::make_optional(wanted_path) : unpacked.place(entry_path);
+            const stdfs::path output_path = place.value_or(wanted_path);
             if (is_directory) {
                 stdfs::create_directories(output_path, ec);
                 if (ec) {
@@ -1265,7 +1315,7 @@ auto extract_all_zip_entries_with_minizip(
                 }
             } else {
                 bool shouldExtractFile = true;
-                if (!overwrite_existing && zip_output_occupied(output_path)) {
+                if (!place.has_value()) {
                     shouldExtractFile = false;
                     ++files_done;
                     if (progress_callback) {
@@ -1539,6 +1589,7 @@ auto extract_entries(const ReaderSession& session,
     uint64_t bytes_total = 0;
     int files_done = 0;
     int files_total = 0;
+    UnpackedFiles unpacked(destination_root, overwrite_existing);
 
     const auto report_progress = [&](const std::string& current_file, bool use_archive_positions) {
         if (!progress_callback) {
@@ -1622,7 +1673,13 @@ auto extract_entries(const ReaderSession& session,
             return cancelled_error(session.path);
         }
 
-        const stdfs::path output_path = destination_root / stdfs::path(entry_path);
+        // Занято не нами и заменять не велено — libarchive оставит чужой файл нетронутым, но данные
+        // записи всё равно прочтёт и может на них упасть: такой файл при отказе не убирают.
+        const stdfs::path wanted_path = destination_root / stdfs::path(entry_path);
+        const std::optional<stdfs::path> place =
+            is_directory ? std::nullopt : unpacked.place(entry_path);
+        const bool writes_own_file = place.has_value();
+        const stdfs::path output_path = place.value_or(wanted_path);
         stdfs::create_directories(output_path.parent_path(), ec);
         if (ec) {
             return make_error(common::ErrorCode::IOError,
@@ -1632,15 +1689,17 @@ auto extract_entries(const ReaderSession& session,
 
         const std::string output_path_string = output_path.string();
         archive_entry_set_pathname(entry, output_path_string.c_str());
-
-        // Уже лежащий файл при overwrite_existing = false libarchive пропускает нетронутым, но
-        // данные записи всё равно читает — и может на них упасть. Такой файл не наш, и при отказе
-        // его не убирают.
-        std::error_code status_ec;
-        const bool writes_own_file =
-            !is_directory &&
-            (overwrite_existing ||
-             stdfs::symlink_status(output_path, status_ec).type() == stdfs::file_type::not_found);
+        // Жёсткая ссылка названа именем другой записи: на диске та лежит в папке назначения, а не в
+        // текущей папке программы.
+        if (const char* link = archive_entry_hardlink(entry); link != nullptr) {
+            const std::string linked = trim_trailing_slash(normalize_entry_path(link));
+            if (linked.empty() || has_unsafe_entry_components(linked)) {
+                return make_error(common::ErrorCode::InvalidArgument,
+                                  "Unsafe entry path in archive",
+                                  entry_path);
+            }
+            archive_entry_set_hardlink(entry, unpacked.find(linked).string().c_str());
+        }
 
         const int header_status = archive_write_header(writer.get(), entry);
         if (header_status < ARCHIVE_WARN) {

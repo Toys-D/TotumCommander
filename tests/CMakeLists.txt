@@ -10,6 +10,7 @@ set(TEST_SOURCES
     filesystem/attributes_test.cpp
     filesystem/symlinks_test.cpp
     filesystem/tree_walk_test.cpp
+    filesystem/ntfs_writer_test.cpp
     search/file_search_test.cpp
     search/content_search_test.cpp
     search/duplicate_finder_test.cpp
@@ -23,6 +24,7 @@ set(TEST_SOURCES
     tools/file_splitter_test.cpp
     network/ftp_login_test.cpp
     network/server_trust_test.cpp
+    network/download_to_full_disk_test.cpp
     queue/operation_queue_test.cpp
     viewer/text_viewer_test.cpp
     viewer/hex_viewer_test.cpp
@@ -31,5 +33,7 @@ set(TEST_SOURCES
 
 add_executable(fcxl_tests ${TEST_SOURCES})
 target_link_libraries(fcxl_tests PRIVATE fcxl_core GTest::gtest GTest::gtest_main)
+target_compile_definitions(fcxl_tests PRIVATE
+    FCXL_NTFS_IMAGE="${CMAKE_CURRENT_BINARY_DIR}/ntfs-empty.img")
 include(GoogleTest)
 gtest_discover_tests(fcxl_tests)

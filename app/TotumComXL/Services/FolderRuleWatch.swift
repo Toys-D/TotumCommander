@@ -7,7 +7,52 @@ enum FolderRuleWatch {
 
     /// Так браузеры и качалки называют файл, пока он не докачан.
     static let partialExtensions: Set<String> = ["crdownload", "download", "part", "partial",
-                                                 "tmp", "opdownload"]
+                                                 "tmp", "opdownload", "filepart", "aria2", "!qb",
+                                                 "!ut", "bc!", "ytdl"]
+
+    /// Сколько обломок закачки считается живым, если в него никто не пишет. Брошенный лежит
+    /// годами и не должен вечно прятать от правил готовый файл рядом или папку, где он затерялся.
+    static let partialLifetime: TimeInterval = 7 * 24 * 3600
+
+    /// Имена, под которыми в папке ещё что-то качается.
+    struct Unfinished {
+        private var marks: [(base: String, isAlive: Bool)] = []
+
+        init(items: [FileItem], now: Date) {
+            for item in items {
+                let name = item.name as NSString
+                let ext = FolderRules.bareExtension(name.pathExtension)
+                // Забытый кем-то .tmp — ещё не «качается»: он лежит рядом с готовым документом годами.
+                guard ext != "tmp", partialExtensions.contains(ext) else { continue }
+                let isAlive = now.timeIntervalSince(item.dateModified) < partialLifetime
+                marks.append((name.deletingPathExtension, isAlive))
+            }
+        }
+
+        /// Иная качалка пишет файл сразу под его именем, а рядом держит «фильм.iso.aria2». Firefox
+        /// кладёт пустой «фильм.zip», а пишет в «фильм.4EajTYFc.zip.part»: восемь случайных знаков
+        /// после ПЕРВОЙ точки имени («архив.4EajTYFc.tar.gz.part»), у имени без точки — в конце.
+        /// Другая вставка — закачка другого файла («отчёт.итог.zip.part» не держит «отчёт.zip»).
+        func holds(_ item: FileItem) -> Bool {
+            let name = item.name
+            let cut = name.firstIndex(of: ".") ?? name.endIndex
+            let head = name[..<cut] + ".", tail = name[cut...]
+            // В пустом файле с таким соседом ничего нет, сколько бы сосед ни пролежал.
+            let isEmpty = !item.isDirectory && item.size == 0
+            return marks.contains { mark in
+                guard mark.isAlive || isEmpty else { return false }
+                if mark.base == name { return true }
+                guard mark.base.count == head.count + Self.saltLength + tail.count,
+                      mark.base.hasPrefix(head), mark.base.hasSuffix(tail) else { return false }
+                return mark.base.dropFirst(head.count).prefix(Self.saltLength).allSatisfy {
+                    $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+                }
+            }
+        }
+
+        /// Длина случайной вставки Firefox (base64 для адресов: буквы, цифры, «-» и «_»).
+        private static let saltLength = 8
+    }
 
     /// Новый ли файл для правила, включённого в `since`.
     ///
@@ -16,8 +61,10 @@ enum FolderRuleWatch {
     /// отличить пришедшее от лежавшего, а лежавшее без спроса не трогается.
     static func isNew(_ item: FileItem, since: Date) -> Bool {
         guard item.name != "..", !item.isHidden, !item.name.hasPrefix(".") else { return false }
-        if !item.isDirectory,
-           partialExtensions.contains(FolderRules.bareExtension(item.fileExtension)) { return false }
+        // И у папки тоже: Safari качает в папку-пакет «архив.zip.download».
+        if partialExtensions.contains(FolderRules.bareExtension((item.name as NSString).pathExtension)) {
+            return false
+        }
         guard let added = item.dateAdded else { return false }
         return added >= since
     }
@@ -38,8 +85,9 @@ enum FolderRuleWatch {
                 && FolderRule.standardized($0.folder) == here
         }
         guard !watching.isEmpty else { return [] }
+        let unfinished = Unfinished(items: items, now: now)
         var steps: [RuleStep] = []
-        for item in items {
+        for item in items where !unfinished.holds(item) {
             guard let id = fileIDs[item.path], !seen.contains(folder: folder, fileID: id) else { continue }
             for rule in watching where isNew(item, since: rule.automaticSince ?? .distantFuture) {
                 guard let step = FolderRules.plan(items: [item], rules: [rule], now: now,
@@ -55,19 +103,32 @@ enum FolderRuleWatch {
         return steps
     }
 
+    /// Что из намеченного ещё в силе к началу работы. Между списком папки и исполнением
+    /// проходит время — файлы проверяются, устоялись ли. За это время правила могли изменить
+    /// или выключить, а файл переименовать: под прежним именем тогда пусто или лежит другой.
+    static func stillWanted(_ steps: [RuleStep], planned: [FolderRule], rules: [FolderRule],
+                            listed: [String: String],
+                            fileID: (String) -> String? = { FolderRuleWatch.fileID(path: $0) }) -> [RuleStep] {
+        guard planned == rules else { return [] }
+        return steps.filter { step in
+            guard let was = listed[step.source] else { return false }
+            return fileID(step.source) == was
+        }
+    }
+
     /// Файл, который ещё пишется, не трогается: берётся, только когда размер и дата изменения
-    /// не менялись `quiet` секунд.
+    /// не менялись `quiet` секунд. У папки — размеры и даты всего, что в ней.
     struct StabilityTracker {
-        private var seen: [String: (size: UInt64, modified: Date, since: Date)] = [:]
+        private var seen: [String: (state: DarwinFileOperations.TreeState, since: Date)] = [:]
 
         init() {}
 
-        mutating func isSettled(path: String, size: UInt64, modified: Date, now: Date,
+        mutating func isSettled(path: String, state: DarwinFileOperations.TreeState, now: Date,
                                 quiet: TimeInterval = 3) -> Bool {
-            if let last = seen[path], last.size == size, last.modified == modified {
+            if let last = seen[path], last.state == state {
                 return now.timeIntervalSince(last.since) >= quiet
             }
-            seen[path] = (size, modified, now)
+            seen[path] = (state, now)
             return false
         }
 

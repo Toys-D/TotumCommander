@@ -277,10 +277,12 @@ final class CoreBridgeService {
                            filePaths: [String],
                            basePath: String,
                            progress: ((String, Int64, Int64, Int, Int, Int64) -> Void)? = nil) throws {
+        // Архив под паролем: добавленное закрывается тем же паролем, что и всё остальное в нём.
         _ = try archiveBridge.addFiles(
             toArchive: archivePath,
             files: filePaths,
             basePath: basePath,
+            password: ArchivePasswords.remembered(for: archivePath) ?? "",
             progressCallback: { currentFile, bytesRead, bytesTotal, filesDone, filesTotal, compressedBytes in
                 progress?(
                     currentFile,

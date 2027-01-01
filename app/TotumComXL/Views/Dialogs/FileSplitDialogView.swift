@@ -222,6 +222,56 @@ enum FileJoiner {
         let candidate = (directory as NSString).appendingPathComponent(base + ".sha256")
         return FileManager.default.fileExists(atPath: candidate) ? candidate : nil
     }
+
+    enum Outcome: Equatable {
+        /// Joined; `verified` — the checksum written at split time confirmed it.
+        case joined(verified: Bool)
+        /// The checksum does not match. `oldKept` — a file was to be replaced, and was not.
+        case mismatch(oldKept: Bool)
+        case cancelled
+        case failed
+    }
+
+    /// Put the parts together and, when a checksum was written at split time, check the result:
+    /// a set with a missing or truncated part still joins into a plausible-looking file.
+    ///
+    /// - Parameter replacing: a file already lies at `output` and the person agreed to lose it.
+    ///   It gives way only to a finished, checked result.
+    static func join(_ parts: [String], to output: String, replacing: Bool, checksumFile: String?,
+                     progress: @escaping (UInt64, UInt64) -> Bool) -> Outcome {
+        let bridge = FCXLToolsBridge()
+        var cancelled = false
+        let target = replacing ? DarwinFileOperations.stagingPath(for: output) : output
+        do {
+            try bridge.joinFiles(parts, outputPath: target) { done, total in
+                cancelled = progress(done, total)
+                return cancelled
+            }
+        } catch {
+            return cancelled ? .cancelled : .failed
+        }
+        var verified = false
+        if let checksumFile,
+           let stored = try? String(contentsOfFile: checksumFile, encoding: .utf8),
+           let expected = stored.split(separator: " ").first.map(String.init),
+           let digests = try? bridge.allChecksumsForFile(atPath: target) as? [String: String],
+           let actual = digests["sha256"] {
+            verified = actual.caseInsensitiveCompare(expected) == .orderedSame
+            if !verified {
+                if replacing { try? FileManager.default.removeItem(atPath: target) }
+                return .mismatch(oldKept: replacing)
+            }
+        }
+        if replacing {
+            do {
+                try DarwinFileOperations.replace(from: target, to: output, move: true)
+            } catch {
+                try? FileManager.default.removeItem(atPath: target)
+                return .failed
+            }
+        }
+        return .joined(verified: verified)
+    }
 }
 
 /// What the join window hands back, or nil if the user cancelled.

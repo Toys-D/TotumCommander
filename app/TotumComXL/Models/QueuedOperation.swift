@@ -54,6 +54,8 @@ struct ArchiveOperationParams {
     /// after packing" box). The queue does it: by then the call that started the pack has
     /// handed the operation over and no longer waits for it.
     var deleteSourcesAfterPack: Bool = false
+    /// Снимок этих исходников до упаковки: убирают только то, что с тех пор не менялось.
+    var packedSources: PackedSources?
 }
 
 /// Parameters for remote file transfer operations.
@@ -62,6 +64,8 @@ struct RemoteTransferParams {
     var connectionLabel: String
     var remotePath: String
     var localPath: String
+    /// Удаление после переноса: что именно скачано. Остальное, что лежит в тех же папках, не трогать.
+    var onlyArrived: [String: SourceMark]?
 }
 
 /// Parameters for a batch multi-rename. `steps` are already planned (source -> target absolute

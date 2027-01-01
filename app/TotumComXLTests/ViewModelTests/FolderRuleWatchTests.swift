@@ -10,11 +10,11 @@ final class FolderRuleWatchTests: XCTestCase {
     private let folder = "/дом/Загрузки"
 
     private func file(_ name: String, added: Date?, hidden: Bool = false,
-                      isDirectory: Bool = false) -> FileItem {
+                      isDirectory: Bool = false, size: UInt64 = 10, modified: Date? = nil) -> FileItem {
         FileItem(path: "\(folder)/\(name)", name: name,
-                 fileExtension: isDirectory ? "" : (name as NSString).pathExtension, size: 10,
+                 fileExtension: isDirectory ? "" : (name as NSString).pathExtension, size: size,
                  isDirectory: isDirectory, isHidden: hidden, isSymlink: false,
-                 permissions: "-rw-r--r--", dateModified: since, dateAdded: added)
+                 permissions: "-rw-r--r--", dateModified: modified ?? since, dateAdded: added)
     }
 
     private func autoRule(_ action: RuleAction, folder: String? = nil) -> FolderRule {
@@ -32,9 +32,11 @@ final class FolderRuleWatchTests: XCTestCase {
     func test_недокачанноеИСкрытоеНеНовое() {
         let later = since.addingTimeInterval(10)
         for name in ["фильм.mp4.crdownload", "архив.zip.download", "a.part", "b.partial",
-                     "c.tmp", "d.opdownload"] {
+                     "c.tmp", "d.opdownload", "e.mkv.!qB", "f.iso.!ut", "g.iso.aria2", "h.zip.filepart"] {
             XCTAssertFalse(FolderRuleWatch.isNew(file(name, added: later), since: since), name)
         }
+        XCTAssertFalse(FolderRuleWatch.isNew(file("архив.zip.download", added: later, isDirectory: true),
+                                             since: since), "Safari качает в папку-пакет")
         XCTAssertFalse(FolderRuleWatch.isNew(file(".DS_Store", added: later, hidden: true), since: since))
         XCTAssertTrue(FolderRuleWatch.isNew(file("готово.mp4", added: later), since: since))
     }
@@ -51,15 +53,189 @@ final class FolderRuleWatchTests: XCTestCase {
 
     // MARK: - Устоялся ли файл
 
+    /// Качалка пишет файл сразу под его именем, а рядом держит «фильм.iso.aria2».
+    func test_файлСНедокачаннымСоседомЖдёт() {
+        let later = since.addingTimeInterval(5)
+        let film = file("фильм.iso", added: later), mark = file("фильм.iso.aria2", added: later)
+        let rule = autoRule(move(to: "/дом/Видео"))
+        func plan(_ items: [FileItem]) -> [RuleStep] {
+            FolderRuleWatch.automaticPlan(items: items, rules: [rule], folder: folder, seen: .init(),
+                                          fileIDs: [film.path: "1:1", mark.path: "1:2"], now: since)
+        }
+        XCTAssertTrue(plan([film, mark]).isEmpty)
+        XCTAssertEqual(plan([film]).map(\.source), [film.path])
+    }
+
+    private func taken(_ items: [FileItem], now: Date? = nil) -> [String] {
+        var ids: [String: String] = [:]
+        for (index, item) in items.enumerated() { ids[item.path] = "1:\(index)" }
+        return FolderRuleWatch.automaticPlan(items: items, rules: [autoRule(move(to: "/дом/Видео"))], folder: folder,
+                                             seen: .init(), fileIDs: ids, now: now ?? since).map {
+            ($0.source as NSString).lastPathComponent
+        }
+    }
+
+    /// Firefox держит пустой «фильм.zip», а пишет в соседа со случайной вставкой в имени.
+    func test_пустышкаFirefoxЖдётСвоюЗакачку() {
+        let later = since.addingTimeInterval(5)
+        let empty = file("фильм.zip", added: later, size: 0)
+        let part = file("фильм.4EajTYFc.zip.part", added: later)
+        XCTAssertEqual(taken([empty, part]), [])
+        XCTAssertEqual(taken([file("фильм.zip", added: later), part]), [], "и непустой при живом соседе")
+        XCTAssertEqual(taken([file("фильм.zip", added: later)]), ["фильм.zip"])
+        XCTAssertEqual(taken([file("другой.zip", added: later), part]), ["другой.zip"], "чужой сосед не мешает")
+    }
+
+    /// Вставку Firefox ставит после ПЕРВОЙ точки имени, а не перед расширением; у имени без
+    /// точки — в конец.
+    func test_пустышкаFirefoxСНесколькимиТочкамиВИмени() {
+        let later = since.addingTimeInterval(5)
+        let pairs = [("ubuntu-24.04.1-desktop-amd64.iso", "ubuntu-24.4EajTYFc.04.1-desktop-amd64.iso.part"),
+                     ("архив.tar.gz", "архив.4EajTYFc.tar.gz.part"),
+                     ("Setup-1.3.1.dmg", "Setup-1.4EajTYFc.3.1.dmg.part"),
+                     ("LICENSE", "LICENSE.4EajTYFc.part")]
+        for (name, part) in pairs {
+            XCTAssertEqual(taken([file(name, added: later, size: 0), file(part, added: later)]), [], name)
+        }
+    }
+
+    /// Сосед с похожим именем — закачка другого файла: готовый файл он не держит.
+    func test_чужаяЗакачкаСПохожимИменемНеДержитФайл() {
+        let later = since.addingTimeInterval(5)
+        XCTAssertEqual(taken([file("отчёт.zip", added: later), file("отчёт.итог.zip.part", added: later)]),
+                       ["отчёт.zip"])
+        XCTAssertEqual(taken([file("данные.csv", added: later), file("данные.2024.csv.crdownload", added: later)]),
+                       ["данные.csv"])
+        // А закачку «отчёт.итог.zip» её собственная пустышка ждёт.
+        XCTAssertEqual(taken([file("отчёт.zip", added: later), file("отчёт.итог.zip", added: later, size: 0),
+                              file("отчёт.4EajTYFc.итог.zip.part", added: later)]), ["отчёт.zip"])
+    }
+
+    /// Забытый кем-то .tmp лежит рядом годами — готовый документ он не держит.
+    func test_забытыйTmpРядомНеДержитФайл() {
+        let later = since.addingTimeInterval(5)
+        XCTAssertEqual(taken([file("отчёт.docx", added: later), file("отчёт.docx.tmp", added: later)]),
+                       ["отчёт.docx"])
+    }
+
+    /// Закачку бросили давно: её обломок не прячет от правил готовый файл рядом. Но пустышку
+    /// не берём и тогда — в ней ничего нет.
+    func test_давноБрошеннаяЗакачкаНеДержитФайл() {
+        let later = since.addingTimeInterval(5), now = since.addingTimeInterval(60)
+        let dead = file("серия.mkv.part", added: later, modified: now.addingTimeInterval(-30 * 86_400))
+        let fresh = file("серия.mkv.part", added: later, modified: now.addingTimeInterval(-3600))
+        XCTAssertEqual(taken([file("серия.mkv", added: later), dead], now: now), ["серия.mkv"])
+        XCTAssertEqual(taken([file("серия.mkv", added: later), fresh], now: now), [])
+        XCTAssertEqual(taken([file("серия.mkv", added: later, size: 0), dead], now: now), [])
+    }
+
+    /// Пока список проверялся, файл переименовали, а на его место лёг другой — или правило
+    /// выключили. Намеченное по старому не исполняется.
+    func test_намеченноеПерепроверяетсяПередИсполнением() {
+        let rule = autoRule(move(to: "/дом/Видео"))
+        let a = RuleStep(source: folder + "/а.mp4", ruleName: "авто", action: rule.branches[0].action, target: "")
+        let b = RuleStep(source: folder + "/б.mp4", ruleName: "авто", action: rule.branches[0].action, target: "")
+        let c = RuleStep(source: folder + "/в.mp4", ruleName: "авто", action: rule.branches[0].action, target: "")
+        let listed = [a.source: "1:1", b.source: "1:2", c.source: "1:3"]
+        let now = [a.source: "1:1", b.source: "1:9"]          // «б» подменили, «в» унесли
+        XCTAssertEqual(FolderRuleWatch.stillWanted([a, b, c], planned: [rule], rules: [rule], listed: listed,
+                                                   fileID: { now[$0] }), [a])
+        var off = rule
+        off.isEnabled = false
+        XCTAssertEqual(FolderRuleWatch.stillWanted([a], planned: [rule], rules: [off], listed: listed,
+                                                   fileID: { now[$0] }), [])
+        XCTAssertEqual(FolderRuleWatch.stillWanted([a], planned: [rule], rules: [], listed: listed,
+                                                   fileID: { now[$0] }), [])
+    }
+
     func test_устойчивостьТолькоЧерезТриСекунды() {
+        typealias State = DarwinFileOperations.TreeState
         var tracker = FolderRuleWatch.StabilityTracker()
+        let one = State(entries: 1, bytes: 1, digest: 7), two = State(entries: 1, bytes: 2, digest: 8)
         let t0 = since
-        XCTAssertFalse(tracker.isSettled(path: "/a", size: 1, modified: t0, now: t0))
-        XCTAssertFalse(tracker.isSettled(path: "/a", size: 1, modified: t0, now: t0.addingTimeInterval(2)))
-        XCTAssertTrue(tracker.isSettled(path: "/a", size: 1, modified: t0, now: t0.addingTimeInterval(3)))
-        XCTAssertFalse(tracker.isSettled(path: "/a", size: 2, modified: t0, now: t0.addingTimeInterval(4)),
+        XCTAssertFalse(tracker.isSettled(path: "/a", state: one, now: t0))
+        XCTAssertFalse(tracker.isSettled(path: "/a", state: one, now: t0.addingTimeInterval(2)))
+        XCTAssertTrue(tracker.isSettled(path: "/a", state: one, now: t0.addingTimeInterval(3)))
+        XCTAssertFalse(tracker.isSettled(path: "/a", state: two, now: t0.addingTimeInterval(4)),
                        "размер сменился — отсчёт сначала")
-        XCTAssertTrue(tracker.isSettled(path: "/a", size: 2, modified: t0, now: t0.addingTimeInterval(7)))
+        XCTAssertTrue(tracker.isSettled(path: "/a", state: two, now: t0.addingTimeInterval(7)))
+    }
+
+    private func temporaryFolder() throws -> String {
+        let root = NSTemporaryDirectory() + "fcxl-watch-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: root + "/Папка/глубже", withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: root) }
+        return root
+    }
+
+    /// Папка пишется, а её собственные размер и дата стоят на месте: меняется то, что в глубине.
+    func test_папкаСчитаетсяПоВсемуЧтоВНей() throws {
+        typealias State = DarwinFileOperations.TreeState
+        let folder = try temporaryFolder() + "/Папка"
+        let inner = folder + "/глубже/фильм.mp4"
+        try Data("нача".utf8).write(to: URL(fileURLWithPath: inner))
+        let before = try XCTUnwrap(State.of(folder))
+        XCTAssertEqual(State.of(folder), before)
+
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: inner))
+        handle.seekToEndOfFile(); handle.write(Data("ло".utf8)); try handle.close()
+        let grown = try XCTUnwrap(State.of(folder))
+        XCTAssertNotEqual(grown, before, "файл внутри вырос")
+
+        try Data().write(to: URL(fileURLWithPath: folder + "/глубже/.DS_Store"))
+        XCTAssertEqual(State.of(folder), grown, "заметка Finder о виде папки — не содержимое")
+        // На флешках признаки файла лежат рядом отдельным файлом — и у этой заметки тоже.
+        try Data().write(to: URL(fileURLWithPath: folder + "/глубже/._.DS_Store"))
+        XCTAssertEqual(State.of(folder), grown, "и её спутник на флешке")
+        try FileManager.default.createDirectory(atPath: folder + "/пустая", withIntermediateDirectories: true)
+        XCTAssertNotEqual(State.of(folder), grown, "добавилась папка")
+        XCTAssertNil(State.of(folder + "/нет такого"))
+    }
+
+    func test_недокачанноеВнутриПапкиВидно() throws {
+        let folder = try temporaryFolder() + "/Папка"
+        XCTAssertFalse(FolderRuleDisk.holdsPartial(folder))
+        try Data().write(to: URL(fileURLWithPath: folder + "/~WRL0001.tmp"))
+        XCTAssertFalse(FolderRuleDisk.holdsPartial(folder), "забытый .tmp не держит папку вечно")
+        try Data().write(to: URL(fileURLWithPath: folder + "/глубже/серия.mkv.!qB"))
+        XCTAssertTrue(FolderRuleDisk.holdsPartial(folder))
+        // Обломок закачки, брошенной месяц назад, папку уже не держит.
+        XCTAssertFalse(FolderRuleDisk.holdsPartial(folder, now: Date().addingTimeInterval(30 * 86_400)))
+    }
+
+    /// Процессы обходятся один раз на весь разбор, а не на каждый файл.
+    func test_открытыеНаЗаписьСобираютсяЗаОдинОбход() throws {
+        let folder = try temporaryFolder() + "/Папка"
+        let path = folder + "/глубже/фильм.mp4", other = folder + "/другой.mp4"
+        try Data("начало".utf8).write(to: URL(fileURLWithPath: path))
+        try Data("готов".utf8).write(to: URL(fileURLWithPath: other))
+        let writing = try XCTUnwrap(FileHandle(forWritingAtPath: path))
+        let open = FolderRuleDisk.openForWriting()
+        try writing.close()
+        XCTAssertTrue(open.holds(path))
+        XCTAssertTrue(open.holds(folder), "и вся папка, где он лежит")
+        XCTAssertFalse(open.holds(other))
+        XCTAssertFalse(open.holds(folder + "/глуб"))
+        XCTAssertFalse(open.holds(folder + "/нет такого"))
+    }
+
+    /// Связь замерла, размер стоит — но качалка держит файл открытым.
+    func test_открытыйНаЗаписьФайлВиден() throws {
+        let folder = try temporaryFolder() + "/Папка"
+        let path = folder + "/глубже/фильм.mp4"
+        try Data("начало".utf8).write(to: URL(fileURLWithPath: path))
+        XCTAssertFalse(FolderRuleDisk.isBeingWritten(path))
+
+        let reading = try XCTUnwrap(FileHandle(forReadingAtPath: path))
+        XCTAssertFalse(FolderRuleDisk.isBeingWritten(path), "читать не мешает")
+        try reading.close()
+
+        let writing = try XCTUnwrap(FileHandle(forWritingAtPath: path))
+        XCTAssertTrue(FolderRuleDisk.isBeingWritten(path))
+        XCTAssertTrue(FolderRuleDisk.isBeingWritten(folder), "и вся папка, где он лежит")
+        XCTAssertFalse(FolderRuleDisk.isBeingWritten(folder + "/глуб"), "похожее начало имени — не та папка")
+        try writing.close()
+        XCTAssertFalse(FolderRuleDisk.isBeingWritten(folder))
     }
 
     // MARK: - Один раз

@@ -138,6 +138,21 @@ final class VaultServiceTests: XCTestCase {
         XCTAssertFalse(VaultService.hasStoredPassword(for: path))
     }
 
+    /// Хранилище на месте (в удалении отказано) или ушло в корзину — пароль ещё понадобится.
+    func test_парольЗабываютТолькоУСтёртогоХранилища() throws {
+        let vault = NSTemporaryDirectory() + "Проба-\(UUID().uuidString).sparsebundle"
+        try FileManager.default.createDirectory(atPath: vault, withIntermediateDirectories: true)
+        defer { VaultService.forgetPassword(for: vault); try? FileManager.default.removeItem(atPath: vault) }
+        XCTAssertTrue(VaultService.rememberPassword("тайна", for: vault))
+
+        VaultService.forgetPasswordsOfErased([vault])
+        XCTAssertTrue(VaultService.hasStoredPassword(for: vault), "хранилище цело")
+
+        try FileManager.default.removeItem(atPath: vault)
+        VaultService.forgetPasswordsOfErased([vault])
+        XCTAssertFalse(VaultService.hasStoredPassword(for: vault))
+    }
+
     /// Enter on a vault must NEVER walk into the raw sparsebundle as a folder: the person
     /// would stand among the encrypted band files believing the vault was open. The vault
     /// branch has to fire before the plain-directory branch — this held the regression.

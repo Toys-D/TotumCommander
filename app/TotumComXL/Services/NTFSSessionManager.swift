@@ -222,6 +222,7 @@ final class NTFSSessionManager {
     func copyToNTFS(
         sourcePath: String,
         destAbsolutePath: String,
+        replace: Bool = false,
         progress: ((Int64, Int64, String) -> Void)? = nil,
         cancel: (() -> Bool)? = nil
     ) async throws {
@@ -245,10 +246,10 @@ final class NTFSSessionManager {
                     let cancelBlock: (() -> Bool)? = cancel
 
                     if srcIsDir.boolValue {
-                        try bridge.copyTree(from: sourcePath, to: relPath,
+                        try bridge.copyTree(from: sourcePath, to: relPath, replace: replace,
                                            progress: progressBlock, cancel: cancelBlock)
                     } else {
-                        try bridge.copyFile(from: sourcePath, to: relPath,
+                        try bridge.copyFile(from: sourcePath, to: relPath, replace: replace,
                                            progress: progressBlock, cancel: cancelBlock)
                     }
                     continuation.resume()

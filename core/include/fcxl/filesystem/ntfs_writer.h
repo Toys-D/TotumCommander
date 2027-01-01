@@ -65,10 +65,14 @@ public:
     /// Copy a single file from the local filesystem to the NTFS volume.
     /// @param src_path     Local source file path
     /// @param dst_rel_path Destination path relative to NTFS root (e.g. "/Documents/file.txt")
+    /// @param replace_existing  A file already there gives way — once the new one is whole. Without
+    ///                          it a taken name is an error. A folder is never replaced by a file.
+    /// A copy that did not finish leaves nothing behind.
     NtfsResult copy_file(const std::string& src_path,
                          const std::string& dst_rel_path,
                          NtfsProgressCallback progress = nullptr,
-                         NtfsCancelCallback cancel = nullptr);
+                         NtfsCancelCallback cancel = nullptr,
+                         bool replace_existing = false);
 
     /// Create a directory on the NTFS volume.
     /// @param rel_path  Path relative to NTFS root (e.g. "/Documents/NewFolder")
@@ -77,10 +81,12 @@ public:
     /// Recursively copy a directory tree from local FS to NTFS volume.
     /// @param src_dir      Local source directory
     /// @param dst_rel_dir  Destination path relative to NTFS root
+    /// What cannot be read is skipped and named in the error; everything else is copied.
     NtfsResult copy_tree(const std::string& src_dir,
                          const std::string& dst_rel_dir,
                          NtfsProgressCallback progress = nullptr,
-                         NtfsCancelCallback cancel = nullptr);
+                         NtfsCancelCallback cancel = nullptr,
+                         bool replace_existing = false);
 
     /// Delete a file or directory on the NTFS volume.
     /// @param rel_path  Path relative to NTFS root
@@ -111,6 +117,24 @@ public:
 
 private:
     NtfsVolumeSession session_;
+
+    /// One run of copy_tree.
+    struct TreeCopy {
+        const NtfsProgressCallback& progress;
+        const NtfsCancelCallback& cancel;
+        bool replace_existing;
+        int64_t total;
+        int64_t done;
+        std::string unreadable;   // the first path that could not be read
+    };
+    NtfsResult copy_folder(const std::string& src_dir, const std::string& dst_rel_dir, TreeCopy& copy);
+
+    /// Write a file under a name that is free.
+    NtfsResult write_new_file(const std::string& src_path, const std::string& dst_rel_path,
+                              const NtfsProgressCallback& progress, const NtfsCancelCallback& cancel);
+
+    /// Take away a file of our own: an unfinished copy, the old one set aside.
+    void discard(const std::string& rel_path);
 
     /// Helper: ensure parent directories exist on NTFS for a given relative path.
     NtfsResult ensure_parent_dirs(const std::string& rel_path);

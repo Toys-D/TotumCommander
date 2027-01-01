@@ -304,7 +304,11 @@ enum ImageEditor {
         if !edits.annotations.isEmpty {
             picture = ImageAnnotationRenderer.draw(edits.annotations, over: picture)
         }
-        return context.createCGImage(picture, from: picture.extent)
+        guard source.bitsPerComponent > 8 else { return context.createCGImage(picture, from: picture.extent) }
+        // Глубокую картинку обычная отрисовка свела бы к 8 битам на канал.
+        let own = source.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+        return context.createCGImage(picture, from: picture.extent, format: .RGBA16,
+                                     colorSpace: own ?? CGColorSpace(name: CGColorSpace.sRGB))
     }
 
     /// The first frame of a file, at full size — what "Save" edits, never the screen's preview.
@@ -329,25 +333,43 @@ enum ImageEditor {
         return apply(upright, to: image) ?? image
     }
 
-    static func orientation(of source: CGImageSource) -> CGImagePropertyOrientation? {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+    static func orientation(of source: CGImageSource, at index: Int = 0) -> CGImagePropertyOrientation? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
               let raw = properties[kCGImagePropertyOrientation] as? UInt32 else { return nil }
         return CGImagePropertyOrientation(rawValue: raw)
     }
 
     enum SaveError: LocalizedError {
         case cannotWrite(String)
+        case severalPictures(String)
         var errorDescription: String? {
             switch self {
+            case .severalPictures(let name): return String(format: L("viewer.image.severalPictures"), name)
             case .cannotWrite(let format): return String(format: L("viewer.image.saveFailed"), format)
             }
         }
     }
 
-    /// Write the picture as `format`. Quality is for JPEG and HEIC; the rest ignore it.
-    /// Metadata is deliberately NOT copied: a rotated picture with the original's orientation
-    /// tag would be turned twice, and the file's own tags say things about a picture that no
-    /// longer exists.
+    /// В файле не одна картинка: страницы скана, кадры анимации. Мелкие превью, которые JPEG
+    /// носит при снимке, — не страницы.
+    static func holdsSeveralPictures(_ path: String) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return false }
+        return CGImageSourceGetCount(source) > 1 && CGImageSourceGetType(source) as String? != UTType.jpeg.identifier
+    }
+
+    /// Записать файл `source` с правками в `destination`. Правится первая картинка файла, поэтому
+    /// на место многостраничного его же правка не встаёт: остальные страницы пропали бы.
+    static func save(_ edits: ImageEdits, of source: String, to destination: String,
+                     format: ImageSaveFormat, keepsInfo: Bool) throws {
+        if destination == source, holdsSeveralPictures(source) {
+            throw SaveError.severalPictures((source as NSString).lastPathComponent)
+        }
+        guard let original = loadOriginal(path: source), let edited = apply(edits, to: original) else {
+            throw SaveError.cannotWrite(format.rawValue)
+        }
+        try write(edited, to: destination, format: format, metadata: keepsInfo ? metadata(ofFile: source) : nil)
+    }
+
     /// Write the picture as `format`. Quality is for JPEG and HEIC; the rest ignore it.
     ///
     /// `metadata` is what the source file carried — camera, lens, date, place. It is copied

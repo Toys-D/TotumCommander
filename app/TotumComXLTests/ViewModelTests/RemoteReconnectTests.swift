@@ -90,8 +90,9 @@ final class RemoteReconnectTests: XCTestCase {
                                     fileSystem: fs)
         let vm = panel()
         let watcher = RemoteEditWatcher()
-        watcher.makeProgress = { _, _ in nil }
+        watcher.makeProgress = { _ in nil }
         watcher.complain = { _, _ in }
+        watcher.attempts = 1
         vm.editWatcher = watcher
         var asked = 0
         vm.askToSendUnsentEdits = { _ in asked += 1; return true }

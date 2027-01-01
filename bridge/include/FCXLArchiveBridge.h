@@ -83,6 +83,7 @@ typedef NS_ENUM(NSInteger, FCXLArchiveLinks) {
 - (BOOL)addFilesToArchive:(NSString *)archivePath
                     files:(NSArray<NSString *> *)filePaths
                  basePath:(NSString *)basePath
+                 password:(NSString *)password
          progressCallback:(nullable FCXLArchiveCreateProgressCallback)progressCallback
                     error:(NSError **)error;
 - (BOOL)deleteEntriesFromArchive:(NSString *)archivePath

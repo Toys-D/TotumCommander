@@ -148,6 +148,8 @@ enum RemoteFileSystemError: LocalizedError {
     case pathNotFound(String)
     case permissionDenied(String)
     case transferFailed(String)
+    /// Подвела не связь, а свой диск: место кончилось, том отключили. Повторять незачем.
+    case localDisk(String)
     case transferCancelled
     /// The far end will not continue an interrupted transfer — start over from zero.
     case resumeRefused(String)
@@ -175,6 +177,8 @@ enum RemoteFileSystemError: LocalizedError {
             return L("network.error.permissionDenied", path)
         case .transferFailed(let detail):
             return L("network.error.transferFailed", detail)
+        case .localDisk(let detail):
+            return L("network.error.localDisk", detail)
         case .transferCancelled:
             return L("network.error.transferCancelled")
         case .resumeRefused(let detail):
@@ -192,7 +196,11 @@ enum RemoteFileSystemError: LocalizedError {
     static func fromTransfer(_ error: Error) -> RemoteFileSystemError {
         let message = error.localizedDescription
         if message.contains("Cancel") { return .transferCancelled }
-        if CoreErrorCode.of(error) == .notSupported { return .resumeRefused(message) }
+        switch CoreErrorCode.of(error) {
+        case .notSupported: return .resumeRefused(message)
+        case .ioError, .diskFull: return .localDisk(message)
+        default: break
+        }
         return .transferFailed(message)
     }
 }

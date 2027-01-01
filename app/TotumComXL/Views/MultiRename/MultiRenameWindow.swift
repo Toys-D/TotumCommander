@@ -11,12 +11,10 @@ final class MultiRenameWindow {
     private var vm: MultiRenameViewModel?
 
     func show(items: [FileItem],
-              rootPath: String,
               session: RemoteSession?,
               queue: OperationQueueService,
               onRenamed: @escaping () -> Void) {
-        let viewModel = MultiRenameViewModel(items: items, rootPath: rootPath,
-                                             session: session, queue: queue)
+        let viewModel = MultiRenameViewModel(items: items, session: session, queue: queue)
         viewModel.onRenamed = onRenamed
         self.vm = viewModel
 

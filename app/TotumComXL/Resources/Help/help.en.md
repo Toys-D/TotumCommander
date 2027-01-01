@@ -187,7 +187,7 @@ Tabs come in four kinds: a folder, a **terminal** (section 10), a **remote conne
 | F6 | Move to the other panel | The same. |
 | F7 | New folder | The name is asked; not inside an archive. With files selected there is a switch under the name, "Move the selection into it": it is on from the start, and the files move into the new folder. The same is in the menu of a file: "Create folder with selection". ⌘Z brings the files back, a second ⌘Z removes the folder. |
 | ⇧F4 | Create text file | As in Total Commander: the name is asked, the file is made and opened in the editor at once; an existing name simply opens. |
-| F8 | Delete | To the Trash, with confirmation (configurable). A single .app opens the **program uninstaller** instead (section 9.13). |
+| F8 | Delete | To the Trash, with confirmation (configurable). Where there is no Trash — on a server, in an archive, on an NTFS disk — you are always asked: it cannot be undone. A single .app opens the **program uninstaller** instead (section 9.13). |
 | ⇧F8, ⇧Delete | Delete, bypassing the Trash | Permanently, with a separate warning. |
 | ⌦ (Forward Delete) | Delete | Like F8; with ⇧ — bypassing the Trash. |
 | ⌫ | Enclosing folder **or** delete | By the setting "Backspace — navigate to parent folder". |
@@ -198,9 +198,13 @@ Tabs come in four kinds: a folder, a **terminal** (section 10), a **remote conne
 
 Operations on several files take the selection; without a selection — the file under the cursor. The setting "Keys ▸ Selection" adds the file under the cursor to the selection (handy after ⇧+arrows, when the cursor already stands on the next row). The ".." row never takes part.
 
+A move to another disk is a copy, a check and a removal from the old place. Only what the check has seen is removed: if something new was written into the folder while the move was running, those files stay where they were, and the program says so — move them separately.
+
 ### 4.2. Name conflicts
 
 If the file already exists at the destination you are asked: **Replace**, **Replace all**, **Create copy** (with a "(copy)", "(copy 2)"… suffix), **Skip**, **Skip all**, **Cancel**. The size and date of both files are shown with a hint which one is newer and larger. Copying into the same folder offers to create duplicates.
+
+A folder is never replaced by a file, nor a file by a folder, and "Replace all" does not apply to them: you are asked separately. A folder with the same name is not erased but merged with the old one — on a disk, on a server and when unpacking. The old file gives way only to a complete new one: if writing breaks off, it stays as it was.
 
 ### 4.3. Clipboard
 
@@ -245,7 +249,9 @@ An archive opens with ↩ like an ordinary folder; inside you can browse, view a
 
 **Unpack** (⌘F9, context menu): destination folder, "Create subfolder with archive name", "Overwrite existing files". A password-protected archive asks for it; the password is kept in memory until the program quits. An encrypted ZIP without the right password is not unpacked at all — it is refused, and no empty files are left behind; a cancelled unpack removes the half-written file.
 
-**Editing an archive** — adding, deleting and renaming inside ZIP and other formats. If the format needs a full repack, you are warned with the archive size. Only ordinary local files can be added to an archive.
+**Editing an archive** — adding, deleting and renaming inside ZIP and other formats. If the format needs a full repack, you are warned with the archive size. Only ordinary local files can be added to an archive. What you add to a password-protected ZIP is locked with the same password. Moving into an archive and "delete source files" remove only what landed in the archive and has not changed since.
+
+**A document from an archive in another program**: ↩ opens a temporary copy. Save edits in it, and the program asks whether to write them to the archive. The copy lives until you quit the program, even if you have left the archive; from an archive inside an archive it opens read-only.
 
 The pack and unpack dialogs can be turned off in the "Confirmation dialogs" settings.
 
@@ -265,7 +271,7 @@ The pack and unpack dialogs can be turned off in the "Confirmation dialogs" sett
 
 | What | Particulars |
 |---|---|
-| Images | Zoom and pan with the trackpad. The **Read the text** button highlights the lines found, "Copy all". The **photo info** panel: size, camera, lens, shutter, aperture, ISO, date, place (open in Maps, copy coordinates), a "Remove metadata…" button. The **Origin** section — for a picture made by a neural network: what made it (Stable Diffusion, ComfyUI, Midjourney, NovelAI, ChatGPT, Firefly…), the prompt, the negative prompt, the model and settings, C2PA content credentials. Such a picture shows itself without that section too: a "Made by a neural network" badge with a "Remove metadata…" button in the viewer's header, and a "Made by a neural network — remove metadata…" item in the context menu. What is shown is what the file says; an invisible watermark in the pixels themselves (Google's SynthID) cannot be seen this way. The **editing bar** under a picture (PNG, JPEG, HEIC, TIFF): turn, mirror, negative, **auto levels** (the magic wand), colour and sharpness sliders, horizon, crop to a proportion, size, **drawing** (the pencil: arrows, frames, captions, a blurred patch in six colours; "Remove last"), "Before" — hold it to compare, "Reset", "Save" over the file, as a copy beside it or in another format. Turning and mirroring many at once — in "Convert images…". |
+| Images | Zoom and pan with the trackpad. The **Read the text** button highlights the lines found, "Copy all". The **photo info** panel: size, camera, lens, shutter, aperture, ISO, date, place (open in Maps, copy coordinates), a "Remove metadata…" button. The **Origin** section — for a picture made by a neural network: what made it (Stable Diffusion, ComfyUI, Midjourney, NovelAI, ChatGPT, Firefly…), the prompt, the negative prompt, the model and settings, C2PA content credentials. Such a picture shows itself without that section too: a "Made by a neural network" badge with a "Remove metadata…" button in the viewer's header, and a "Made by a neural network — remove metadata…" item in the context menu. What is shown is what the file says; an invisible watermark in the pixels themselves (Google's SynthID) cannot be seen this way. The **editing bar** under a picture (PNG, JPEG, HEIC, TIFF): turn, mirror, negative, **auto levels** (the magic wand), colour and sharpness sliders, horizon, crop to a proportion, size, **drawing** (the pencil: arrows, frames, captions, a blurred patch in six colours; "Remove last"), "Before" — hold it to compare, "Reset", "Save" over the file, as a copy beside it or in another format. In a file of several pages or frames the first one is edited, so it cannot be saved over the file — only as a copy. Turning and mirroring many at once — in "Convert images…". |
 | PDF, DjVu | A page strip (show/hide), paging. |
 | Documents | Word and Excel spreadsheets (XLS, XLSX) — as a page of our own: the text can be selected and searched; a workbook shows all its sheets one under another, with a strip of their names on top (a click jumps to the sheet). Pages, Numbers, presentations and the rest — through the system engine. |
 | Text | Encoding choice, a big file is shown a million characters at a time — the **Show more** link at the bottom adds the next portion, binaries suggest HEX. **Text theme** on the viewer bar: "System" (follows the app's theme and repaints at once), "Light", "Dark", "High contrast"; the choice is remembered. Markdown is shown formatted: headings, lists, quotes, code blocks. **Code is highlighted** — 194 languages. The language is found automatically: by file name (Dockerfile, Makefile, .zshrc), by extension, by the first line (`#!/usr/bin/env python3`, `<?php`), and for a file without an extension — by its content (plain text, logs and folder trees stay one colour). The language button on the viewer bar shows what was found; its menu has "Automatic", "No highlighting", common languages and "All languages". Each text theme has its own colours, matching the editor. Code blocks in Markdown are highlighted by the language after ```` ``` ````. A file over 256 KB is shown in portions: each one is highlighted as soon as it appears, in the same language as the first. |
@@ -291,7 +297,7 @@ The built-in editor runs on Monaco (the VS Code engine): language highlighting (
 
 **Find and replace** — a bar above the text: ⌘F or "Find", together with the replace field — ⌘R or "Replace". A selection on one line becomes the search text at once. Every match is highlighted and the counter shows "3 of 8"; the "Previous" and "Next" buttons, ↩ and ⇧↩ in the field, ⌘G and ⇧⌘G walk through them. "Replace" changes the current match and moves to the next, "Replace All" changes them all at once, and ⌘Z brings them back in one step. Toggles "Match case", "Whole word", "Regex"; $1, $2 work in a regular-expression replacement. ⎋ closes the bar, not the editor.
 
-RTF opens in its own editor: bold, italic, underline.
+RTF opens in its own editor: bold, italic, underline. A document with pictures, headers or footers, footnotes, comments or tracked changes opens read-only: this editor cannot save them.
 
 With the setting "Editor (F4) in the opposite panel" the editor is embedded in the neighbouring panel. The "Editor" field in "Settings ▸ General" replaces the built-in editor with any application.
 
@@ -356,16 +362,16 @@ Two files (two selected in one panel or under the cursor in each panel) line by 
 MD5, SHA-1, SHA-256 for the selected files in one pass. Copy one or all, save to a file in md5sum/shasum format, the **Verify** field: paste a sum from a website — "Matches" or "Does not match" by any of the three algorithms.
 
 ### 9.5. Split file… / Join parts…
-Cuts a file into parts of a given size (10 MB, 25 MB, 100 MB, CD, DVD or your own), names them `name.001, .002…` like Total Commander and HJSplit, puts them into the other panel's folder, optionally writes a `.sha256`. Joining finds the other parts by itself, verifies the sum and can move the parts to the Trash — only if the sum matched.
+Cuts a file into parts of a given size (10 MB, 25 MB, 100 MB, CD, DVD or your own), names them `name.001, .002…` like Total Commander and HJSplit, puts them into the other panel's folder, optionally writes a `.sha256`. Joining finds the other parts by itself, verifies the sum and can move the parts to the Trash — only if the sum matched. If the name of the joined file is taken, the program asks.
 
 ### 9.6. Multi-Rename…
-Name and extension masks with tags: `[N]` name, `[N2-5]` a part, `[E]` extension, `[C]` counter (start, step, digits, letters), `[Y][M][D][h][m][s]` date and time, `[P][G][B0]` folder names, `[=tc.size]`, `[=tc.width]` metadata, `[U][L][F][f][n]` case, `[X]` clipboard. Find and replace (regex, case, first only, in extension), case of the result, `/` in the mask sorts into folders. A preview with conflict highlighting, editing a name by double-click, **Undo**, presets. The tag reference — a button in the window.
+Name and extension masks with tags: `[N]` name, `[N2-5]` a part, `[E]` extension, `[C]` counter (start, step, digits, letters), `[Y][M][D][h][m][s]` date and time, `[P][G][B0]` folder names, `[=tc.size]`, `[=tc.width]` metadata, `[U][L][F][f][n]` case, `[X]` clipboard. Find and replace (regex, case, first only, in extension), case of the result, `/` in the mask sorts into folders. Files from the branch view and from search results stay in their own folders. A preview with conflict highlighting, editing a name by double-click, **Undo**, presets. The tag reference — a button in the window.
 
 ### 9.7. Rules… / Apply Rules to This Folder
 A rule: conditions (name by mask, extension, kind of file, size, age by date modified/created/added, tag) and an action (move, copy, rename by mask, to the Trash, set a tag, to the Shelf, unpack), with "Where to" and a subfolder by date (`yyyy/MM`). One rule can hold several forks: "IF" with its own conditions and action, "+ If" adds another, "OTHERWISE" says what to do with the rest of the files. Rules and forks are read top to bottom; a file takes the first that matches. A condition with nothing typed or chosen matches no file.
 
 - **On command** — "Apply Rules to This Folder": first a "what will happen" list with a switch on every row. Everything can be undone with ⌘Z.
-- **Automatically** — a switch in the rule itself: new files in its folder are sorted by themselves, even when Totum is closed. What was done is in the "Log…" window, with a button to put it back. The "Put on the shelf" action does not work in an automatic rule. To stop them all at once — "Settings ▸ General ▸ Folder rules work in the background".
+- **Automatically** — a switch in the rule itself: new files in its folder are sorted by themselves, even when Totum is closed. A file or folder still being downloaded or copied is left alone until the writing ends. The leftover of a download that nothing has written to for more than a week no longer counts as one, and does not hold back the finished file beside it. What was done is in the "Log…" window, with a button to put it back. The "Put on the shelf" action does not work in an automatic rule. To stop them all at once — "Settings ▸ General ▸ Folder rules work in the background".
 
 ### 9.8. PDF
 **Make a PDF…** from pictures (page by picture size or A4 with margins, order with arrows), **Merge into one PDF…** (two or more), **Split the PDF…** (every page, every N pages, chosen ranges `1-3, 7, 12-`), **Rotate the pages…** (90° right/left, 180°, all or a range, copy or replace the original). The result lands next to the first file with a mark in the name; existing files are never overwritten.
@@ -379,10 +385,12 @@ One picture or a whole pile. At the bottom of the window is the plan: what will 
 - **Turn** and mirror; **shooting information** — keep or drop.
 - **Where to**: beside the original with a suffix, into a subfolder, into the other panel, into another folder, or over the original. A file with the same name is never overwritten — the new one gets a number.
 
+When the format stays the same, every page of a TIFF and every frame of an animation is kept. Another format takes the first picture. A compressed TIFF stays compressed. A file whose name says one format while it holds several pictures of another (an animated GIF named “.png”) is not written over the original — the other pictures would be lost; choose another place for the result. The same goes for a picture that a turn, a flip or a resize would leave poorer than the original — CMYK, HDR, 16-bit grey with transparency: while the colour is set to “As in the original”, it is not written over the original. “Cancel” also works in the middle of a large file, which is then left as it was.
+
 The window remembers the last settings, except the turn and “Replace the original”.
 
 ### 9.10. Read the text…
-The macOS system recogniser, no internet: pictures, scans, PDF (page by page, honouring the document's own text layer). The text can be selected, copied whole or saved as `.txt` next to the file.
+The macOS system recogniser, no internet: pictures, scans, PDF (page by page, honouring the document's own text layer). The text can be selected, copied whole or saved as `.txt` next to the file; if that `.txt` already exists, the new one gets a number.
 
 ### 9.11. Remove metadata…
 Takes the hidden notes out of files — who made them, with what, when and where. Nothing is recompressed: the notes are cut out of the file, and the picture, the sound and the text stay byte for byte.
@@ -449,8 +457,9 @@ The **Connection Manager** keeps saved connections: connect, edit, duplicate, de
 ### 11.2. Working on a server
 A server opens in a panel tab. Everything works as with a folder: browsing, copying both ways (F5/F6 between panels), deleting, renaming, creating folders, F3 and opening files (through a temporary copy, with progress and cancel; big files ask), search. The clipboard — for local files only.
 
-- **Edits in files from a cloud**: a file opened from a cloud in an external program is watched — after saving you are asked "Send the changes back?". Disconnecting with unsent edits offers to send them or disconnect without them.
+- **Edits in files from a cloud**: a file opened from a cloud in an external program is watched — after saving you are asked "Send the changes back?". You are asked about unsent edits again when you disconnect and when you quit. What could not be sent goes to "Downloads ▸ Unsent Edits". The old file on the server is replaced only when the new one has arrived whole.
 - **Server diagnostics** on connect: file listing, whether uploads work, one or several connections.
+- **Moving from a server** removes only what was downloaded whole and has not changed since; what changed or appeared on the way stays on the server.
 - **Interruptions**: resuming from where it stopped, retries with a countdown, a restart of the transfer if the server cannot resume.
 - **Parallel transfers** and a **speed limit** — in settings; if the server objects, the program switches to serial mode by itself.
 - Google Docs/Sheets/Slides download as Office documents (Google assembles them on the fly — slower than usual) and accept edits back.

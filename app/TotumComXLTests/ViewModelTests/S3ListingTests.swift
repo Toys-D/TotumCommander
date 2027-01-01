@@ -292,4 +292,31 @@ final class S3UploadRulesTests: XCTestCase {
         let page = S3ListingParser.parse(Data(xml.utf8), prefix: "")
         XCTAssertEqual(page.items.map(\.name), ["Отчёт №1.pdf"])
     }
+
+    /// Пробел Amazon и MinIO передают плюсом, настоящий плюс — как %2B.
+    func testSpaceArrivesAsPlus() {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <ListBucketResult>
+          <Prefix>my+docs/</Prefix>
+          <NextContinuationToken>a+b%3D</NextContinuationToken>
+          <Contents><Key>my+docs/My+file%2B1.txt</Key><Size>10</Size>
+            <LastModified>2026-08-01T10:00:00.000Z</LastModified></Contents>
+          <CommonPrefixes><Prefix>my+docs/two+words/</Prefix></CommonPrefixes>
+        </ListBucketResult>
+        """
+        let page = S3ListingParser.parse(Data(xml.utf8), prefix: "my docs/")
+        XCTAssertEqual(Set(page.items.map(\.name)), ["My file+1.txt", "two words"])
+        XCTAssertEqual(Set(page.items.map(\.path)), ["/my docs/My file+1.txt", "/my docs/two words/"])
+        XCTAssertEqual(page.nextToken, "a+b=", "метка продолжения — не имя, плюс в ней настоящий")
+        XCTAssertEqual(S3ListingParser.parseKeys(Data(xml.utf8)).keys, ["my docs/My file+1.txt"])
+    }
+
+    func testUnfinishedUploadOfNameWithSpaceIsFound() {
+        let xml = """
+        <ListMultipartUploadsResult><Upload><Key>My+file.zip</Key><UploadId>42</UploadId></Upload>
+        </ListMultipartUploadsResult>
+        """
+        XCTAssertEqual(S3MultipartParser.uploadID(forKey: "My file.zip", in: Data(xml.utf8)), "42")
+    }
 }

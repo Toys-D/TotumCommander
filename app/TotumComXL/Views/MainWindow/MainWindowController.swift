@@ -1677,15 +1677,28 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         }
         guard let request else { return }
 
+        // Under the original's own name the original usually still lies — edited since the split.
+        var target = request.outputPath
+        var replacing = false
+        if DarwinFileOperations.rawStat(target).exists {
+            let answer = DialogService.shared.showFileConflictDialog(
+                fileName: name, allowReplace: ConflictAnswers.canReplace(first, target))
+            switch answer.choice {
+            case .replace:  replacing = true
+            case .makeCopy: target = operationsService.uniqueCopyPathForDestination(target)
+            case .cancel:   return
+            }
+        }
+
         Task { @MainActor in
             let cancelled = AtomicFlag()
             let progress = DialogService.shared.showProgress(title: L("join.title"),
                                                              message: L("join.working"),
                                                              cancelHandler: { cancelled.value = true })
-            let outputName = (request.outputPath as NSString).lastPathComponent
-            let verdict = await Task.detached(priority: .userInitiated) { () -> String in
-                let bridge = FCXLToolsBridge()
-                let onBytes: (UInt64, UInt64) -> Bool = { done, total in
+            let outputName = (target as NSString).lastPathComponent
+            let outcome = await Task.detached(priority: .userInitiated) { [target, replacing] in
+                FileJoiner.join(request.parts, to: target, replacing: replacing,
+                                checksumFile: checksumFile) { done, total in
                     DispatchQueue.main.async {
                         progress.update(currentFile: outputName,
                                         progress: total > 0 ? Double(done) / Double(total) : 0,
@@ -1695,18 +1708,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                     }
                     return cancelled.value
                 }
-                guard (try? bridge.joinFiles(request.parts, outputPath: request.outputPath,
-                                             progress: onBytes)) != nil
-                else { return cancelled.value ? "cancelled" : "failed" }
-                // If the split wrote a checksum, use it: a set with a missing or truncated part
-                // still joins into a plausible-looking file, and only the hash catches that.
-                guard let checksumFile,
-                      let stored = try? String(contentsOfFile: checksumFile, encoding: .utf8),
-                      let expected = stored.split(separator: " ").first.map(String.init),
-                      let digests = try? bridge.allChecksumsForFile(atPath: request.outputPath) as? [String: String],
-                      let actual = digests["sha256"]
-                else { return "ok-unverified" }
-                return actual.caseInsensitiveCompare(expected) == .orderedSame ? "ok" : "mismatch"
             }.value
             progress.close()
 
@@ -1714,7 +1715,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             // mismatch the parts are the ONLY intact copy of the data, so they stay put no matter
             // what the checkbox said — losing them is unrecoverable, keeping them costs disk space.
             var deletedParts = false
-            if request.deletePartsAfter, verdict == "ok" || verdict == "ok-unverified" {
+            if request.deletePartsAfter, case .joined = outcome {
                 // Файл контрольной суммы — часть того же набора: его написала разрезка, и без
                 // частей он никому не нужен. Уходит в корзину вместе с ними.
                 let set = request.parts + (checksumFile.map { [$0] } ?? [])
@@ -1735,19 +1736,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             splitVC.rightPanelVM.loadDirectory(resetCursor: false)
 
             let suffix = deletedParts ? "\n" + L("join.partsTrashed") : ""
-            switch verdict {
-            case "ok":
-                DialogService.shared.showInfo(title: L("join.title"),
-                                              message: L("join.doneVerified") + suffix)
-            case "ok-unverified":
-                DialogService.shared.showInfo(title: L("join.title"),
-                                              message: L("join.done") + suffix)
-            case "mismatch":
-                DialogService.shared.showError(title: L("join.title"),
-                                               message: L("join.mismatch") + "\n" + L("join.partsKept"))
-            case "cancelled":
-                break   // the core removed the partial output; the parts are untouched
-            default:
+            switch outcome {
+            case .joined(let verified):
+                DialogService.shared.showInfo(
+                    title: L("join.title"),
+                    message: L(verified ? "join.doneVerified" : "join.done") + suffix)
+            case .mismatch(let oldKept):
+                DialogService.shared.showError(
+                    title: L("join.title"),
+                    message: L("join.mismatch") + "\n" + L("join.partsKept")
+                        + (oldKept ? "\n" + L("join.oldKept") : ""))
+            case .cancelled:
+                break   // nothing was left behind; the parts are untouched
+            case .failed:
                 DialogService.shared.showError(title: L("join.title"), message: L("join.failed"))
             }
         }
@@ -1814,6 +1815,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                                         password: request.password)
                 if request.rememberInKeychain {
                     _ = VaultService.rememberPassword(request.password, for: request.path)
+                } else {
+                    // От прежнего хранилища на этом месте, ушедшего в корзину, мог остаться пароль.
+                    VaultService.forgetPassword(for: request.path)
                 }
                 // The choice is remembered EITHER way: "no Touch ID" must keep meaning no,
                 // or the first typed password would quietly re-enrol the vault.
@@ -2099,8 +2103,24 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                 }
                 do {
                     // Decoded pictures are let go one by one, not all together at the end.
-                    try autoreleasepool { _ = try ImageConversionService.convert(step, options: options) }
+                    try autoreleasepool {
+                        _ = try ImageConversionService.convert(
+                            step, options: options, isCancelled: { progress.isCancelled },
+                            // A scan of a hundred pages is one file: the bar moves page by page.
+                            pageDone: { page, pages in
+                                guard pages > 1 else { return }
+                                let share = (Double(index) + Double(page) / Double(pages)) / Double(max(steps.count, 1))
+                                DispatchQueue.main.async {
+                                    progress.update(currentFile: (step.source as NSString).lastPathComponent,
+                                                    progress: share, bytesDone: 0, bytesTotal: 0,
+                                                    filesDone: index, filesTotal: steps.count)
+                                }
+                            })
+                    }
                     done += 1
+                } catch where DialogService.isCancellation(error) {
+                    // Called off in the middle of a file: that file is left as it was.
+                    break
                 } catch {
                     failure = error
                 }
@@ -2448,7 +2468,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         let session = vm.insideRemote ? vm.remoteSession : nil
         MultiRenameWindow.shared.show(
             items: targets,
-            rootPath: vm.currentPath,
             session: session,
             queue: queueService,
             onRenamed: { [weak panelVC] in
@@ -2516,8 +2535,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             // Remote rename via protocol (RNFR/RNTO for FTP, SSH for SFTP)
             Task { @MainActor in
                 do {
-                    try await session.fileSystem.rename(at: item.path, to: trimmed)
-                    vm.reloadKeepingCursor(preferredName: trimmed)
+                    // Имя занято — тот же вопрос, что и на своём диске: сам сервер затёр бы молча.
+                    guard let finalName = try await operationsService.renameItem(item, to: trimmed, on: session, ask: {
+                        DialogService.shared.showRenameConflict(renaming: item, occupied: $0, copyName: $1,
+                                                                allowReplace: $2)
+                    }) else { return }
+                    vm.reloadKeepingCursor(preferredName: finalName)
                 } catch {
                     DialogService.shared.showOperationError(
                         title: L("rename.errorTitle"), error: error)
@@ -2913,27 +2936,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         // handed us an empty list. Bail before showing an empty confirmation dialog.
         guard !items.isEmpty else { return }
 
-        // Хранилища запираются перед удалением, и там есть ожидание — оно не должно
-        // замораживать окно. Обычные файлы идут прежней короткой дорогой.
-        let vaults = items.filter { VaultService.isVault($0.path) }
-        guard !vaults.isEmpty else {
-            fcxlPresentModal { [weak self] in
-                self?.performDeleteNow(items: items, vm: vm, permanently: permanently)
-            }
-            return
-        }
-        Task { @MainActor [weak self] in
-            guard let self, await self.lockVaultsBeforeDelete(vaults) else { return }
-            fcxlPresentModal { [weak self] in
-                self?.performDeleteNow(items: items, vm: vm, permanently: permanently)
-            }
+        fcxlPresentModal { [weak self] in
+            self?.performDeleteNow(items: items, vm: vm, permanently: permanently)
         }
     }
 
     /// A vault goes to the Trash like any file — but never out from under its own mounted
     /// volume: an OPEN one is locked first, and if the lock refuses (a file inside is still
     /// open somewhere), the delete stops rather than tearing the image away from macOS.
-    /// The remembered password goes with the vault; an orphaned key opens nothing.
+    /// Пароль здесь не трогают: хранилище из корзины могут вернуть (см. `forgetPasswordsOfErased`).
     /// - Returns: false, если человек передумал или запереть не удалось.
     private func lockVaultsBeforeDelete(_ items: [FileItem]) async -> Bool {
         for item in items {
@@ -2978,7 +2989,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                     }
                 }
             }
-            VaultService.forgetPassword(for: item.path)
         }
         return true
     }
@@ -3013,12 +3023,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     private func performDeleteNow(items: [FileItem], vm: PanelViewModel, permanently requested: Bool) {
         // Deleting from the Trash IS erasing — there is no second trash to move things to, so the
         // red dialog appears whether or not Shift was held.
-        // И с тома без корзины (сетевая папка) — тоже: «в корзину» там невозможно, и система
-        // показывала бы собственное окно «удалить сразу?» уже после вопроса программы.
-        let noTrash = !requested && !vm.state.insideTrash && !vm.insideRemote && !vm.insideArchive
-            && !TrashAvailability.split(items).toErase.isEmpty
-        let permanently = requested || vm.state.insideTrash || noTrash
-        if uninstallInsteadOfDelete(items: items, vm: vm, permanently: permanently) { return }
+        let fate = DeletionFate.of(items, isErasing: requested || vm.state.insideTrash,
+                                   insideArchive: vm.insideArchive, insideRemote: vm.insideRemote)
+        if uninstallInsteadOfDelete(items: items, vm: vm, permanently: fate != .trash) { return }
         // Deleting a file that is waiting to be pasted makes the pending cut meaningless.
         FileClipboard.invalidate(paths: items.map(\.path))
         // Inside an archive: delete entries from the archive itself. The
@@ -3044,16 +3051,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             return
         }
 
-        let totalBytes = items.reduce(Int64(0)) { $0 + Int64($1.size) }
-        // The red never-skippable dialog only where Shift actually changes the outcome: on a
-        // local disk. A remote delete is permanent either way and keeps its usual question.
-        if permanently && !vm.insideRemote {
-            guard DialogService.shared.showPermanentDeleteConfirmation(
-                items: items, totalBytes: totalBytes, noTrash: noTrash) else { return }
-        } else {
-            guard DialogService.shared.showDeleteConfirmation(
-                items: items, totalBytes: totalBytes) else { return }
-        }
+        guard DialogService.shared.confirmDeletion(items: items, fate: fate) else { return }
 
         // Remember the next cursor target BEFORE deleting.
         let deletedPaths = Set(items.map(\.path))
@@ -3084,9 +3082,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             nextCursorPath = vm.cursorItem?.path
         }
 
-        vm.selectedPaths.removeAll()
-
         if vm.insideRemote, let session = vm.remoteSession {
+            vm.selectedPaths.removeAll()
             guard remoteSessionIsReady(session) else { return }
             // Remote delete via protocol. After completion, reload directory
             // (remote has no FSWatcher — must refresh explicitly).
@@ -3096,12 +3093,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             }
         } else {
             let ops = operationsService
+            // Запирают после согласия: «Отмена» не должна оставить хранилище закрытым.
+            let vaults = items.filter { VaultService.isVault($0.path) }
             Task { @MainActor in
+                guard await self.lockVaultsBeforeDelete(vaults) else { return }
+                vm.selectedPaths.removeAll()
                 do {
-                    if permanently {
+                    if fate == .erased {
                         try await ops.deleteItemsPermanently(items)
                     } else {
-                        try await ops.trashItems(items)
+                        try await ops.trashItems(items, eraseAgreed: fate == .noTrash)
                     }
                 } catch {
                     DialogService.shared.showOperationError(
@@ -3190,15 +3191,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                         // setting behind it) — the search used to send its selection to the
                         // Trash without a word. Shown on a runloop callout, because a modal
                         // run straight from a Task starves its own buttons.
+                        var fate = DeletionFate.trash
                         let deleted = try await SearchDeletion.run(
                             paths: paths,
-                            confirm: { items, totalBytes in
-                                await fcxlPresentModalAsync {
-                                    DialogService.shared.showDeleteConfirmation(
-                                        items: items, totalBytes: totalBytes)
+                            confirm: { items, _ in
+                                fate = DeletionFate.of(items, isErasing: false, insideArchive: false, insideRemote: false)
+                                return await fcxlPresentModalAsync {
+                                    DialogService.shared.confirmDeletion(items: items, fate: fate)
                                 }
                             },
-                            trash: { try await ops.trashItems($0) })
+                            trash: { try await ops.trashItems($0, eraseAgreed: fate == .noTrash) })
                         // Out of the results only when they really left the disk — dropping the
                         // rows on a failed delete showed files as gone while they still existed.
                         if deleted {
@@ -3823,16 +3825,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                     remotePath: sourceVM.currentPath,
                     localPath: resolvedDestination
                 )
+                let memory = TransferMemory()
                 queueService.enqueueRemote(
                     kind: .remoteDownload,
                     items: items,
                     destination: resolvedDestination,
                     remoteParams: params,
                     onCompletion: { refreshBoth() },
-                    // Remote source deleted ONLY on success (move) — not on a failed/cancelled op.
+                    // Remote source deleted ONLY on success (move) — not on a failed/cancelled op —
+                    // and only what was really downloaded: the folder may have got new files since.
                     onSuccess: isCopy ? nil : { [weak self] in
-                        self?.remoteTransferService.deleteRemoteItems(items, from: session) { refreshBoth() }
-                    }
+                        self?.remoteTransferService.deleteRemoteItems(items, from: session, only: memory.arrived) {
+                            refreshBoth()
+                        }
+                    },
+                    transferMemory: memory
                 )
             } else {
                 let totalFiles = items.count
@@ -3884,12 +3891,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                         refreshBoth()
                     }
                 }
+                // Имена и ответы этой передачи: уйдёт в очередь — её «Продолжить» найдёт их там.
+                let memory = TransferMemory()
                 // Delete the remote source ONLY on success (move) — never after a failed or
                 // cancelled download, which would lose the still-untransferred files. The delete
                 // still needs the connection, so drop it only after the delete completes.
                 let onDeleteSources: (() -> Void)? = isCopy ? nil : {
                     deleteWillDisconnect = true
-                    rts.deleteRemoteItems(items, from: chosen) {
+                    rts.deleteRemoteItems(items, from: chosen, only: memory.arrived) {
                         if ownsConnection {
                         chosen.fileSystem.disconnect()
                         ConnectionManagerService.shared
@@ -3920,7 +3929,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                         filesTotal: progressController.lastFilesTotalValue,
                         // Source deletion is owned by the already-running transfer (started via
                         // rts.download/uploadItems with onSuccess); the queue must not double it.
-                        onCompletion: { refreshBoth() }
+                        onCompletion: { refreshBoth() },
+                        transferMemory: memory
                     )
                     adoptedOpID = opID
                     swappable.swap(to: queueReporter)
@@ -3946,7 +3956,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                         }
                     }
                     rts.downloadItems(items, from: chosen, to: resolvedDestination,
-                                      reporter: swappable, onCompletion: onComplete,
+                                      reporter: swappable, memory: memory, onCompletion: onComplete,
                                       onSuccess: onDeleteSources,
                                       onFailure: { transferFailure = $0 })
                 }
@@ -4032,6 +4042,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                     remotePath: resolvedDestination,
                     localPath: sourceVM.currentPath
                 )
+                // Имена и ответы этой передачи: уйдёт в очередь — её «Продолжить» найдёт их там.
+                let memory = TransferMemory()
                 progressController.onSendToQueue = {
                     let (opID, queueReporter) = qs.adoptRunningOperation(
                         kind: .remoteUpload,
@@ -4046,7 +4058,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                         filesTotal: progressController.lastFilesTotalValue,
                         // Source deletion is owned by the already-running transfer (started via
                         // rts.download/uploadItems with onSuccess); the queue must not double it.
-                        onCompletion: { refreshBoth() }
+                        onCompletion: { refreshBoth() },
+                        transferMemory: memory
                     )
                     adoptedOpID = opID
                     swappable.swap(to: queueReporter)
@@ -4072,7 +4085,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
                         }
                     }
                     rts.uploadItems(items, to: chosen, remoteDestination: resolvedDestination,
-                                    reporter: swappable, onCompletion: onComplete,
+                                    reporter: swappable, memory: memory, onCompletion: onComplete,
                                     onSuccess: onDeleteSources,
                                     onFailure: { transferFailure = $0 })
                 }
@@ -4109,24 +4122,22 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             }
             let relativePath = dstVM.currentArchiveRelativePath
             let ops = operationsService
-            let movedItems = items
             Task { @MainActor in
                 do {
                     try await ops.addItemsToArchive(
-                        movedItems,
+                        items,
                         archivePath: archivePath,
                         destinationRelativePath: relativePath,
-                        queueService: queueService
+                        removingSources: !isCopy,
+                        queueService: queueService,
+                        // Ушедшее в очередь заканчивается позже этого вызова.
+                        onCompletion: refreshBoth
                     )
-                    // Move (cut): trash the sources only after a successful add.
-                    if !isCopy {
-                        await ops.trashMovedSources(movedItems)
-                    }
                 } catch {
                     DialogService.shared.showOperationError(
                         title: isCopy ? L("copy.errorTitle") : L("move.errorTitle"), error: error)
+                    refreshBoth()
                 }
-                refreshBoth()
             }
         } else {
             // LOCAL → LOCAL: standard copy/move
@@ -4569,8 +4580,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         let cid = payload.connectionID
         // On a move, delete the sources ONLY after everything arrived. The source session may
         // have gone away since copy, so re-derive a fresh one from the bookmark at delete time.
+        let memory = TransferMemory()
         let onSuccess: (() -> Void)? = isCut ? { [weak self] in
-            self?.deleteRemoteSources(items, connectionID: cid)
+            self?.deleteRemoteSources(items, only: memory.arrived, connectionID: cid)
         } : nil
 
         // Direct download (setting off) only when a live session for this server already exists
@@ -4579,6 +4591,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         if !remoteDirectToQueue, let session = liveRemoteSession(for: cid) {
             remoteTransferService.downloadItems(
                 items, from: session, to: localDir,     // panel session — do NOT disconnect it
+                memory: memory,
                 onCompletion: { [weak self] in self?.refreshBothPanels() },
                 onSuccess: onSuccess)
             return
@@ -4591,7 +4604,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             kind: .remoteDownload, items: items, destination: localDir,
             remoteParams: params,
             onCompletion: { [weak self] in self?.refreshBothPanels() },
-            onSuccess: onSuccess)
+            onSuccess: onSuccess, transferMemory: memory)
     }
 
     /// LOCAL → REMOTE upload of pasted items. Honours fcxl.remoteDirectToQueue like F5/F6.
@@ -4627,9 +4640,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
     /// Delete remote sources after a verified-successful remote→local move. Reuses a live panel
     /// session for the server when one exists; otherwise enqueues a delete, whose executor opens
     /// the connection within the per-server budget — never a raw unbudgeted connection.
-    private func deleteRemoteSources(_ items: [FileItem], connectionID: UUID) {
+    /// Only what the download took is removed: the folder may have got new files meanwhile.
+    private func deleteRemoteSources(_ items: [FileItem], only arrived: [String: SourceMark], connectionID: UUID) {
         if let session = liveRemoteSession(for: connectionID) {
-            remoteTransferService.deleteRemoteItems(items, from: session) { [weak self] in
+            remoteTransferService.deleteRemoteItems(items, from: session, only: arrived) { [weak self] in
                 self?.refreshBothPanels()       // panel session — do NOT disconnect it
             }
             return
@@ -4640,7 +4654,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
             return
         }
         let params = RemoteTransferParams(
-            connectionID: connectionID, connectionLabel: conn.label, remotePath: "", localPath: "")
+            connectionID: connectionID, connectionLabel: conn.label, remotePath: "", localPath: "",
+            onlyArrived: arrived)
         _ = queueService.enqueueRemote(
             kind: .remoteDelete, items: items, destination: nil,
             remoteParams: params,
@@ -4739,40 +4754,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, PanelAc
         // Dropped straight after a mouse drag: open any modal from a runloop callout, or the
         // dialog's buttons never receive input and the trackpad locks up (same reason the
         // copy/move dialog is deferred after a drop).
+        // What is already there is asked about by the extraction itself, file by file.
         fcxlPresentModal { [weak self] in
-            self?.extractEntriesNow(entries, fromArchive: archivePath, to: destination, panel: panel)
+            self?.runExtractEntriesAskingForPassword(entries, fromArchive: archivePath, to: destination)
         }
-    }
-
-    private func extractEntriesNow(_ entries: [String], fromArchive archivePath: String,
-                                   to destination: String, panel: PanelViewController) {
-        // Same promise as F5: never clobber silently. extractArchiveEntry simply writes, so a
-        // "skip" answer means not extracting that entry at all.
-        var toExtract: [String] = []
-        var blanketChoice: ConflictDialogChoice?
-        for entry in entries {
-            let name = (entry as NSString).lastPathComponent
-            let candidate = (destination as NSString).appendingPathComponent(name)
-            guard FileManager.default.fileExists(atPath: candidate) else {
-                toExtract.append(entry)
-                continue
-            }
-            let choice: ConflictDialogChoice
-            if let blanket = blanketChoice {
-                choice = blanket
-            } else {
-                guard let answer = DialogService.shared.showArchiveConflictDialog(fileName: name) else { return }
-                choice = answer
-                if answer == .replaceAll || answer == .skipAll { blanketChoice = answer }
-            }
-            switch choice {
-            case .replace, .replaceAll: toExtract.append(entry)
-            case .skip, .skipAll, .createCopy: break
-            }
-        }
-        guard !toExtract.isEmpty else { return }
-
-        runExtractEntriesAskingForPassword(toExtract, fromArchive: archivePath, to: destination)
     }
 
     /// The drag-out road, with the password conversation the other extraction roads already

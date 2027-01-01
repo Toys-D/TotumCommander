@@ -56,7 +56,13 @@ enum UnsavedOnQuit {
             return Editor(hasUnsaved: { split.embeddedEditorHasUnsaved },
                           close: { await split.closeEmbeddedEditorAsking() })
         }
-        return windows + embedded
+        return windows + embedded + [remoteCopies(.shared)]
+    }
+
+    /// Копии файлов с сервера и из архива, открытые в других программах: правки в них вернулись не
+    /// все. Стоят последними — редактор, закрываясь, мог сохранить в такую копию и свой текст.
+    static func remoteCopies(_ watcher: RemoteEditWatcher) -> Editor {
+        Editor(hasUnsaved: { watcher.hasUnsent }, close: { await watcher.settleBeforeQuit() })
     }
 
     /// Идущий сейчас опрос редакторов.

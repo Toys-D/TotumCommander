@@ -16,6 +16,8 @@ struct ImageConvertDialogView: View {
     /// keystroke, and a thousand pictures must not be opened for each of them.
     @State private var sizes: [String: CGSize] = [:]
     @State private var types: Set<String> = []
+    /// The sizes of the pages after the first, read once: the plan is rebuilt on every keystroke.
+    @State private var laterSizes: [String: [CGSize]] = [:]
     /// Where to go back to when the folder picker is closed without a choice.
     @State private var lastDestination: ImageConversionService.Destination
     @AppStorage(PanelAppearanceSettings.accentColorHexKey) private var accentColorHex: String = ""
@@ -245,6 +247,18 @@ struct ImageConvertDialogView: View {
                 if let type = ImageConversionService.type(of: path) { types.insert(type) }
             }
             rebuild()
+            // Страницы после первой читаются в стороне: у сотни сканов их тысячи, и окно на это
+            // время замирало бы. Нужны они одному вопросу — меняет ли что-то уменьшение.
+            let paths = paths
+            Task.detached(priority: .userInitiated) {
+                var later: [String: [CGSize]] = [:]
+                for path in paths { later[path] = ImageConversionService.laterSizes(of: path) }
+                let found = later
+                await MainActor.run {
+                    laterSizes = found
+                    rebuild()
+                }
+            }
         }
     }
 
@@ -314,6 +328,7 @@ struct ImageConvertDialogView: View {
     private func rebuild() {
         // The format changed and cannot hold these colours: back to the original's.
         if !depths.contains(options.depth) { options.depth = .same }
-        steps = ImageConversionService.plan(paths: paths, options: options, sizeOf: { sizes[$0] })
+        steps = ImageConversionService.plan(paths: paths, options: options, sizeOf: { sizes[$0] },
+                                            laterSizesOf: { laterSizes[$0] ?? [] })
     }
 }

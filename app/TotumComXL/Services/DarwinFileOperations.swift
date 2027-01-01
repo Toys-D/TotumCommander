@@ -76,12 +76,152 @@ enum DarwinFileOperations {
             throw posixError(err, operation: "rename", path: source)
         }
 
-        // Cross-volume: copy with clonefile fallback, then remove source.
+        // Cross-volume: the copy is prepared under a hidden name beside its place and takes its
+        // own name by one rename, then the source is removed. It used to be written straight
+        // under the visible name and deleted whole when the source turned out changed — together
+        // with whatever somebody else had put into that folder while the copy was running.
         // Progress/cancel are forwarded so a big cross-volume move advances the bar
         // by bytes instead of sitting at ~1% until the whole copy finishes.
-        try copy(from: source, to: destination, progress: progress, shouldCancel: shouldCancel)
-        try removeMovedSource(source)
+        let seen = try copyWhole(from: source, to: destination, unchangedSince: TreeState.of(source),
+                                 progress: progress, shouldCancel: shouldCancel)
+        try removeMovedSource(source, seen: seen)
         return false
+    }
+
+    // MARK: - What a tree holds at one moment
+
+    /// Every name in a tree with its size and date, boiled down to three numbers: two equal
+    /// states mean nothing was written there in between. A folder's own size and date say
+    /// nothing about a file growing deep inside it.
+    struct TreeState: Equatable, Sendable {
+        var entries = 0
+        var bytes: UInt64 = 0
+        /// Only comparable within one run of the program: `Hasher` is seeded anew each time.
+        var digest = 0
+
+        /// Nil — there is nothing at the path.
+        static func of(_ path: String) -> TreeState? {
+            var none: TreeListing?
+            return of(path, listing: &none)
+        }
+
+        /// The same walk, also writing down every name it met — for the removal after a move.
+        static func of(_ path: String, listing: inout TreeListing?) -> TreeState? {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            var state = TreeState()
+            guard (info.st_mode & S_IFMT) == S_IFDIR else {
+                state.add(name: "", info)
+                listing?.note("", info)
+                return state
+            }
+            listing?.note("", info)
+            path.withCString { cPath in
+                var argv: [UnsafeMutablePointer<CChar>?] = [strdup(cPath), nil]
+                defer { free(argv[0]) }
+                guard let fts = fts_open(&argv, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return }
+                defer { fts_close(fts) }
+                let rootLength = strlen(cPath)
+                while let node = fts_read(fts) {
+                    // Each folder is met twice, going in and coming out.
+                    guard Int32(node.pointee.fts_info) != FTS_DP, node.pointee.fts_level > 0,
+                          let info = node.pointee.fts_statp else { continue }
+                    let name = String(cString: node.pointee.fts_path + rootLength)
+                    // Finder's note on how the folder looks: it writes one just for being shown —
+                    // and on a FAT or exFAT stick a companion beside it, holding its attributes.
+                    if TreeListing.isFinderNote(name) { continue }
+                    state.add(name: name, info.pointee)
+                    listing?.note(name, info.pointee)
+                }
+            }
+            return state
+        }
+
+        private mutating func add(name: String, _ info: stat) {
+            var hasher = Hasher()
+            hasher.combine(name)
+            hasher.combine(info.st_mode & S_IFMT)
+            entries += 1
+            // A folder's own date moves with that same .DS_Store; what lies in it is counted anyway.
+            if (info.st_mode & S_IFMT) != S_IFDIR {
+                bytes &+= UInt64(max(0, info.st_size))
+                hasher.combine(info.st_size)
+                hasher.combine(info.st_mtimespec.tv_sec)
+                hasher.combine(info.st_mtimespec.tv_nsec)
+            }
+            digest &+= hasher.finalize()      // the order of the walk does not matter
+        }
+    }
+
+    /// A tree name by name, as one look saw it. After a move only this is deleted: what was
+    /// saved into the source after the look is not in the copy and must not go with it.
+    struct TreeListing: Sendable {
+        private struct Entry: Equatable, Sendable {
+            var kind: mode_t
+            var size: off_t = 0
+            var seconds = 0
+            var nanoseconds = 0
+
+            init(_ info: stat) {
+                kind = info.st_mode & S_IFMT
+                // A folder's own size and date move with what lies in it — that is counted by name.
+                guard kind != S_IFDIR else { return }
+                size = info.st_size
+                seconds = info.st_mtimespec.tv_sec
+                nanoseconds = info.st_mtimespec.tv_nsec
+            }
+        }
+
+        /// Keyed by the path below the root ("" is the root itself, "/a/b.txt" a file in it).
+        private var entries: [String: Entry] = [:]
+
+        /// Nil — there is nothing at the path.
+        static func of(_ path: String) -> TreeListing? {
+            var listing: TreeListing? = TreeListing()
+            return TreeState.of(path, listing: &listing) == nil ? nil : listing
+        }
+
+        fileprivate mutating func note(_ name: String, _ info: stat) {
+            entries[name] = Entry(info)
+        }
+
+        /// The very thing the look saw: same kind, and for a file the same size and date.
+        fileprivate func holds(_ name: String, _ info: stat) -> Bool {
+            entries[name] == Entry(info)
+        }
+
+        /// Finder's note on how a folder looks, and its companion on a FAT or exFAT stick: Finder
+        /// writes one just for showing the folder, so it is neither a change nor worth keeping.
+        fileprivate static func isFinderNote(_ name: String) -> Bool {
+            name.hasSuffix("/.DS_Store") || name.hasSuffix("/._.DS_Store")
+        }
+    }
+
+    private static let sourceChangedDomain = "com.fcxl.sourceChanged"
+
+    /// A move refused to delete a source that was written to while it was being copied.
+    /// The whole operation reports it as the cause of its own error.
+    static func isSourceChanged(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == sourceChangedDomain
+            || (error.userInfo[NSUnderlyingErrorKey] as? NSError)?.domain == sourceChangedDomain
+    }
+
+    /// The last look before a copied source is deleted. What was written to it meanwhile is not
+    /// in the copy and would go with it.
+    /// - Returns: the source name by name as this look saw it — what `removeMovedSource` may
+    ///   delete. Nil when nothing was asked (`before` is nil) or nothing is there.
+    @discardableResult
+    static func checkUnchanged(_ source: String, since before: TreeState?) throws -> TreeListing? {
+        guard let before else { return nil }
+        var listing: TreeListing? = TreeListing()
+        // Nothing there any more: somebody else took it away, and the copy is all that is left.
+        guard let now = TreeState.of(source, listing: &listing) else { return nil }
+        guard now != before else { return listing }
+        throw NSError(domain: sourceChangedDomain, code: 1, userInfo: [
+            NSLocalizedDescriptionKey: L("move.sourceChanged", (source as NSString).lastPathComponent),
+            NSFilePathErrorKey: source,
+        ])
     }
 
     /// Both paths name one file system object.
@@ -90,18 +230,99 @@ enum DarwinFileOperations {
         return lstat(first, &a) == 0 && lstat(second, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino
     }
 
-    /// Removes the source of a move once its copy is in place on the other volume.
-    private static func removeMovedSource(_ source: String) throws {
-        do {
-            try remove(path: source)
-        } catch {
+    /// Removes the source of a move once its copy is in place on the other volume — but only
+    /// what the last look saw (`seen`). Between that look and this removal the copy took its
+    /// name, and for a big tree both take seconds: a file saved into the source meanwhile is not
+    /// in the copy. It stays where it is, with the folders that hold it, and the move says so.
+    static func removeMovedSource(_ source: String, seen: TreeListing?) throws {
+        var root = stat()
+        guard lstat(source, &root) == 0 else { return }     // somebody already took it away
+        let seen = seen ?? TreeListing()
+        var kept = 0
+        var failure: NSError?
+        func drop(_ path: UnsafePointer<CChar>, folder: Bool) -> Int32 {
+            (folder ? rmdir(path) : unlink(path)) == 0 ? 0 : errno
+        }
+
+        if (root.st_mode & S_IFMT) != S_IFDIR {
+            if seen.holds("", root) {
+                let code = source.withCString { drop($0, folder: false) }
+                if code != 0, code != ENOENT { failure = posixError(code, operation: "unlink", path: source) }
+            } else {
+                kept += 1
+            }
+        } else {
+            source.withCString { cPath in
+                var argv: [UnsafeMutablePointer<CChar>?] = [strdup(cPath), nil]
+                defer { free(argv[0]) }
+                guard let fts = fts_open(&argv, FTS_PHYSICAL | FTS_NOCHDIR, nil) else {
+                    failure = posixError(errno, operation: "fts_open", path: source)
+                    return
+                }
+                defer { fts_close(fts) }
+                let rootLength = strlen(cPath)
+                while let node = fts_read(fts) {
+                    guard let path = node.pointee.fts_path else { continue }
+                    let name = String(cString: path + rootLength)
+                    switch Int32(node.pointee.fts_info) {
+                    case FTS_D:
+                        // A folder the look did not see is new, with all that is in it.
+                        guard node.pointee.fts_level > 0, let info = node.pointee.fts_statp,
+                              !seen.holds(name, info.pointee) else { continue }
+                        kept += 1
+                        node.pointee.fts_number = 1         // remembered for its second visit
+                        fts_set(fts, node, FTS_SKIP)
+                    case FTS_DP:
+                        guard node.pointee.fts_number == 0 else { continue }
+                        var code = drop(path, folder: true)
+                        // Finder put its note back while the folder was being emptied.
+                        if code == ENOTEMPTY, removeFinderNotes(in: String(cString: path)) {
+                            code = drop(path, folder: true)
+                        }
+                        // Not empty: something in it was kept — counted where it was met, or it
+                        // arrived this very moment.
+                        if code == ENOTEMPTY { kept += 1 } else if code != 0, code != ENOENT, failure == nil {
+                            failure = posixError(code, operation: "rmdir", path: String(cString: path))
+                        }
+                    case FTS_DNR, FTS_ERR, FTS_NS:
+                        if failure == nil {
+                            failure = posixError(node.pointee.fts_errno, operation: "read",
+                                                 path: String(cString: path))
+                        }
+                    default:
+                        let isSeen = node.pointee.fts_statp.map { seen.holds(name, $0.pointee) } ?? false
+                        guard isSeen || TreeListing.isFinderNote(name) else { kept += 1; continue }
+                        let code = drop(path, folder: false)
+                        if code != 0, code != ENOENT, failure == nil {
+                            failure = posixError(code, operation: "unlink", path: String(cString: path))
+                        }
+                    }
+                }
+            }
+        }
+
+        if let failure {
             // The copy is complete and it stays. It used to be taken back "to avoid leaving
             // duplicates" — but a remove that failed half way has already deleted part of the
             // source, so removing the copy as well left those files nowhere at all.
-            let underlying = error as NSError
-            log.error("move: source not fully removed after copy: \(underlying.localizedDescription, privacy: .public) path=\(source, privacy: .private)")
-            throw redescribed(underlying, L("move.sourceNotRemoved", underlying.localizedDescription))
+            log.error("move: source not fully removed after copy: \(failure.localizedDescription, privacy: .public) path=\(source, privacy: .private)")
+            throw redescribed(failure, L("move.sourceNotRemoved", failure.localizedDescription))
         }
+        guard kept > 0 else { return }
+        throw NSError(domain: sourceChangedDomain, code: 2, userInfo: [
+            NSLocalizedDescriptionKey: L("move.sourceGrew", (source as NSString).lastPathComponent),
+            NSFilePathErrorKey: source,
+        ])
+    }
+
+    /// Deletes Finder's notes lying directly in a folder. True if it holds nothing else.
+    private static func removeFinderNotes(in folder: String) -> Bool {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return false }
+        var isOnlyNotes = true
+        for name in names {
+            if TreeListing.isFinderNote("/" + name) { unlink(folder + "/" + name) } else { isOnlyNotes = false }
+        }
+        return isOnlyNotes
     }
 
     /// The same error under a description the user can act on; the original stays as the cause.
@@ -552,11 +773,19 @@ enum DarwinFileOperations {
             throw keptOriginal(posixError(EPERM, operation: "rename", path: destination))
         }
         let stage = stagingPath(for: destination)
+        let before = move ? TreeState.of(source) : nil
         do {
             try copy(from: source, to: stage, progress: progress, shouldCancel: shouldCancel)
         } catch {
             discard(stage)
             throw keptOriginal(error as NSError)
+        }
+        let seen: TreeListing?
+        do {
+            seen = try checkUnchanged(source, since: before)
+        } catch {
+            discard(stage)
+            throw error
         }
         // The copy carries its source's lock and access list, and either can forbid the rename:
         // lift them for the rename and put them back once the copy stands in place.
@@ -580,7 +809,7 @@ enum DarwinFileOperations {
             }
         }
         guards.apply(to: destination)
-        if move { try removeMovedSource(source) }
+        if move { try removeMovedSource(source, seen: seen) }
     }
 
     // MARK: - Whole or nothing, onto a free name
@@ -589,17 +818,23 @@ enum DarwinFileOperations {
     /// its place under a hidden name and takes its own name by a single rename that replaces
     /// nothing. A stop or a failure half-way leaves no part of it behind, so the same copy can
     /// simply be asked for again. A taken name is `EEXIST`, and nothing is touched.
-    static func copyWhole(from source: String, to destination: String,
+    ///
+    /// `before` is what the source held when a MOVE began: if it no longer does, there is no copy.
+    /// - Returns: for a move, the source as the last look saw it (see `removeMovedSource`).
+    @discardableResult
+    static func copyWhole(from source: String, to destination: String, unchangedSince before: TreeState? = nil,
                           progress: ((Int64, Int64, String) -> Void)? = nil,
-                          shouldCancel: (() -> Bool)? = nil) throws {
+                          shouldCancel: (() -> Bool)? = nil) throws -> TreeListing? {
         // Before the copy, not after it: nobody waits through a whole folder to hear "taken".
         var taken = stat()
         if lstat(destination, &taken) == 0 {
             throw posixError(EEXIST, operation: "copy", path: destination)
         }
         let stage = stagingPath(for: destination)
+        let seen: TreeListing?
         do {
             try copy(from: source, to: stage, progress: progress, shouldCancel: shouldCancel)
+            seen = try checkUnchanged(source, since: before)
         } catch {
             discard(stage)
             throw error
@@ -613,6 +848,7 @@ enum DarwinFileOperations {
             throw posixError(code, operation: "rename", path: destination)
         }
         guards.apply(to: destination)
+        return seen
     }
 
     /// A move onto a FREE name: one rename on the same volume, `copyWhole` and the removal of
@@ -628,8 +864,9 @@ enum DarwinFileOperations {
         let code = renameExclusive(from: source, to: destination)
         if code == 0 { return true }
         guard code == EXDEV else { throw posixError(code, operation: "rename", path: source) }
-        try copyWhole(from: source, to: destination, progress: progress, shouldCancel: shouldCancel)
-        try removeMovedSource(source)
+        let seen = try copyWhole(from: source, to: destination, unchangedSince: TreeState.of(source),
+                                 progress: progress, shouldCancel: shouldCancel)
+        try removeMovedSource(source, seen: seen)
         return false
     }
 

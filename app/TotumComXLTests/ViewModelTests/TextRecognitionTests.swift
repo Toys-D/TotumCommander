@@ -8,6 +8,33 @@ import XCTest
 /// a wrapper around Vision that has never seen a real letter proves nothing.
 final class TextRecognitionTests: XCTestCase {
 
+    // MARK: - «Сохранить .txt рядом»
+
+    func testSavedTextNeverTakesTheNameOfAnotherFile() throws {
+        let folder = NSTemporaryDirectory() + "распознанное-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        try "мои заметки".write(toFile: folder + "/лекция.txt", atomically: true, encoding: .utf8)
+        let texts = [(path: folder + "/лекция.pdf", text: "лекция"), (path: folder + "/скан.jpg", text: "один"),
+                     (path: folder + "/скан.pdf", text: "два"), (path: folder + "/нет такой папки/а.pdf", text: "три")]
+
+        let first = TextRecognitionService.saveBeside(texts)
+
+        func contents() throws -> [String: String] {
+            try FileManager.default.contentsOfDirectory(atPath: folder).reduce(into: [:]) {
+                $0[$1] = try String(contentsOfFile: folder + "/" + $1, encoding: .utf8)
+            }
+        }
+        let expected = ["лекция.txt": "мои заметки", "лекция (1).txt": "лекция", "скан.txt": "один", "скан (1).txt": "два"]
+        XCTAssertEqual(try contents(), expected)
+        XCTAssertEqual(first.saved.map { ($0 as NSString).lastPathComponent }, ["лекция (1).txt", "скан.txt", "скан (1).txt"])
+        XCTAssertEqual(first.failed, [folder + "/нет такой папки/а.pdf"])
+
+        // Нажали ещё раз — те же файлы, а не новые копии.
+        XCTAssertEqual(TextRecognitionService.saveBeside(texts).saved, first.saved)
+        XCTAssertEqual(try contents(), expected)
+    }
+
     // MARK: - Where the highlight lands
 
     /// Vision counts from the BOTTOM left in fractions; a view counts from the TOP left in

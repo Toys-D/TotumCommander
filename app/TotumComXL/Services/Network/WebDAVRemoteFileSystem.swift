@@ -117,6 +117,20 @@ final class WebDAVRemoteFileSystem: RemoteFileSystemProtocol {
 
     func deleteItem(at path: String, isDirectory: Bool) async throws {
         guard let session else { throw RemoteFileSystemError.notConnected }
+        // DELETE сносит папку вместе со всем, что в ней. Просили убрать файл — сначала
+        // убедиться, что под этим именем и правда файл.
+        if !isDirectory {
+            var ask = authorizedRequest(url: try url(for: path), method: "PROPFIND")
+            ask.setValue("0", forHTTPHeaderField: "Depth")
+            ask.setValue("application/xml", forHTTPHeaderField: "Content-Type")
+            ask.httpBody = Data(Self.propfindBody.utf8)
+            let (data, response) = try await session.data(for: ask)
+            try validateResponse(response, context: "DELETE")
+            guard String(decoding: data, as: UTF8.self)
+                .range(of: "<([A-Za-z0-9_-]+:)?collection[ />]", options: .regularExpression) == nil else {
+                throw RemoteFileSystemError.operationFailed(path)
+            }
+        }
         let request = authorizedRequest(url: try url(for: path), method: "DELETE")
         let (_, response) = try await session.data(for: request)
         try validateResponse(response, context: "DELETE")
@@ -128,7 +142,8 @@ final class WebDAVRemoteFileSystem: RemoteFileSystemProtocol {
         let destPath = parentDir.hasSuffix("/") ? parentDir + newName : parentDir + "/" + newName
         var request = authorizedRequest(url: try url(for: path), method: "MOVE")
         request.setValue(try url(for: destPath).absoluteString, forHTTPHeaderField: "Destination")
-        request.setValue("T", forHTTPHeaderField: "Overwrite")
+        // Без этого сервер сначала стёр бы то, что лежит под новым именем, — хоть целую папку.
+        request.setValue("F", forHTTPHeaderField: "Overwrite")
         let (_, response) = try await session.data(for: request)
         try validateResponse(response, context: "MOVE")
     }
@@ -137,7 +152,8 @@ final class WebDAVRemoteFileSystem: RemoteFileSystemProtocol {
         guard let session else { throw RemoteFileSystemError.notConnected }
         var request = authorizedRequest(url: try url(for: sourcePath), method: "MOVE")
         request.setValue(try url(for: destinationPath).absoluteString, forHTTPHeaderField: "Destination")
-        request.setValue("T", forHTTPHeaderField: "Overwrite")
+        // Без этого сервер сначала стёр бы то, что лежит под новым именем, — хоть целую папку.
+        request.setValue("F", forHTTPHeaderField: "Overwrite")
         let (_, response) = try await session.data(for: request)
         try validateResponse(response, context: "MOVE")
     }
@@ -185,6 +201,8 @@ final class WebDAVRemoteFileSystem: RemoteFileSystemProtocol {
         case 401: throw RemoteFileSystemError.authenticationFailed(connection.host)
         case 403: throw RemoteFileSystemError.permissionDenied(context)
         case 404: throw RemoteFileSystemError.pathNotFound(context)
+        // Ответ на «Overwrite: F»: под новым именем уже что-то лежит.
+        case 412: throw RemoteFileSystemError.operationFailed(L("rename.exists"))
         default: throw RemoteFileSystemError.operationFailed("\(context): HTTP \(http.statusCode)")
         }
     }

@@ -637,6 +637,30 @@ final class FileOperationsServiceTests: XCTestCase {
     }
 
 
+    /// О замене спрашивают по имени, как его сравнивает диск Mac: в tar и 7z «Report.txt» стирал
+    /// «report.txt» без вопроса, а папка «Docs» — всю «docs», даже без собственной записи в архиве.
+    func test_имяВАрхивеИщетсяБезРазличияРегистра() {
+        func entry(_ path: String, folder: Bool = false) -> ArchiveListEntry {
+            ArchiveListEntry(path: path, uncompressedSize: 0, compressedSize: 0, isDirectory: folder)
+        }
+        var check = FileOperationsService.ArchiveNameCheck(entries: [
+            entry("report.txt"), entry("docs/a.txt"), entry("сч\u{0451}т.txt"), entry("./in/x.txt"),
+            entry("folder/", folder: true),
+        ])
+        XCTAssertEqual(check.occupant(of: "Report.txt"), .file)
+        XCTAssertEqual(check.occupant(of: "report.txt"), .file)
+        XCTAssertEqual(check.occupant(of: "Docs"), .folder, "папка занята тем, что в ней лежит")
+        XCTAssertEqual(check.occupant(of: "сч\u{0435}\u{0308}т.txt"), .file)
+        XCTAssertEqual(check.occupant(of: "in/X.TXT"), .file)
+        XCTAssertEqual(check.occupant(of: "/Folder/"), .folder)
+        XCTAssertNil(check.occupant(of: "report (1).txt"))
+        XCTAssertNil(check.occupant(of: "a.txt"), "лежит в папке, а не в корне")
+
+        check.accept("Report.txt")
+        XCTAssertNil(check.occupant(of: "REPORT.txt"), "тёзка этой же операции ничего не заменяет: ей дадут номер")
+        XCTAssertEqual(check.occupant(of: "Docs"), .folder)
+    }
+
     /// The FULL app path — FileOperationsService.addItemsToArchive, i.e. progress dialog,
     /// reporter chain and bridge together, not just the bridge. This is the flow the user
     /// reported stuck at 3% for minutes; the bridge alone finishes 60MB in under a second.
@@ -898,9 +922,9 @@ extension FileOperationsServiceTests {
         XCTAssertFalse(exists(out + "/sub"))
     }
 
-    /// «Заменить» — это заменить: старая папка с тем же именем уходит целиком.
+    /// Папка из архива сливается с той, что уже лежит: чего в архиве нет, то остаётся.
     @MainActor
-    func test_extractEntries_replacesFolderAlreadyThere() throws {
+    func test_extractEntries_mergesIntoFolderAlreadyThere() throws {
         let archive = try makeTree()
         let out = path("out")
         try FileManager.default.createDirectory(atPath: out + "/docs", withIntermediateDirectories: true)
@@ -909,7 +933,7 @@ extension FileOperationsServiceTests {
         try ops.extractEntries(["docs"], fromArchive: archive, to: out)
 
         XCTAssertEqual(read(out + "/docs/a.txt"), "A")
-        XCTAssertFalse(exists(out + "/docs/old.txt"))
+        XCTAssertEqual(read(out + "/docs/old.txt"), "old")
     }
 
     /// Байты для хода извлечения: файл — свой размер, папка — всё под ней, соседняя папка с

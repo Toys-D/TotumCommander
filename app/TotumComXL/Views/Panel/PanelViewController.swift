@@ -1197,6 +1197,17 @@ final class PanelViewController: NSViewController,
             }
         }
 
+        // И записавшим их в архив: панель, стоящая в нём, перечитает список.
+        archiveUpdatedObserver = NotificationCenter.default.addObserver(
+            forName: .fcxlArchiveEntryUpdated, object: nil, queue: nil
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, self.viewModel.insideArchive,
+                      self.viewModel.archivePath == note.userInfo?["archive"] as? String else { return }
+                self.viewModel.reloadKeepingCursor()
+            }
+        }
+
         // Цвет свежести зависит от времени, а не от событий: без этого файл, покрашенный
         // как «только что появившийся», оставался бы ярким до самого закрытия программы.
         // Раз в десять минут — незаметно для глаза на суточной шкале и даром по расходу.
@@ -1366,6 +1377,9 @@ final class PanelViewController: NSViewController,
         if let remoteUploadObserver {
             NotificationCenter.default.removeObserver(remoteUploadObserver)
         }
+        if let archiveUpdatedObserver {
+            NotificationCenter.default.removeObserver(archiveUpdatedObserver)
+        }
         if let fileColorsObserver {
             NotificationCenter.default.removeObserver(fileColorsObserver)
         }
@@ -1462,6 +1476,7 @@ final class PanelViewController: NSViewController,
     private var appearanceNoteObserver: NSObjectProtocol?
     private var fileColorsObserver: NSObjectProtocol?
     private var remoteUploadObserver: NSObjectProtocol?
+    private var archiveUpdatedObserver: NSObjectProtocol?
     private var freshnessTimer: Timer?
     private var maskNoteObserver: NSObjectProtocol?
     private var stackNoteObserver: NSObjectProtocol?

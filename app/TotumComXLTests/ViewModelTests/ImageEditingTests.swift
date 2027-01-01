@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import TotumComXLApp
@@ -53,6 +54,66 @@ final class ImageEditingTests: XCTestCase {
     }
 
     private func isRed(_ c: (r: Int, g: Int, b: Int)) -> Bool { c.r > 200 && c.g < 60 && c.b < 60 }
+
+    // MARK: - Многостраничный файл и глубина цвета
+
+    private func pages(_ path: String) -> Int {
+        CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil).map(CGImageSourceGetCount) ?? 0
+    }
+
+    private func writePages(_ count: Int, to file: String, _ type: UTType) throws {
+        let out = try XCTUnwrap(CGImageDestinationCreateWithURL(
+            URL(fileURLWithPath: file) as CFURL, type.identifier as CFString, count, nil))
+        for _ in 0..<count { CGImageDestinationAddImage(out, try marker(), nil) }
+        XCTAssertTrue(CGImageDestinationFinalize(out))
+    }
+
+    /// Правится первая страница: встав на место файла, она стёрла бы остальные.
+    func test_заменаМногостраничногоНеТеряетСтраниц() throws {
+        var turned = ImageEdits()
+        turned.quarterTurns = 1
+        for (name, type, format) in [("скан.tiff", UTType.tiff, ImageSaveFormat.tiff), ("мем.png", .png, .png)] {
+            let file = path(name)
+            try writePages(3, to: file, type)
+            XCTAssertEqual(pages(file), 3)
+            let before = try Data(contentsOf: URL(fileURLWithPath: file))
+
+            XCTAssertThrowsError(try ImageEditor.save(turned, of: file, to: file, format: format, keepsInfo: true)) {
+                XCTAssertTrue($0.localizedDescription.contains(name), "\($0.localizedDescription)")
+            }
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file)), before, name)
+
+            // Копия рядом ничего не отнимает.
+            try ImageEditor.save(turned, of: file, to: path("копия " + name), format: format, keepsInfo: true)
+            XCTAssertEqual(pages(path("копия " + name)), 1)
+        }
+        try ImageEditor.write(try marker(), to: path("одна.tiff"), format: .tiff)
+        try ImageEditor.save(turned, of: path("одна.tiff"), to: path("одна.tiff"), format: .tiff, keepsInfo: true)
+        XCTAssertEqual(ImageEditor.loadOriginal(path: path("одна.tiff")).map { [$0.width, $0.height] }, [2, 4])
+    }
+
+    /// Скан с 16 битами на канал после поворота остаётся таким же глубоким.
+    func test_правкаСохраняетГлубинуЦвета() throws {
+        let canvas = try XCTUnwrap(CGContext(
+            data: nil, width: 4, height: 2, bitsPerComponent: 16, bytesPerRow: 0,
+            space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3)),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue))
+        canvas.setFillColor(CGColor(red: 0.5, green: 0.25, blue: 0.1, alpha: 1))
+        canvas.fill(CGRect(x: 0, y: 0, width: 4, height: 2))
+        let deep = try XCTUnwrap(canvas.makeImage())
+        var turned = ImageEdits()
+        turned.quarterTurns = 1
+        for format in ImageSaveFormat.allCases {
+            let file = path("глубокая." + format.fileExtension)
+            try ImageEditor.write(deep, to: path("исходник.tiff"), format: .tiff)
+            try ImageEditor.save(turned, of: path("исходник.tiff"), to: file, format: format, keepsInfo: true)
+            let result = try XCTUnwrap(ImageEditor.loadOriginal(path: file), format.rawValue)
+            XCTAssertEqual([result.width, result.height], [2, 4], format.rawValue)
+            guard !format.usesQuality else { continue }
+            XCTAssertEqual(result.bitsPerComponent, 16, format.rawValue)
+            XCTAssertEqual(result.colorSpace?.name, CGColorSpace.displayP3, format.rawValue)
+        }
+    }
 
     // MARK: - Правила поворота и зеркал
 

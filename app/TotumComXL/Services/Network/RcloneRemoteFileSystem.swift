@@ -135,7 +135,7 @@ final class RcloneRemoteFileSystem: RemoteFileSystemProtocol {
         guard let name = row["Name"] as? String, !name.isEmpty else { return nil }
         let isDirectory = row["IsDir"] as? Bool ?? false
         let size = (row["Size"] as? NSNumber)?.int64Value ?? 0
-        let date = (row["ModTime"] as? String).flatMap(Self.date(from:)) ?? Date()
+        let date = (row["ModTime"] as? String).flatMap(Self.date(from:)) ?? .distantPast
         let dotted = (name as NSString).pathExtension
 
         return FileItem(

@@ -20,9 +20,43 @@ final class RemoteFileCache {
     /// человек не просил. Всё, что крупнее, требует его согласия.
     static let quietLimit: Int64 = 100 << 20
 
-    private var folder: URL {
-        URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("TotumCommander-remote", isDirectory: true)
+    /// У программы выдвижной панели папка своя: выходя, каждая убирает за собой всё, и чужие
+    /// копии с правками ушли бы вместе со своими.
+    nonisolated private static var folder: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(
+            AppMode.isDrawer ? "TotumDrawer-remote" : "TotumCommander-remote", isDirectory: true)
+    }
+
+    // MARK: - Правки в копиях
+
+    /// Какой копия была, когда совпадала с оригиналом: только что скачанная или только что
+    /// отправленная. Лежит иначе — её правили.
+    private var synced: [String: SourceMark] = [:]
+
+    func noteInSync(_ path: String, as mark: SourceMark) { synced[path] = mark }
+
+    /// Копию видят впервые — считаем, что её ещё не трогали.
+    func noteIfNew(_ path: String) {
+        if synced[path] == nil { synced[path] = SourceMark(path: path) }
+    }
+
+    /// В копии есть правки, которых нет в оригинале: затирать её нельзя.
+    func isEdited(_ path: String) -> Bool {
+        guard let known = synced[path], let current = SourceMark(path: path) else { return false }
+        return current != known
+    }
+
+    /// Снимок копии для отправки: пока он едет, копию можно править дальше.
+    func snapshot(of path: String) throws -> String {
+        let home = Self.folder.appendingPathComponent("sending/\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let place = home.appendingPathComponent((path as NSString).lastPathComponent).path
+        try FileManager.default.copyItem(atPath: path, toPath: place)
+        return place
+    }
+
+    func removeSnapshot(_ path: String) {
+        try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent)
     }
 
     /// Где будет лежать копия этого файла.
@@ -31,7 +65,7 @@ final class RemoteFileCache {
     /// у облаков в именах встречается что угодно, включая слэши в неожиданных местах.
     func placeFor(_ item: FileItem, connectionID: UUID) -> URL {
         let key = Self.fingerprint(item.path)
-        return folder
+        return Self.folder
             .appendingPathComponent(connectionID.uuidString, isDirectory: true)
             .appendingPathComponent(key, isDirectory: true)
             .appendingPathComponent(item.name)
@@ -57,6 +91,8 @@ final class RemoteFileCache {
     /// двадцать секунд.
     func readyCopy(of item: FileItem, connectionID: UUID) -> String? {
         let place = placeFor(item, connectionID: connectionID)
+        // Копия с правками — она и есть самая свежая; скачать поверх значило бы их стереть.
+        if isEdited(place.path) { return place.path }
         guard let attributes = try? FileManager.default
             .attributesOfItem(atPath: place.path) else { return nil }
         guard let stamp = attributes[.modificationDate] as? Date,
@@ -86,6 +122,7 @@ final class RemoteFileCache {
         // Копия наследует время правки исходника — по нему её потом и узнают.
         try? FileManager.default.setAttributes([.modificationDate: item.dateModified],
                                                ofItemAtPath: place.path)
+        synced[place.path] = SourceMark(path: place.path)
         return place.path
     }
 
@@ -98,29 +135,34 @@ final class RemoteFileCache {
         holders[connectionID, default: 0] += 1
     }
 
+    /// Хранилище открыто не в одной панели: уйдёт одна — копии останутся.
+    func isShared(connectionID: UUID) -> Bool { holders[connectionID, default: 0] > 1 }
+
     /// Панель ушла из хранилища. Последняя уходящая уносит с собой и копии: человек
     /// отключился — на диске от чужих файлов ничего не остаётся.
-    func release(connectionID: UUID) {
-        guard let count = holders[connectionID] else { return }
-        if count > 1 {
-            holders[connectionID] = count - 1
-            return
+    /// - Returns: ушла последняя, и копий больше нет.
+    @discardableResult
+    func release(connectionID: UUID) -> Bool {
+        if isShared(connectionID: connectionID) {
+            holders[connectionID, default: 1] -= 1
+            return false
         }
         holders.removeValue(forKey: connectionID)
         forget(connectionID: connectionID)
+        return true
     }
 
     /// Забыть копии одного подключения — например, когда человек от него отключился.
     func forget(connectionID: UUID) {
-        try? FileManager.default.removeItem(
-            at: folder.appendingPathComponent(connectionID.uuidString))
+        let place = Self.folder.appendingPathComponent(connectionID.uuidString)
+        synced = synced.filter { !$0.key.hasPrefix(place.path + "/") }
+        try? FileManager.default.removeItem(at: place)
     }
 
     /// Убрать всё. Так уходит программа: копии чужих файлов не должны переживать сеанс.
     nonisolated static func cleanupAll() {
         let temp = URL(fileURLWithPath: NSTemporaryDirectory())
-        try? FileManager.default.removeItem(
-            at: temp.appendingPathComponent("TotumCommander-remote", isDirectory: true))
+        try? FileManager.default.removeItem(at: folder)
         // И записи помощника: они пишутся на каждый его запуск и сами не убираются.
         let names = (try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? []
         for name in names where name.hasPrefix("totum-rclone-") && name.hasSuffix(".log") {

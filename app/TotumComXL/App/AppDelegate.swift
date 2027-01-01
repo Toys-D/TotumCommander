@@ -202,6 +202,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler {
+            MainActor.assumeIsolated {
+                RemoteEditWatcher.shared.rescueUnsent()
+                FileOperationsService.cleanupOpenedCopies()
+            }
             RcloneDaemon.terminateHelper()
             RemoteFileCache.cleanupAll()
             CompressedSVG.removeCopies()
@@ -234,6 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DrawerController.shared.windowController?.pauseFSWatchers()
         TerminalProcessRegistry.shared.terminateAll()
         NTFSSessionManager.shared.deactivateAllSessions()
+        // О правках в копиях спросили до выхода; сохранённое в последнее мгновение — на Mac.
+        RemoteEditWatcher.shared.rescueUnsent()
+        FileOperationsService.cleanupOpenedCopies()
         mainWindowController?.disconnectAllRemoteSessions()
         DrawerController.shared.windowController?.disconnectAllRemoteSessions()
         // Помощник rclone — чужой процесс, и сам он не уйдёт. Отключение сессий просит об

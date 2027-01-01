@@ -23,27 +23,22 @@ extension PanelViewModel {
         // Прежний сеанс, который уже уходит (отправляет правки), отключится сам, когда
         // отправит: оборвать его здесь значило бы оборвать отправку.
         if let previous = remoteSession, previous.id != session.id, previous.id != leavingRemoteSessionID {
-            if !editWatcher.dirtyNames(for: previous.connection.id).isEmpty {
+            if unsentEdits(of: previous).isEmpty {
+                Self.letGo(of: previous, watcher: editWatcher)
+            } else {
                 // Правки в копиях прежнего хранилища отправляются сами, без вопроса:
                 // человек их сохранил — значит хотел сохранить, а спрашивать посреди
                 // перехода в другое облако значило бы перегородить дорогу диалогом.
-                let leaving = previous
                 let watcher = editWatcher
                 Task { @MainActor in
-                    await watcher.uploadDirty(for: leaving)
-                    watcher.forget(connectionID: leaving.connection.id)
-                    leaving.disconnect()
-                    RemoteFileCache.shared.release(connectionID: leaving.connection.id)
+                    Self.letGo(of: previous, watcher: watcher,
+                               keepsCopies: !(await watcher.settle(previous, evenDeclined: false)))
                 }
-            } else {
-                editWatcher.forget(connectionID: previous.connection.id)
-                previous.disconnect()
-                RemoteFileCache.shared.release(connectionID: previous.connection.id)
             }
         }
+        if remoteSession?.id != session.id { RemoteFileCache.shared.hold(connectionID: session.connection.id) }
         remoteSession = session
         isActivelyRemote = true
-        RemoteFileCache.shared.hold(connectionID: session.connection.id)
         currentPath = session.currentRemotePath
         // Entering a server is navigation: a filter typed for the local folder must not survive it.
         clearQuickFilter()
@@ -105,15 +100,15 @@ extension PanelViewModel {
 
         // Правки в открытых копиях, не отправленные в облако, погибнут вместе с копиями.
         // Спросить надо сейчас, пока связь ещё жива: после отключения отправлять нечем.
-        let dirty = editWatcher.dirtyNames(for: session.connection.id)
+        let dirty = unsentEdits(of: session)
         if !dirty.isEmpty, askToSendUnsentEdits(dirty) {
             // Панель уходит с сервера сразу; сеанс живёт, пока правки не уйдут.
             leavingRemoteSessionID = session.id
             stopRemoteActivity()
             let watcher = editWatcher
             Task { @MainActor in
-                await watcher.uploadDirty(for: session)
-                self.finishExitRemote(session)
+                let settled = await watcher.settle(session, evenDeclined: true)
+                self.finishExitRemote(session, keepsCopies: !settled)
             }
             return
         }
@@ -128,13 +123,34 @@ extension PanelViewModel {
         isActivelyRemote = false
     }
 
-    private func finishExitRemote(_ session: RemoteSession) {
-        if leavingRemoteSessionID == session.id { leavingRemoteSessionID = nil }
-        editWatcher.forget(connectionID: session.connection.id)
+    /// Правки, которые пропадут с уходом этой панели. Хранилище открыто и в другой — копии
+    /// остаются под присмотром, терять нечего.
+    private func unsentEdits(of session: RemoteSession) -> [String] {
+        RemoteFileCache.shared.isShared(connectionID: session.connection.id)
+            ? [] : editWatcher.dirtyNames(for: session.connection.id)
+    }
+
+    /// Отпустить хранилище: связь, скачанные копии и присмотр за ними. Копии уходят вместе с
+    /// последней панелью, которая смотрела в это хранилище: чужие файлы на диске после отключения
+    /// не нужны.
+    /// - Parameter keepsCopies: в копиях остались правки, деть которые некуда.
+    private static func letGo(of session: RemoteSession, watcher: RemoteEditWatcher, keepsCopies: Bool = false) {
+        let id = session.connection.id
+        if !keepsCopies {
+            if RemoteFileCache.shared.release(connectionID: id) {
+                watcher.forget(connectionID: id)
+            } else if let heir = RemoteSessionRegistry.shared.sessions.first(where: {
+                $0 !== session && $0.connection.id == id
+            }) {
+                watcher.handOver(from: session, to: heir)
+            }
+        }
         session.disconnect()
-        // Скачанные ради просмотра копии уходят вместе с последней панелью, которая
-        // смотрела в это хранилище: чужие файлы на диске после отключения не нужны.
-        RemoteFileCache.shared.release(connectionID: session.connection.id)
+    }
+
+    private func finishExitRemote(_ session: RemoteSession, keepsCopies: Bool = false) {
+        if leavingRemoteSessionID == session.id { leavingRemoteSessionID = nil }
+        Self.letGo(of: session, watcher: editWatcher, keepsCopies: keepsCopies)
         // Пока правки отправлялись, панель могла войти в другое хранилище — его не трогать.
         guard remoteSession === session else { return }
         stopRemoteActivity()

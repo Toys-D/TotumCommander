@@ -3,6 +3,7 @@ import Darwin
 import FCXLBridgeObjC
 import Foundation
 import OSLog
+import UniformTypeIdentifiers
 
 /// TEMPORARY copy/conflict probe — file log (NSLog is invisible under `open`).
 ///
@@ -29,6 +30,54 @@ enum ConflictResolution {
     case copy
     case skip
     case cancel
+}
+
+/// Ответы человека на «имя занято» за одну операцию: помнит сказанное «…все».
+///
+/// «Заменить все» сказано про файлы. Пара «файл и папка» под него не попадает: замена стёрла бы
+/// папку со всем содержимым, мимо Корзины. Про неё спрашивают отдельно, и заменить не дают —
+/// то же правило, что у переименования.
+final class ConflictAnswers: @unchecked Sendable {
+    typealias Ask = (_ source: String, _ destination: String) -> (resolution: ConflictResolution, applyToAll: Bool)
+
+    private let preset: ((String) -> ConflictResolution)?
+    private let ask: Ask
+    private let lock = NSLock()
+    private var forAll: ConflictResolution?
+
+    /// - Parameter preset: готовый ответ вызывающего — тогда человека не спрашивают.
+    init(preset: ((String) -> ConflictResolution)? = nil, ask: @escaping Ask) {
+        self.preset = preset
+        self.ask = ask
+    }
+
+    /// Зовётся и с главного потока (верхний уровень), и с фонового (слияние папок): окно
+    /// показывается на главном. Переход — блоком runloop, а не DispatchQueue.main.sync:
+    /// главная очередь остаётся свободной, и окно открывается с анимацией (FCXLDialogKit).
+    func resolve(source: String, destination: String) -> ConflictResolution {
+        let replaceable = Self.canReplace(source, destination)
+        if let remembered = lock.withLock({ forAll }), replaceable || remembered != .replace {
+            return remembered
+        }
+        if let preset {
+            return DialogService.blockingDialogOnMain { preset(destination) }
+        }
+        let decision = DialogService.blockingDialogOnMain { self.ask(source, destination) }
+        if !replaceable, decision.resolution == .replace { return .copy }
+        if decision.applyToAll { lock.withLock { forAll = decision.resolution } }
+        return decision.resolution
+    }
+
+    /// Заменить можно только файл файлом: с папкой (и пакетом вроде .app) с любой стороны
+    /// «заменить» значило бы стереть её целиком. Ссылка на папку — сама не папка.
+    static func canReplace(_ source: String, _ destination: String) -> Bool {
+        func isFolder(_ path: String) -> Bool {
+            var info = stat()
+            return lstat(DarwinFileOperations.existingPathForm(path).path, &info) == 0
+                && (info.st_mode & S_IFMT) == S_IFDIR
+        }
+        return !isFolder(source) && !isFolder(destination)
+    }
 }
 
 enum ArchiveFormat: String, CaseIterable, Identifiable {
@@ -164,6 +213,33 @@ final class FileOperationsService {
         category: "FileOperations"
     )
     private let bridgeService: CoreBridgeService
+    /// Чем спрашивают про занятое имя при копировании и переносе. Подменяется в тестах.
+    var askFileConflict: ConflictAnswers.Ask = { source, destination in
+        MainActor.assumeIsolated {
+            DialogService.shared.showFileConflict(
+                sourcePath: source, destinationPath: destination,
+                allowReplace: ConflictAnswers.canReplace(source, destination))
+        }
+    }
+    /// Чем спрашивают про имя, занятое в архиве. Подменяется в тестах.
+    var askArchiveConflict: @MainActor (_ name: String, _ canReplace: Bool) async -> ConflictDialogChoice? = { name, canReplace in
+        await fcxlPresentModalAsync {
+            DialogService.shared.showArchiveConflictDialog(fileName: name, canReplace: canReplace)
+        }
+    }
+    /// Чем спрашивают перед удалением насовсем. Подменяется в тестах.
+    var askToErase: @MainActor (_ items: [FileItem], _ fate: DeletionFate) async -> Bool = { items, fate in
+        await fcxlPresentModalAsync { DialogService.shared.confirmDeletion(items: items, fate: fate) }
+    }
+    /// Присмотр за копиями из архива, открытыми в других программах, и сам их запуск.
+    /// Подменяются в тестах.
+    @MainActor lazy var editWatcher = RemoteEditWatcher.shared
+    var launchCopy: @MainActor (URL) -> Void = { url in
+        ExternalOpenService.open(url) { error in
+            guard error != nil else { return }
+            DialogService.shared.showError(title: L("error.openFile"), message: L("error.openExtracted"))
+        }
+    }
     var viewerOpenHandler: ((FileItem) -> Void)?
     private var archivePreviewTemporaryDirectories: [String] = []
     /// The single temp dir for the CURRENT F3/Space preview — kept to exactly one so arrowing
@@ -461,8 +537,7 @@ final class FileOperationsService {
         let ntfsInfo = try preflightCheck(items: items, destinationPath: destinationPath, requireWriteAccess: false)
         // Из облака: спящую программу облака разбудить, а если её нет — сразу сказать.
         try await CloudAppStatus.prepareForTransfer(items.map(\.path))
-        let conflictLock = NSLock()
-        var applyToAllResolution: ConflictResolution?
+        let answers = ConflictAnswers(preset: onConflict, ask: askFileConflict)
         try await transferItems(
             title: L("progress.copying"),
             items,
@@ -475,32 +550,7 @@ final class FileOperationsService {
             ntfsInfo: ntfsInfo,
             onProgress: onProgress,
             shouldCancel: shouldCancel
-        ) { sourcePath, destination in
-            // May be called from the main thread (top-level conflicts) OR a background
-            // thread (folder-merge expansion). A remembered "apply to all" answer returns
-            // instantly without touching the UI; a fresh conflict must show its modal
-            // dialog on the main thread, so hop there when called from the background.
-            conflictLock.lock()
-            if let remembered = applyToAllResolution {
-                conflictLock.unlock()
-                return remembered
-            }
-            conflictLock.unlock()
-            if let onConflict {
-                return DialogService.blockingDialogOnMain { onConflict(destination) }
-            }
-            // Runloop-callout hop (not DispatchQueue.main.sync): keeps the main queue
-            // free so the conflict dialog's open animation can run (FCXLDialogKit).
-            let decision = DialogService.blockingDialogOnMain {
-                DialogService.shared.showFileConflict(sourcePath: sourcePath, destinationPath: destination)
-            }
-            if decision.applyToAll {
-                conflictLock.lock()
-                applyToAllResolution = decision.resolution
-                conflictLock.unlock()
-            }
-            return decision.resolution
-        }
+        ) { answers.resolve(source: $0, destination: $1) }
     }
 
     @MainActor
@@ -517,8 +567,7 @@ final class FileOperationsService {
         let ntfsInfo = try preflightCheck(items: items, destinationPath: destinationPath, requireWriteAccess: true)
         // Из облака: спящую программу облака разбудить, а если её нет — сразу сказать.
         try await CloudAppStatus.prepareForTransfer(items.map(\.path))
-        let conflictLock = NSLock()
-        var applyToAllResolution: ConflictResolution?
+        let answers = ConflictAnswers(preset: onConflict, ask: askFileConflict)
         try await transferItems(
             title: L("progress.moving"),
             items,
@@ -531,29 +580,7 @@ final class FileOperationsService {
             ntfsInfo: ntfsInfo,
             onProgress: onProgress,
             shouldCancel: shouldCancel
-        ) { sourcePath, destination in
-            // May run on a background thread (folder-merge expansion) — see copyItems.
-            conflictLock.lock()
-            if let remembered = applyToAllResolution {
-                conflictLock.unlock()
-                return remembered
-            }
-            conflictLock.unlock()
-            if let onConflict {
-                return DialogService.blockingDialogOnMain { onConflict(destination) }
-            }
-            // Runloop-callout hop (not DispatchQueue.main.sync): keeps the main queue
-            // free so the conflict dialog's open animation can run (FCXLDialogKit).
-            let decision = DialogService.blockingDialogOnMain {
-                DialogService.shared.showFileConflict(sourcePath: sourcePath, destinationPath: destination)
-            }
-            if decision.applyToAll {
-                conflictLock.lock()
-                applyToAllResolution = decision.resolution
-                conflictLock.unlock()
-            }
-            return decision.resolution
-        }
+        ) { answers.resolve(source: $0, destination: $1) }
     }
 
     /// Run an archive operation, asking for the password when the archive turns out to want
@@ -626,9 +653,10 @@ final class FileOperationsService {
         )
         defer { progressController.close() }
 
-        var applyToAllResolution: ConflictResolution?
+        let answers = ConflictAnswers(preset: onConflict, ask: askFileConflict)
         var bytesDone: Int64 = 0
         var filesDone = 0
+        let claimed = ClaimedNames(inFolder: destinationPath, names: items.map(\.name))
 
         for item in items {
             if shouldCancel?() == true || progressController.isCancelled {
@@ -637,30 +665,21 @@ final class FileOperationsService {
 
             var destination = (destinationPath as NSString).appendingPathComponent(item.name)
             var replacing = false
-            if FileManager.default.fileExists(atPath: destination) {
-                let decision: (resolution: ConflictResolution, applyToAll: Bool)
-                if let applyToAllResolution {
-                    decision = (applyToAllResolution, true)
-                } else if let onConflict {
-                    decision = (onConflict(destination), false)
-                } else {
-                    decision = DialogService.shared.showFileConflict(
-                        sourcePath: "\(archivePath)::/\(item.path)",
-                        destinationPath: destination
-                    )
-                    if decision.applyToAll {
-                        applyToAllResolution = decision.resolution
-                    }
-                }
-
-                switch decision.resolution {
-                case .replace:
+            let there = DarwinFileOperations.existingPathForm(destination)
+            if claimed.isClaimed(destination) {
+                // The name went to another entry of this same operation.
+                destination = uniqueCopyPath(from: destination, avoiding: claimed, isFolder: item.isDirectory)
+            } else if !item.isDirectory, there.exists {
+                // О файле спрашивают до извлечения — пропущенный незачем и доставать. Папка спросит
+                // о каждом совпавшем файле сама, когда будет сливаться с той, что на диске.
+                switch answers.resolve(source: "\(archivePath)::/\(item.path)", destination: there.path) {
+                case .replace where !there.isDir:
                     // Nothing is removed here: the old object gives way only once the entry
                     // has been extracted whole (see the install below). An entry that fails to
                     // extract must not cost the user the file it was meant to replace.
                     replacing = true
-                case .copy:
-                    destination = uniqueCopyPath(from: destination)
+                case .replace, .copy:
+                    destination = uniqueCopyPath(from: destination, avoiding: claimed)
                 case .skip:
                     filesDone += 1
                     let filesProgress = Double(filesDone) / Double(totalFiles)
@@ -678,6 +697,8 @@ final class FileOperationsService {
                     throw userCancelledError()
                 }
             }
+
+            claimed.claim(destination)
 
             let temporaryBase = (NSTemporaryDirectory() as NSString).appendingPathComponent("fcxl_temp")
             let temporaryRoot = (temporaryBase as NSString).appendingPathComponent(UUID().uuidString)
@@ -718,19 +739,13 @@ final class FileOperationsService {
             let extractedPath = (temporaryRoot as NSString).appendingPathComponent(item.path)
             // Measured now: a replace moves the extracted copy away into the destination.
             let extractedSize = fileSize(atPath: extractedPath)
-            try runBlockingOperation(progressController: progressController) { [replacing] in
-                if replacing {
-                    try DarwinFileOperations.replace(
-                        from: extractedPath, to: destination, move: true,
-                        shouldCancel: { progressController.isCancelled })
-                } else {
-                    // The extracted copy is temporary: it is moved, the way every other copy
-                    // and move goes — with cancel in the middle of a big file, and a half-made
-                    // copy on another volume cleaned away on failure.
-                    try DarwinFileOperations.move(
-                        from: extractedPath, to: destination,
-                        shouldCancel: { progressController.isCancelled || shouldCancel?() == true })
-                }
+            let plan = item.isDirectory
+                ? try planInstall(extractedPath, at: destination, avoiding: claimed, answers: answers)
+                : ExtractedPlan(moves: [.init(from: extractedPath, to: destination, replace: replacing)])
+            try runBlockingOperation(progressController: progressController) {
+                try Self.install(plan, shouldCancel: {
+                    progressController.isCancelled || shouldCancel?() == true
+                })
             } onPulse: { pulse in
                 if shouldCancel?() == true || progressController.isCancelled {
                     return
@@ -767,7 +782,8 @@ final class FileOperationsService {
                 filesTotal: totalFiles
             )
             onProgress?(progress, L("progress.copied", item.name))
-            extractedItems.append(item)
+            // Пропущенное внутри папки осталось только в архиве: перенос не должен стереть его там.
+            if plan.isWhole { extractedItems.append(item) }
         }
 
         progressController.update(
@@ -779,6 +795,70 @@ final class FileOperationsService {
             filesTotal: totalFiles
         )
         return extractedItems
+    }
+
+    /// Что и куда переставить, чтобы вынутое из архива легло на место.
+    private struct ExtractedPlan {
+        struct Move {
+            let from: String
+            let to: String
+            let replace: Bool
+        }
+        var moves: [Move] = []
+        /// false — что-то внутри человек просил пропустить.
+        var isWhole = true
+    }
+
+    /// Папка из архива на месте папки сливается с ней, как при обычном копировании: о каждом
+    /// совпавшем файле спрашивают отдельно, а чего в архиве нет, то остаётся. Раньше «Заменить»
+    /// ставило папку из архива вместо прежней — со всем, что в прежней было.
+    ///
+    /// Здесь только вопросы: на диске ничего не меняется, пока на них не ответили.
+    private func planInstall(_ extracted: String, at destination: String,
+                             avoiding claimed: ClaimedNames, answers: ConflictAnswers) throws -> ExtractedPlan {
+        let there = DarwinFileOperations.existingPathForm(destination)
+        guard there.exists else {
+            return ExtractedPlan(moves: [.init(from: extracted, to: destination, replace: false)])
+        }
+        let isFolder = DarwinFileOperations.rawStat(extracted).isDir
+        if isFolder && there.isDir {
+            var plan = ExtractedPlan()
+            for name in try FileManager.default.contentsOfDirectory(atPath: extracted).sorted() {
+                let inside = try planInstall((extracted as NSString).appendingPathComponent(name),
+                                             at: (there.path as NSString).appendingPathComponent(name),
+                                             avoiding: claimed, answers: answers)
+                plan.moves += inside.moves
+                plan.isWhole = plan.isWhole && inside.isWhole
+            }
+            return plan
+        }
+        switch answers.resolve(source: extracted, destination: there.path) {
+        case .replace where !isFolder && !there.isDir:
+            return ExtractedPlan(moves: [.init(from: extracted, to: there.path, replace: true)])
+        case .replace, .copy:
+            let numbered = uniqueCopyPath(from: destination, avoiding: claimed, isFolder: isFolder)
+            claimed.claim(numbered)
+            return ExtractedPlan(moves: [.init(from: extracted, to: numbered, replace: false)])
+        case .skip:
+            return ExtractedPlan(isWhole: false)
+        case .cancel:
+            throw userCancelledError()
+        }
+    }
+
+    /// The extracted copies are temporary: they are moved, the way every other copy and move goes —
+    /// with cancel in the middle of a big file, and a half-made copy on another volume cleaned away
+    /// on failure.
+    private static func install(_ plan: ExtractedPlan, shouldCancel: @escaping () -> Bool) throws {
+        for move in plan.moves {
+            if shouldCancel() { throw CocoaError(.userCancelled) }
+            if move.replace {
+                try DarwinFileOperations.replace(from: move.from, to: move.to, move: true,
+                                                 shouldCancel: shouldCancel)
+            } else {
+                try DarwinFileOperations.move(from: move.from, to: move.to, shouldCancel: shouldCancel)
+            }
+        }
     }
 
     @MainActor
@@ -796,15 +876,62 @@ final class FileOperationsService {
         )
     }
 
+    /// Какие имена в архиве уже заняты — так, как их сравнивает диск Mac: «Report.txt» и
+    /// «report.txt», «ё» одним знаком и двумя — одно имя. Движок кладёт новое на место такого
+    /// же, а в tar и 7z оно стирает прежнее ещё во временной папке, поэтому спросить о замене
+    /// надо и тогда, когда имена различаются только регистром. Папка занята и тем, что в ней
+    /// лежит: своей записи в архиве у неё может не быть.
+    struct ArchiveNameCheck {
+        enum Occupant { case file, folder }
+
+        private var present: [String: Occupant] = [:]
+        private var accepted: Set<String> = []
+
+        init(entries: [ArchiveListEntry]) {
+            for entry in entries {
+                var path = Self.key(entry.path)
+                guard !path.isEmpty else { continue }
+                if entry.isDirectory {
+                    present[path] = .folder
+                } else if present[path] == nil {
+                    present[path] = .file
+                }
+                while true {
+                    path = (path as NSString).deletingLastPathComponent
+                    // Папка уже записана — значит, и всё, что над ней.
+                    guard !path.isEmpty, present.updateValue(.folder, forKey: path) != .folder else { break }
+                }
+            }
+        }
+
+        /// Чем занято имя в архиве. Nil — свободно или уже отдано файлу этой же операции.
+        func occupant(of entryPath: String) -> Occupant? {
+            let key = Self.key(entryPath)
+            return accepted.contains(key) ? nil : present[key]
+        }
+
+        mutating func accept(_ entryPath: String) { accepted.insert(Self.key(entryPath)) }
+
+        static func sameName(_ first: String, _ second: String) -> Bool { key(first) == key(second) }
+
+        private static func key(_ path: String) -> String {
+            FileOperationsService.normalizedArchiveEntryPath(path).folding(options: .caseInsensitive, locale: nil)
+        }
+    }
+
+    /// - Parameter removingSources: перенос — то, что легло в архив, уходит потом в Корзину. Только
+    ///   оно: пропущенное при вопросе о замене осталось бы нигде.
     @MainActor
     func addItemsToArchive(_ items: [FileItem],
                            archivePath: String,
                            destinationRelativePath: String,
                            replaceExistingSilently: Bool = false,
+                           removingSources: Bool = false,
                            queueService: OperationQueueService? = nil,
                            onCompletion: (() -> Void)? = nil) async throws {
         guard !items.isEmpty else { return }
         try ensureArchiveIsEditable(archivePath)
+        if removingSources { try refuseArchive(archivePath, insideAnyOf: items) }
 
         // `replaceExistingSilently` is the editor write-back path: the user already confirmed
         // "update archive?", so don't ask again about rebuild or per-file replacement.
@@ -822,43 +949,75 @@ final class FileOperationsService {
         // BEFORE the progress window goes up. In this async context the modal must go through
         // fcxlPresentModalAsync, or its buttons never receive input (parked main queue).
         let basePathForCheck = normalizeArchiveEntryPath(destinationRelativePath)
-        let existingEntries = Set(
-            ((try? bridgeService.listArchiveEntries(archivePath: archivePath)) ?? [])
-                .map { normalizeArchiveEntryPath($0.path) }
-        )
+        var names = ArchiveNameCheck(
+            entries: (try? bridgeService.listArchiveEntries(archivePath: archivePath)) ?? [])
         var itemsToAdd: [FileItem] = []
         var blanketChoice: ConflictDialogChoice?
         for item in items {
             let entryName = basePathForCheck.isEmpty
                 ? item.name
                 : (basePathForCheck as NSString).appendingPathComponent(item.name)
-            guard existingEntries.contains(normalizeArchiveEntryPath(entryName)) else {
+            // A namesake added in this same run replaces nothing: the engine gives it a number.
+            guard let occupant = names.occupant(of: entryName) else {
                 itemsToAdd.append(item)
+                names.accept(entryName)
                 continue
             }
             if replaceExistingSilently {
                 itemsToAdd.append(item)   // caller already confirmed the replacement
+                names.accept(entryName)
                 continue
             }
+            // Файл на место папки не ставят и папку на место файла тоже. «Заменить все» сказано
+            // про файлы, и на такую пару не действует.
+            let canReplace = item.isDirectory == (occupant == .folder)
             let choice: ConflictDialogChoice
-            if let blanket = blanketChoice {
+            if let blanket = blanketChoice, canReplace || blanket == .skipAll {
                 choice = blanket
             } else {
-                let itemName = item.name
-                guard let answer = await fcxlPresentModalAsync({
-                    DialogService.shared.showArchiveConflictDialog(fileName: itemName)
-                }) else {
+                guard let answer = await askArchiveConflict(item.name, canReplace) else {
                     throw userCancelledError()
                 }
                 choice = answer
-                if answer == .replaceAll || answer == .skipAll { blanketChoice = answer }
+                if answer == .skipAll || (answer == .replaceAll && canReplace) { blanketChoice = answer }
             }
             switch choice {
-            case .replace, .replaceAll: itemsToAdd.append(item)
-            case .skip, .skipAll, .createCopy: break   // dropped from the list below
+            case .replace where canReplace, .replaceAll where canReplace:
+                itemsToAdd.append(item)
+                names.accept(entryName)
+            case .replace, .replaceAll, .skip, .skipAll, .createCopy: break   // dropped from the list below
             }
         }
         guard !itemsToAdd.isEmpty else { return }
+
+        try await CloudAppStatus.prepareForTransfer(itemsToAdd.map(\.path))
+        let sources = removingSources ? await PackedSources.taken(itemsToAdd, includeSubfolders: true) : nil
+        while true {
+            do {
+                let sentToQueue = try await runAdding(
+                    itemsToAdd, archivePath: archivePath, basePath: basePathForCheck, sources: sources,
+                    queueService: queueService, onCompletion: onCompletion)
+                if sentToQueue { return }   // дальше — и исходники, и onCompletion — за очередью
+                break
+            } catch where ArchivePasswords.isPasswordFailureWhenAdding(error) {
+                // Архив под паролем: добавить открытым значило бы выложить наружу то, что в нём прятали.
+                ArchivePasswords.forget(for: archivePath)
+                guard let entered = await fcxlPresentModalAsync({
+                    ArchivePasswords.ask(archiveName: (archivePath as NSString).lastPathComponent)
+                }) else { throw userCancelledError() }
+                ArchivePasswords.remember(entered, for: archivePath)
+            }
+        }
+        if let sources { try await removePackedSources(sources) }
+        onCompletion?()
+    }
+
+    /// Само добавление: окно хода, кнопка «В очередь» и движок.
+    /// - Returns: true — операция ушла в очередь, и заканчивает её она.
+    @MainActor
+    private func runAdding(_ items: [FileItem], archivePath: String, basePath: String,
+                           sources: PackedSources?, queueService: OperationQueueService?,
+                           onCompletion: (() -> Void)?) async throws -> Bool {
 
         let progressController = DialogService.shared.showProgress(
             title: L("archive.progress.adding"),
@@ -878,18 +1037,19 @@ final class FileOperationsService {
             filesTotal: max(items.count, 1)
         )
 
-        let sourcePaths = itemsToAdd.map(\.path)   // conflicts already resolved above
-        let normalizedBasePath = normalizeArchiveEntryPath(destinationRelativePath)
+        let sourcePaths = items.map(\.path)
 
         // Строка очереди, в которую операция уйдёт по кнопке «В очередь»: итог — ей и только ей.
         let adopted = AdoptedQueueOperation()
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
             let resumeOnce = ContinuationResumeOnce(continuation)
 
             if let queueService {
                 progressController.onSendToQueue = {
-                    let params = ArchiveOperationParams(archivePath: archivePath)
+                    let params = ArchiveOperationParams(archivePath: archivePath,
+                                                        deleteSourcesAfterPack: sources != nil,
+                                                        packedSources: sources)
                     let (opID, queueReporter) = queueService.adoptRunningOperation(
                         kind: .pack,
                         items: items,
@@ -905,7 +1065,7 @@ final class FileOperationsService {
                     )
                     adopted.id = opID
                     swappable.swap(to: queueReporter)
-                    resumeOnce.resume(returning: ())
+                    resumeOnce.resume(returning: true)
                     return true
                 }
                 progressController.showSendToQueueButton()
@@ -916,17 +1076,14 @@ final class FileOperationsService {
                     try self.bridgeService.addFilesToArchive(
                         archivePath: archivePath,
                         filePaths: sourcePaths,
-                        basePath: normalizedBasePath,
+                        basePath: basePath,
                         progress: self.makeArchiveProgressHandler(progressController: swappable)
                     )
 
                     DispatchQueue.main.async {
                         // Ушедшую в очередь закрывает её строка — она же вызовет onCompletion.
-                        if !adopted.finish(in: queueService) {
-                            progressController.close()
-                            onCompletion?()
-                        }
-                        resumeOnce.resume(returning: ())
+                        if !adopted.finish(in: queueService) { progressController.close() }
+                        resumeOnce.resume(returning: false)
                     }
                 } catch {
                     DispatchQueue.main.async {
@@ -970,12 +1127,7 @@ final class FileOperationsService {
         guard !items.isEmpty else { return }
         try ensureArchiveIsEditable(archivePath)
 
-        // Runs inside a Task (parked main queue) → enter the FCXLDialog via the async
-        // runloop bridge so its buttons work.
-        let confirmed = await fcxlPresentModalAsync {
-            DialogService.shared.showDeleteConfirmation(items: items)
-        }
-        guard confirmed else { return }
+        guard await askToErase(items, .archive) else { return }
 
         if archiveMutationMode(for: archivePath) == .rebuild {
             guard await confirmArchiveRebuild(
@@ -1088,7 +1240,11 @@ final class FileOperationsService {
 
         let existingEntries = try bridgeService.listArchiveEntries(archivePath: archivePath)
         let normalizedNew = normalizeArchiveEntryPath(newEntryPath)
-        if existingEntries.contains(where: { normalizeArchiveEntryPath($0.path) == normalizedNew }) {
+        // Имя занято и тогда, когда отличается только регистром, — на диске Mac это одно имя.
+        // Сменить регистр у самого файла можно.
+        if existingEntries.contains(where: { normalizeArchiveEntryPath($0.path) == normalizedNew })
+            || (!ArchiveNameCheck.sameName(oldEntryPath, newEntryPath)
+                && ArchiveNameCheck(entries: existingEntries).occupant(of: newEntryPath) != nil) {
             throw NSError(
                 domain: NSCocoaErrorDomain,
                 code: NSFileWriteFileExistsError,
@@ -1182,20 +1338,39 @@ final class FileOperationsService {
     }
 
     /// Handles items sitting on a read-only NTFS volume, where macOS offers no Trash: deletion
-    /// there is permanent by nature and goes through libntfs-3g. Returns true when the items were
-    /// on NTFS and the work (or the user's refusal) already happened.
+    /// there is permanent by nature and goes through libntfs-3g.
+    /// - Returns: остальное — то, что лежит на других дисках и ещё не удалено.
     @MainActor
-    private func deleteViaNTFSIfNeeded(_ items: [FileItem]) async throws -> Bool {
-        guard let firstPath = items.first?.path,
-              let vol = volumeInfo(for: firstPath),
-              vol.fsType.lowercased() == "ntfs" && vol.isReadOnly else { return false }
+    private func deleteViaNTFS(_ items: [FileItem]) async throws -> [FileItem] {
+        // Том спрашивают у НАСТОЯЩЕЙ папки файла: сам он может быть ссылкой на другой диск, а путь к
+        // нему — идти через ссылку, и тогда отрезать от пути точку подключения нельзя.
+        var onNTFS: [String: (volume: VolumeInfo, paths: [String])] = [:]
+        var taken: Set<String> = []
+        for (folder, inside) in Dictionary(grouping: items, by: { ($0.path as NSString).deletingLastPathComponent }) {
+            guard let volume = volumeInfo(for: folder), volume.isReadOnly, volume.fsType.lowercased() == "ntfs",
+                  let pointer = realpath(folder, nil) else { continue }
+            defer { free(pointer) }
+            let real = String(cString: pointer)
+            guard real == volume.mountPoint || real.hasPrefix(volume.mountPoint + "/") else { continue }
+            let inVolume = String(real.dropFirst(volume.mountPoint.count)) + "/"
+            onNTFS[volume.mountPoint, default: (volume, [])].paths += inside.map {
+                inVolume + ($0.path as NSString).lastPathComponent
+            }
+            taken.formUnion(inside.map(\.path))
+        }
+        for (volume, paths) in onNTFS.values { try await deleteViaNTFS(paths, on: volume) }
+        return items.filter { !taken.contains($0.path) }
+    }
+
+    /// - Parameter paths: пути от корня тома.
+    @MainActor
+    private func deleteViaNTFS(_ paths: [String], on vol: VolumeInfo) async throws {
         let decision = handleNTFSReadOnly(vol)
         switch decision {
         case .cancelled:
             throw userCancelledError()
         case .useLibntfs(let devicePath, let mountPoint):
-            let restorePath = (firstPath as NSString).deletingLastPathComponent
-            FileOperationsService.ntfsRestorePath = restorePath
+            FileOperationsService.ntfsRestorePath = mountPoint + (paths[0] as NSString).deletingLastPathComponent
             FileOperationsService.ntfsWritingVolumes.insert(mountPoint)
 
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
@@ -1209,15 +1384,7 @@ final class FileOperationsService {
                                 FileOperationsService.ntfsWritingVolumes.remove(mountPoint)
                             }
                         }
-                        for item in items {
-                            let relPath: String
-                            if item.path.count > mountPoint.count {
-                                relPath = String(item.path[item.path.index(item.path.startIndex, offsetBy: mountPoint.count)...])
-                            } else {
-                                continue
-                            }
-                            try bridge.remove(atPath: relPath)
-                        }
+                        for path in paths { try bridge.remove(atPath: path) }
                         continuation.resume()
                     } catch {
                         DispatchQueue.main.async {
@@ -1227,7 +1394,6 @@ final class FileOperationsService {
                     }
                 }
             }
-            return true
         }
     }
 
@@ -1240,7 +1406,10 @@ final class FileOperationsService {
     @MainActor
     func deleteItemsPermanently(_ items: [FileItem]) async throws {
         guard !items.isEmpty else { return }
-        if try await deleteViaNTFSIfNeeded(items) { return }
+        let paths = items.map(\.path)
+        defer { VaultService.forgetPasswordsOfErased(paths) }
+        let items = try await deleteViaNTFS(items)
+        guard !items.isEmpty else { return }
 
         _ = try preflightCheck(items: items, destinationPath: nil, requireWriteAccess: true)
 
@@ -1364,26 +1533,21 @@ final class FileOperationsService {
         try TrashService.removeLeftovers()
     }
 
+    /// - Parameter eraseAgreed: человек уже согласился стереть то, чему корзины не нашлось.
     @MainActor
-    func trashItems(_ items: [FileItem]) async throws {
+    func trashItems(_ items: [FileItem], eraseAgreed: Bool = false) async throws {
         guard !items.isEmpty else { return }
 
-        // NTFS has no Trash at all, so both delete flavours land on the same libntfs path.
-        if try await deleteViaNTFSIfNeeded(items) { return }
-
-        // Том без корзины (сетевая папка). Система на «в корзину» показала бы здесь своё окно
-        // «удалить сразу?»; вопрос задаёт программа, своим окном, и стирает сама. Основная
-        // дорога (F8 в панели) спрашивает заранее и сюда с такими файлами не приходит — это
-        // для остальных: удаление из поиска, исходники после упаковки и переноса, отмена.
+        // Том без корзины (сетевая папка, NTFS). Система на «в корзину» показала бы здесь своё окно
+        // «удалить сразу?»; вопрос задаёт программа, своим окном, и стирает сама. F8 в панели и
+        // поиск спрашивают заранее; здесь вопрос для остальных: исходники после упаковки и
+        // переноса, отмена, правила.
         let split = TrashAvailability.split(items)
         if !split.toErase.isEmpty {
-            let erase = split.toErase
-            let bytes = erase.reduce(Int64(0)) { $0 + Int64($1.size) }
-            let agreed = await fcxlPresentModalAsync {
-                DialogService.shared.showPermanentDeleteConfirmation(items: erase, totalBytes: bytes, noTrash: true)
+            if !eraseAgreed {
+                guard await askToErase(split.toErase, .noTrash) else { throw CancellationError() }
             }
-            guard agreed else { throw CancellationError() }
-            try await deleteItemsPermanently(erase)
+            try await deleteItemsPermanently(split.toErase)
             guard !split.toTrash.isEmpty else { return }
             try await trashItems(split.toTrash)
             return
@@ -1625,6 +1789,56 @@ final class FileOperationsService {
         }
     }
 
+    /// То же на сервере: новое имя сверяется со свежим списком папки — сам сервер занятое имя
+    /// чаще всего затирает молча.
+    @MainActor
+    func renameItem(_ item: FileItem, to newName: String, on session: RemoteSession,
+                    ask: (_ occupied: FileItem, _ copyName: String, _ canReplace: Bool) -> ConflictResolution)
+        async throws -> String? {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != item.name else { return nil }
+        guard !name.contains("/") else {
+            throw NSError(domain: "FileOperationsService", code: NSFileWriteInvalidFileNameError,
+                          userInfo: [NSLocalizedDescriptionKey: L("rename.slashError")])
+        }
+        let server = session.fileSystem
+        let folder = server.parentPath(for: item.path)
+        // Сам файл не в счёт: «hair.svg» → «Hair.svg» — не конфликт.
+        let others = try await server.listDirectory(at: folder).filter { $0.name != ".." && $0.name != item.name }
+        // Регистр букв наверняка различает только S3; где неизвестно, лучше спросить.
+        let names = ClaimedNames(caseSensitive: session.connection.proto == .s3)
+        names.notePresent(others.map(\.name))
+        guard let occupied = others.first(where: { $0.name == name })
+                ?? names.presentForm(of: name).flatMap({ form in others.first { $0.name == form } }) else {
+            try await server.rename(at: item.path, to: name)
+            return name
+        }
+        let parts = ClaimedNames.parts(of: name)
+        let copyName = names.numbered(name, isTaken: names.isPresent) {
+            parts.ext.isEmpty ? "\(parts.base) (\($0))" : "\(parts.base) (\($0)).\(parts.ext)"
+        }
+        let canReplace = !item.isDirectory && !occupied.isDirectory
+        switch ask(occupied, copyName, canReplace) {
+        case .replace where canReplace:
+            // Прежний сначала отходит в сторону: откажет сервер на втором шаге — вернётся под
+            // своё имя.
+            let aside = DarwinFileOperations.stagingPrefix + UUID().uuidString.prefix(8)
+            let asidePath = (folder as NSString).appendingPathComponent(aside)
+            try await server.rename(at: occupied.path, to: aside)
+            do { try await server.rename(at: item.path, to: name) } catch {
+                try? await server.rename(at: asidePath, to: occupied.name)
+                throw error
+            }
+            try await server.deleteItem(at: asidePath, isDirectory: false)
+            return name
+        case .copy:
+            try await server.rename(at: item.path, to: copyName)
+            return copyName
+        case .replace, .skip, .cancel:
+            return nil
+        }
+    }
+
     /// Что занимает новое имя — путь к ДРУГОМУ файлу или папке; nil — имя свободно. Сам
     /// переименовываемый не в счёт: на обычном диске Mac имя ищется без учёта регистра и формы
     /// Unicode, и по «Hair.svg» находился сам «hair.svg» — смена одного регистра отвергалась
@@ -1779,30 +1993,53 @@ final class FileOperationsService {
         }
     }
 
+    /// Открыть документ из архива в его программе. Она получает временную копию, и та живёт до
+    /// выхода из Totum: документ может остаться открытым, когда из архива уже ушли. Сохранённые в
+    /// ней правки присмотр предложит записать обратно.
+    /// - Parameter readOnly: записать в этот архив нечем (он сам лежит в другом архиве).
     @MainActor
-    func openExtractedArchiveEntry(at archivePath: String, entryPath: String) throws -> String {
-        try askingArchivePassword(archivePath: archivePath) {
-            try openExtractedArchiveEntryOnce(at: archivePath, entryPath: entryPath)
+    @discardableResult
+    func openExtractedArchiveEntry(at archivePath: String, entryPath: String, readOnly: Bool = false) throws -> String {
+        let entry = normalizeArchiveEntryPath(entryPath)
+        let copy: String
+        if let opened = editWatcher.copy(ofEntry: entry, in: archivePath) {
+            copy = opened
+        } else {
+            copy = try askingArchivePassword(archivePath: archivePath) {
+                try extractArchiveEntryToTemp(archivePath: archivePath, entryPath: entry)
+            }
+            archivePreviewDirectoriesLock.lock()
+            // Папка копии заведена последней, но параллельно могли завести и другую.
+            if let index = archivePreviewTemporaryDirectories.lastIndex(where: { copy.hasPrefix($0 + "/") }) {
+                Self.openedCopiesDirectories.append(archivePreviewTemporaryDirectories.remove(at: index))
+            }
+            archivePreviewDirectoriesLock.unlock()
+            if readOnly { try? FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: copy) }
         }
-    }
-
-    @MainActor
-    private func openExtractedArchiveEntryOnce(at archivePath: String, entryPath: String) throws -> String {
-        let extractedFilePath = try extractArchiveEntryToTemp(
-            archivePath: archivePath, entryPath: entryPath)
-        let extractedURL = URL(fileURLWithPath: extractedFilePath)
+        editWatcher.watch(localPath: copy, archive: archivePath, entry: entry) { [weak self] edited in
+            guard !readOnly else {
+                throw NSError(domain: "FileOperationsService", code: NSFileWriteNoPermissionError,
+                              userInfo: [NSLocalizedDescriptionKey: L("archive.nested.readOnly")])
+            }
+            guard let self, DarwinFileOperations.rawStat(archivePath).exists else {
+                throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: archivePath])
+            }
+            try await updateArchiveEntry(editedFilePath: edited, archivePath: archivePath, entryPath: entry)
+        }
         // The launch is asynchronous (the cooperative-activation handshake needs the completion
         // handler), so a failure cannot be thrown from here — it is reported the same way every
-        // other open failure is. The temp dir stays registered either way and is cleaned up when
-        // the user leaves the archive.
-        ExternalOpenService.open(extractedURL) { error in
-            guard error != nil else { return }
-            DialogService.shared.showError(
-                title: L("error.openFile"),
-                message: L("error.openExtracted")
-            )
-        }
-        return (extractedFilePath as NSString).deletingLastPathComponent
+        // other open failure is.
+        launchCopy(URL(fileURLWithPath: copy))
+        return copy
+    }
+
+    /// Папки копий, отданных другим программам. Убираются при выходе из программы.
+    @MainActor private static var openedCopiesDirectories: [String] = []
+
+    @MainActor
+    static func cleanupOpenedCopies() {
+        openedCopiesDirectories.forEach(cleanupTemporaryDirectory)
+        openedCopiesDirectories.removeAll()
     }
 
     /// Extract one archive entry to a temp file for the built-in viewer (F3/Space) — returns
@@ -2214,6 +2451,7 @@ final class FileOperationsService {
         destPath: String,
         ntfsInfo: NtfsWriteInfo,
         move: Bool,
+        replace: Bool,
         bytesDone: Int64,
         totalBytes: Int64,
         filesDone: Int,
@@ -2232,10 +2470,25 @@ final class FileOperationsService {
         let sourceOnSameVolume = sourcePath == mountPoint || sourcePath.hasPrefix(mountPrefix)
         var effectiveSource = sourcePath
         var stagedTemp: String?
+        // Before anything below can throw: left in the set, the volume would look "being
+        // written" for good, and the panel would keep standing on it after the disk is ejected.
+        defer {
+            if let stagedTemp { try? FileManager.default.removeItem(atPath: stagedTemp) }
+            DispatchQueue.main.async {
+                FileOperationsService.ntfsWritingVolumes.remove(ntfsInfo.mountPoint)
+            }
+        }
+        let before = move ? DarwinFileOperations.TreeState.of(sourcePath) : nil
         if sourceOnSameVolume {
             let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent(
                 "fcxlxfer-" + UUID().uuidString + "-" + (sourcePath as NSString).lastPathComponent)
             try FileManager.default.copyItem(atPath: sourcePath, toPath: tmp)
+            do {
+                try DarwinFileOperations.checkUnchanged(sourcePath, since: before)
+            } catch {
+                try? FileManager.default.removeItem(atPath: tmp)
+                throw error
+            }
             effectiveSource = tmp
             stagedTemp = tmp
         }
@@ -2244,13 +2497,7 @@ final class FileOperationsService {
         try bridge.openVolume(withDevice: ntfsInfo.devicePath,
                               mountPoint: ntfsInfo.mountPoint)
 
-        defer {
-            try? bridge.closeVolume()
-            if let stagedTemp { try? FileManager.default.removeItem(atPath: stagedTemp) }
-            DispatchQueue.main.async {
-                FileOperationsService.ntfsWritingVolumes.remove(ntfsInfo.mountPoint)
-            }
-        }
+        defer { try? bridge.closeVolume() }
 
         // Compute relative path on NTFS volume
         let mountLen = ntfsInfo.mountPoint.count
@@ -2265,6 +2512,18 @@ final class FileOperationsService {
         FileManager.default.fileExists(atPath: effectiveSource, isDirectory: &srcIsDir)
         let baseBytesDone = bytesDone
 
+        // Was the name free? Asked of the volume itself — the Mac's own view of it is gone by
+        // now. Not known means "not free": what was there before is never removed below.
+        let wasFree: Bool = {
+            guard move, !sourceOnSameVolume else { return false }
+            let parent = (relPath as NSString).deletingLastPathComponent
+            let leaf = (relPath as NSString).lastPathComponent
+            guard !leaf.isEmpty, let listed = try? bridge.listDirectory(atPath: parent.isEmpty ? "/" : parent) else {
+                return false
+            }
+            return !listed.contains { ($0["name"] as? String)?.caseInsensitiveCompare(leaf) == .orderedSame }
+        }()
+
         let progressBlock: (Int64, Int64, String) -> Void = { copied, _, _ in
             stateLock.lock()
             let currentBytesDone = baseBytesDone + copied
@@ -2276,12 +2535,17 @@ final class FileOperationsService {
             stateLock.unlock()
         }
 
-        if srcIsDir.boolValue {
-            try bridge.copyTree(from: effectiveSource, to: relPath,
-                                progress: progressBlock, cancel: cancelled)
-        } else {
-            try bridge.copyFile(from: effectiveSource, to: relPath,
-                                progress: progressBlock, cancel: cancelled)
+        do {
+            if srcIsDir.boolValue {
+                try bridge.copyTree(from: effectiveSource, to: relPath, replace: replace,
+                                    progress: progressBlock, cancel: cancelled)
+            } else {
+                try bridge.copyFile(from: effectiveSource, to: relPath, replace: replace,
+                                    progress: progressBlock, cancel: cancelled)
+            }
+        } catch {
+            // "Cancelled" from the core is the person's own answer, not a failure to report.
+            throw cancelled() ? CocoaError(.userCancelled) : error
         }
 
         if move {
@@ -2294,7 +2558,17 @@ final class FileOperationsService {
                     try bridge.remove(atPath: String(sourcePath.dropFirst(mountPoint.count)))
                 }
             } else {
-                try FileManager.default.removeItem(atPath: sourcePath)
+                let seen: DarwinFileOperations.TreeListing?
+                do {
+                    seen = try DarwinFileOperations.checkUnchanged(sourcePath, since: before)
+                } catch {
+                    // The whole of it is still at the source; a copy short of its end under the
+                    // finished name only misleads, and makes the repeat stumble over that name.
+                    if wasFree { try? bridge.remove(atPath: relPath) }
+                    throw error
+                }
+                // Only what that look saw: a file saved into the source since is not in the copy.
+                try DarwinFileOperations.removeMovedSource(sourcePath, seen: seen)
             }
         }
     }
@@ -2660,7 +2934,29 @@ final class FileOperationsService {
             let data = Data(contents.utf8)
             FileManager.default.createFile(atPath: tmpPath, contents: data, attributes: nil)
             defer { try? FileManager.default.removeItem(atPath: tmpPath) }
-            try bridge.copyFile(from: tmpPath, to: relPath, progress: nil, cancel: nil)
+            try bridge.copyFile(from: tmpPath, to: relPath, replace: false, progress: nil, cancel: nil)
+        }
+    }
+
+    /// Убрать в Корзину исходники упаковки — те, что легли в архив и с тех пор не менялись.
+    @MainActor
+    func removePackedSources(_ sources: PackedSources) async throws {
+        let (items, refusal) = await sources.removable()
+        if !items.isEmpty { try await trashPackedSources(items) }
+        if let refusal { throw refusal }
+    }
+
+    /// Архив внутри папки, которую потом уберут, ушёл бы в Корзину вместе с ней.
+    private func refuseArchive(_ archivePath: String, insideAnyOf items: [FileItem]) throws {
+        let chain = Self.folderChain(of: archivePath)
+        for item in items {
+            var info = stat()
+            guard lstat(item.path, &info) == 0,
+                  chain.contains(where: { $0.device == info.st_dev && $0.inode == info.st_ino }) else { continue }
+            throw NSError(domain: "FileOperationsService", code: -201, userInfo: [
+                NSLocalizedDescriptionKey: L("error.archiveInsideSource",
+                                             (archivePath as NSString).lastPathComponent, item.name),
+            ])
         }
     }
 
@@ -2683,12 +2979,17 @@ final class FileOperationsService {
 
         var sentToQueue = false
         var deletedInSession = false
-        // What "delete after pack" should trash. For separate archives this is
-        // narrowed to the items actually packed (skipped ones must survive).
-        var itemsToTrash = items
+        // What "delete after pack" should trash, as it was before the packing. For separate
+        // archives this is narrowed to the items actually packed (skipped ones must survive).
+        var sources: PackedSources?
 
         if separateArchives {
-            itemsToTrash = try await packItemsSeparately(
+            if deleteAfterPack {
+                try refuseArchive((archivePath as NSString).deletingLastPathComponent, insideAnyOf: items)
+            }
+            try await CloudAppStatus.prepareForTransfer(items.map(\.path))
+            if deleteAfterPack { sources = await .taken(items, includeSubfolders: includeSubfolders) }
+            let packed = try await packItemsSeparately(
                 items,
                 archivePath: archivePath,
                 format: format,
@@ -2699,6 +3000,7 @@ final class FileOperationsService {
                 links: links,
                 onConflict: onConflict
             )
+            sources = sources?.only(packed)
         } else {
             guard let destinationArchivePath = try resolveSingleArchiveDestination(
                 initialArchivePath: archivePath,
@@ -2707,16 +3009,16 @@ final class FileOperationsService {
             ) else {
                 return
             }
+            if deleteAfterPack { try refuseArchive(destinationArchivePath, insideAnyOf: items) }
+            try await CloudAppStatus.prepareForTransfer(items.map(\.path))
+            if deleteAfterPack { sources = await .taken(items, includeSubfolders: includeSubfolders) }
             // If we're deleting the sources afterwards AND they sit on the same
             // read-only NTFS volume as the archive, delete them inside the
             // archive's libntfs-3g session — opening that volume twice (write
             // then delete) is what was failing. FileManager/Trash can't touch a
             // read-only NTFS mount anyway.
-            let ntfsDeleteSources = deleteAfterPack
-                ? (sameReadOnlyNTFSMount(archive: destinationArchivePath,
-                                         sources: items.map(\.path)) != nil
-                    ? items.map(\.path) : [])
-                : []
+            let deletesInSession = deleteAfterPack
+                && sameReadOnlyNTFSMount(archive: destinationArchivePath, sources: items.map(\.path)) != nil
             sentToQueue = try await packSingleArchive(
                 items,
                 to: destinationArchivePath,
@@ -2728,18 +3030,16 @@ final class FileOperationsService {
                 links: links,
                 queueService: queueService,
                 onCompletion: onCompletion,
-                ntfsDeleteSources: ntfsDeleteSources,
+                sources: sources,
                 // Handed to the queue mid-way, the pack outlives this call — the queue then
                 // sends the sources to the Trash itself. Sources on a read-only NTFS volume are
                 // deleted inside the archive's own session instead.
-                deleteSourcesWhenQueued: deleteAfterPack && ntfsDeleteSources.isEmpty
+                deletesSourcesInSession: deletesInSession
             )
-            deletedInSession = !ntfsDeleteSources.isEmpty && !sentToQueue
+            deletedInSession = deletesInSession && !sentToQueue
         }
 
-        if deleteAfterPack && !sentToQueue && !deletedInSession && !itemsToTrash.isEmpty {
-            try await trashPackedSources(itemsToTrash)
-        }
+        if let sources, !sentToQueue, !deletedInSession { try await removePackedSources(sources) }
     }
 
     /// Packs each item into its own archive. Returns the items that were
@@ -2762,11 +3062,15 @@ final class FileOperationsService {
             : destinationDirectoryRaw
         var applyToAllResolution: ConflictResolution?
         var packedItems: [FileItem] = []
+        func archiveName(_ item: FileItem) -> String { archiveBaseName(from: item.name) + format.fileExtension }
+        let claimed = ClaimedNames(inFolder: destinationDirectory, names: items.map(archiveName))
 
         for item in items {
-            var itemArchivePath = (destinationDirectory as NSString)
-                .appendingPathComponent(archiveBaseName(from: item.name) + format.fileExtension)
-            if FileManager.default.fileExists(atPath: itemArchivePath) {
+            var itemArchivePath = (destinationDirectory as NSString).appendingPathComponent(archiveName(item))
+            if claimed.isClaimed(itemArchivePath) {
+                // The archive of another item of this same run ("Photos" from two folders).
+                itemArchivePath = uniqueCopyPath(from: itemArchivePath, avoiding: claimed)
+            } else if FileManager.default.fileExists(atPath: itemArchivePath) {
                 let decision: (resolution: ConflictResolution, applyToAll: Bool)
                 if let applyToAllResolution {
                     decision = (applyToAllResolution, true)
@@ -2789,13 +3093,14 @@ final class FileOperationsService {
                     // overwrites it in place, as before.
                     break
                 case .copy:
-                    itemArchivePath = uniqueCopyPath(from: itemArchivePath)
+                    itemArchivePath = uniqueCopyPath(from: itemArchivePath, avoiding: claimed)
                 case .skip:
                     continue
                 case .cancel:
                     throw userCancelledError()
                 }
             }
+            claimed.claim(itemArchivePath)
 
             _ = try await packSingleArchive(
                 [item],
@@ -2915,8 +3220,8 @@ final class FileOperationsService {
                                    links: ArchiveLinkMode,
                                    queueService: OperationQueueService? = nil,
                                    onCompletion: (() -> Void)? = nil,
-                                   ntfsDeleteSources: [String] = [],
-                                   deleteSourcesWhenQueued: Bool = false) async throws -> Bool {
+                                   sources: PackedSources? = nil,
+                                   deletesSourcesInSession: Bool = false) async throws -> Bool {
         // libarchive writes the output file directly, which fails on a read-only
         // NTFS mount ("Failed to open output archive"). For NTFS we build the
         // archive in a writable temp file, then push it onto the volume via
@@ -2960,7 +3265,8 @@ final class FileOperationsService {
                         includeSubfolders: includeSubfolders,
                         password: password,
                         links: links,
-                        deleteSourcesAfterPack: deleteSourcesWhenQueued
+                        deleteSourcesAfterPack: sources != nil && !deletesSourcesInSession,
+                        packedSources: deletesSourcesInSession ? nil : sources
                     )
                     let (opID, queueReporter) = queueService.adoptRunningOperation(
                         kind: .pack,
@@ -3092,9 +3398,12 @@ final class FileOperationsService {
         // the temp file. Never reached when sent to the queue (disabled for NTFS).
         if ntfsDestination && !sentToQueue {
             // Mount point of the archive's volume — used to delete the sources in
-            // this same session (see ntfsDeleteSources / packItems).
+            // this same session (see deletesSourcesInSession / packItems). What may go is settled
+            // now: inside the session the volume is unmounted and nothing on it can be looked at.
             let mountPoint = volumeInfo(
                 for: (archivePath as NSString).deletingLastPathComponent)?.mountPoint
+            let removable = deletesSourcesInSession ? await sources?.removable() : nil
+            let paths = removable?.items.map(\.path) ?? []
             // The build dialog has closed; for a large archive the temp→NTFS
             // transfer is the slow part. Show a real progress with a working
             // Cancel instead of freezing with a dead button.
@@ -3108,7 +3417,8 @@ final class FileOperationsService {
             do {
                 try await performNTFSOperation(path: archivePath,
                                                operationName: "pack archive") { bridge, relPath in
-                    try bridge.copyFile(from: buildPath, to: relPath,
+                    // A taken name was asked about before the packing began.
+                    try bridge.copyFile(from: buildPath, to: relPath, replace: true,
                                         progress: { _, _, _ in },
                                         cancel: { transfer.isCancelled })
                     // "Delete after pack": remove the originals while the volume
@@ -3117,7 +3427,7 @@ final class FileOperationsService {
                     // relative path (a source equal to the volume root) — we must
                     // never ask libntfs-3g to delete the volume root.
                     if let mountPoint {
-                        for src in ntfsDeleteSources where src.count > mountPoint.count {
+                        for src in paths where src.count > mountPoint.count {
                             try bridge.remove(atPath: String(src.dropFirst(mountPoint.count)))
                         }
                     }
@@ -3127,6 +3437,7 @@ final class FileOperationsService {
                 try? FileManager.default.removeItem(atPath: buildPath)
                 throw error
             }
+            if let refusal = removable?.refusal { throw refusal }
         }
 
         return sentToQueue
@@ -3170,6 +3481,9 @@ final class FileOperationsService {
         try FileManager.default.createDirectory(atPath: staging, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: staging) }
 
+        let answers = ConflictAnswers(ask: askFileConflict)
+        let claimed = ClaimedNames(inFolder: destination, names: entryPaths.map { ($0 as NSString).lastPathComponent })
+
         for (index, entry) in entryPaths.enumerated() {
             if shouldCancel?() == true {
                 bridgeService.cancelArchiveOperations()
@@ -3184,12 +3498,16 @@ final class FileOperationsService {
                                                   destinationPath: staging)
             let extracted = (staging as NSString)
                 .appendingPathComponent(Self.normalizedArchiveEntryPath(entry))
-            let target = (destination as NSString).appendingPathComponent(name)
-            // Replace-or-skip was settled by the caller; whatever is still in the way is to go.
-            if FileManager.default.fileExists(atPath: target) {
-                try FileManager.default.removeItem(atPath: target)
+            var target = (destination as NSString).appendingPathComponent(name)
+            if claimed.isClaimed(target) {
+                // Тёзка из другой папки архива: имя уже у первого.
+                target = uniqueCopyPath(from: target, avoiding: claimed,
+                                        isFolder: DarwinFileOperations.rawStat(extracted).isDir)
             }
-            try FileManager.default.moveItem(atPath: extracted, toPath: target)
+            claimed.claim(target)
+            // Спрашивают, уже вынув: папка это или файл, видно только теперь, и сравнить есть что.
+            try Self.install(planInstall(extracted, at: target, avoiding: claimed, answers: answers),
+                             shouldCancel: { shouldCancel?() == true })
             done += planned[entry] ?? 0
             onProgress?(name, Double(done) / Double(total), done, total,
                         index + 1, entryPaths.count)
@@ -3672,30 +3990,43 @@ final class FileOperationsService {
                          isMerge: Bool, replace: Bool)] = []
 
         cplog("[XFER] transferItems START move=\(move) destinationPath=\(destinationPath) items=\(items.map(\.name))")
-        for item in items {
-            var dest = (destinationPath as NSString).appendingPathComponent(item.name)
-            var destForm: (path: String, exists: Bool, isDir: Bool) = (dest, true, false)
-            // The destination can be the item itself under another spelling of its path — a
-            // symlinked folder on the way, another letter case, /var and /private/var. Comparing
-            // the strings alone took that for a conflict with a stranger: "Replace" then
-            // removed the only copy, and a folder was merged into itself.
-            var ontoItself = dest == item.path
-            if !ontoItself {
+        // Where each item lands, and whether that is the item itself.
+        let landings: [(dest: String, form: (path: String, exists: Bool, isDir: Bool), ontoItself: Bool)] =
+            items.map { item in
+                let dest = (destinationPath as NSString).appendingPathComponent(item.name)
+                // The destination can be the item itself under another spelling of its path — a
+                // symlinked folder on the way, another letter case, /var and /private/var. Comparing
+                // the strings alone took that for a conflict with a stranger: "Replace" then
+                // removed the only copy, and a folder was merged into itself.
+                if dest == item.path { return (dest, (dest, true, false), true) }
                 // Resolve existence by exact bytes, NOT FileManager.fileExists — the
                 // latter re-normalizes the path (NFD) and a normalization-sensitive SMB
                 // server then misses a name it stored precomposed (NFC). Missing that
                 // would wrongly treat an existing folder as new (silent duplicate) or an
                 // existing folder-vs-folder as a plain conflict (Replace = delete it all).
-                destForm = DarwinFileOperations.existingPathForm(dest)
-                ontoItself = destForm.exists && DarwinFileOperations.sameDirectoryEntry(
-                    DarwinFileOperations.existingPathForm(item.path).path, destForm.path)
+                let form = DarwinFileOperations.existingPathForm(dest)
+                return (dest, form, form.exists && DarwinFileOperations.sameDirectoryEntry(
+                    DarwinFileOperations.existingPathForm(item.path).path, form.path))
             }
+        let claimed = ClaimedNames(inFolder: destinationPath, names: items.map(\.name))
+        // An item that already lies in the destination keeps its name: a namesake from another
+        // folder must not be offered to replace it, whichever of the two comes first.
+        for landing in landings where landing.ontoItself { claimed.claim(landing.dest) }
+
+        for (item, landing) in zip(items, landings) {
+            var dest = landing.dest
+            let destForm = landing.form
+            let ontoItself = landing.ontoItself
             var replace = false
             if ontoItself {
                 cplog("[XFER] item=\(item.name) dest==source (same dir) → uniqueCopyPath")
                 if move { continue }  // Can't move file onto itself
                 // Copy to same directory → create duplicate with unique name
-                dest = uniqueCopyPath(from: dest)
+                dest = uniqueCopyPath(from: dest, avoiding: claimed, isFolder: item.isDirectory)
+            } else if claimed.isClaimed(dest) {
+                // The name went to another item of this same operation.
+                cplog("[XFER] item=\(item.name) same name twice in one operation → uniqueCopyPath")
+                dest = uniqueCopyPath(from: dest, avoiding: claimed, isFolder: item.isDirectory)
             } else {
                 cplog("[XFER] item=\(item.name) dest=\(dest) exists=\(destForm.exists) destIsDir=\(destForm.isDir)")
                 if destForm.exists {
@@ -3704,6 +4035,7 @@ final class FileOperationsService {
                         // Two existing folders → merge contents (Phase 1.5 recurses in
                         // the background). Use the dest's real on-disk name form.
                         cplog("[XFER] item=\(item.name) folder-merge (both dirs) → no dialog")
+                        claimed.claim(destForm.path)
                         transfers.append((item.path, destForm.path, item.name, true, false))
                         continue
                     }
@@ -3714,15 +4046,11 @@ final class FileOperationsService {
                         // is whole (DarwinFileOperations.replace). Removing it first lost it
                         // whenever the copy then failed, was cancelled, or a later question
                         // was answered "Cancel".
-                        // On a read-only NTFS destination the libntfs-3g copy overwrites by
-                        // itself — copy_file deletes any existing file before creating the
-                        // new one — so that path stays as it was.
-                        if ntfsInfo == nil {
-                            replace = true
-                            dest = destForm.path
-                        }
+                        // On an NTFS volume NtfsWriter does the same by its own means.
+                        replace = true
+                        dest = destForm.path
                     case .copy:
-                        dest = uniqueCopyPath(from: dest)
+                        dest = uniqueCopyPath(from: dest, avoiding: claimed, isFolder: item.isDirectory)
                     case .skip:
                         continue
                     case .cancel:
@@ -3730,6 +4058,7 @@ final class FileOperationsService {
                     }
                 }
             }
+            claimed.claim(dest)
             transfers.append((item.path, dest, item.name, false, replace))
         }
         guard !transfers.isEmpty else { return }
@@ -3962,22 +4291,34 @@ final class FileOperationsService {
                             (src as NSString).appendingPathComponent(child))
                         let (cd, cdExists, cdIsDir) = DarwinFileOperations.existingPathForm(
                             (dst as NSString).appendingPathComponent(child))
+                        if claimed.isClaimed(cd) {
+                            // Two names that differ only in letter case, and a destination that
+                            // does not tell them apart.
+                            let free = self.uniqueCopyPath(from: cd, avoiding: claimed, isFolder: csIsDir)
+                            claimed.claim(free)
+                            work.append((cs, free, child, false))
+                            continue
+                        }
                         if csIsDir && cdExists && cdIsDir {
+                            claimed.claim(cd)
                             try expandMerge(cs, into: cd)            // two folders → keep merging
                         } else if cdExists {
                             switch onConflict(cs, cd) {
                             case .replace:
-                                // The old file is not removed here — see Phase 1. (NTFS
-                                // overwrites by itself.)
-                                work.append((cs, cd, child, ntfsInfo == nil))
+                                // The old file is not removed here — see Phase 1.
+                                claimed.claim(cd)
+                                work.append((cs, cd, child, true))
                             case .copy:
-                                work.append((cs, self.uniqueCopyPath(from: cd), child, false))
+                                let free = self.uniqueCopyPath(from: cd, avoiding: claimed, isFolder: csIsDir)
+                                claimed.claim(free)
+                                work.append((cs, free, child, false))
                             case .skip:
                                 continue
                             case .cancel:
                                 throw self.userCancelledError()
                             }
                         } else {
+                            claimed.claim(cd)
                             work.append((cs, cd, child, false))     // missing at dest → copy in
                         }
                     }
@@ -4057,6 +4398,7 @@ final class FileOperationsService {
                 // A single unreadable file must not abort the whole operation (e.g. SMB
                 // files whose names macOS lists but cannot open by name). Collect the
                 // failures, keep copying, report them together at the end.
+                var firstFailure: NSError?
                 var failedItems: [(name: String, reason: String)] = []
 
                 for (index, transfer) in work.enumerated() {
@@ -4117,6 +4459,7 @@ final class FileOperationsService {
                                 destPath: transfer.destPath,
                                 ntfsInfo: ntfsInfo,
                                 move: move,
+                                replace: transfer.replace,
                                 bytesDone: bytesDone,
                                 totalBytes: totalBytes,
                                 filesDone: filesDone,
@@ -4170,6 +4513,7 @@ final class FileOperationsService {
                             "transfer.fail mode=\(move ? "move" : "copy", privacy: .public) source=\(transfer.sourcePath) destination=\(transfer.destPath) domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public) message=\(nsError.localizedDescription)"
                         )
                         failedItems.append((transfer.displayName, nsError.localizedDescription))
+                        if firstFailure == nil { firstFailure = nsError }
                         // Count the skipped item so overall progress still reaches 100%.
                         bytesDone += itemStats[index].bytes
                         filesDone += itemStats[index].files
@@ -4194,7 +4538,8 @@ final class FileOperationsService {
                         + "\n\n" + (failedItems.first?.reason ?? "")
                     finish(NSError(
                         domain: "com.fcxl.fileops", code: 1001,
-                        userInfo: [NSLocalizedDescriptionKey: message]
+                        userInfo: [NSLocalizedDescriptionKey: message,
+                                   NSUnderlyingErrorKey: firstFailure as Any]
                     ))
                     return
                 }
@@ -4463,26 +4808,24 @@ final class FileOperationsService {
         }
     }
 
-    private func uniqueCopyPath(from path: String) -> String {
-        let fileURL = URL(fileURLWithPath: path)
-        let parentPath = fileURL.deletingLastPathComponent().path
-        let baseName = fileURL.deletingPathExtension().lastPathComponent
-        let ext = fileURL.pathExtension
-        var index = 1
-
-        while true {
-            let candidateName: String
-            if ext.isEmpty {
-                candidateName = "\(baseName) (\(index))"
-            } else {
-                candidateName = "\(baseName) (\(index)).\(ext)"
-            }
-            let candidatePath = (parentPath as NSString).appendingPathComponent(candidateName)
-            if !FileManager.default.fileExists(atPath: candidatePath) {
-                return candidatePath
-            }
-            index += 1
+    /// - Parameters:
+    ///   - claimed: имена, занятые самой операцией, — на диске их ещё нет.
+    ///   - isFolder: у папки «расширение» — часть имени («jquery-3.6.0»), если это не пакет вроде .app.
+    private func uniqueCopyPath(from path: String, avoiding claimed: ClaimedNames? = nil,
+                                isFolder: Bool = false) -> String {
+        let parentPath = URL(fileURLWithPath: path).deletingLastPathComponent().path
+        let name = (path as NSString).lastPathComponent
+        var (base, ext) = ClaimedNames.parts(of: name)
+        if isFolder, !ext.isEmpty, UTType(filenameExtension: ext, conformingTo: .package)?.isDeclared != true {
+            base = name
+            ext = ""
         }
+        return (claimed ?? ClaimedNames(caseSensitive: true)).numbered(path, isTaken: {
+            FileManager.default.fileExists(atPath: $0)
+        }, candidate: { number in
+            (parentPath as NSString).appendingPathComponent(
+                ext.isEmpty ? "\(base) (\(number))" : "\(base) (\(number)).\(ext)")
+        })
     }
 
     /// Shared archive progress callback factory.

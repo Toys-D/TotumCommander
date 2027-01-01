@@ -160,8 +160,50 @@ static std::vector<std::string> split_path(const std::string& path) {
 
 /// Navigate to an inode by following path components from root.
 /// Returns the inode (caller must close) or nullptr.
+///
+/// IMPORTANT: one inode must never be open twice at the same time. Walking a path opens and
+/// closes every folder on the way, and a closed inode goes to the library's cache: with the
+/// parent folder already held open, the walk leaves the folder's OLD state there, the next
+/// operation starts from it and writes it back over the new one. A small folder (its index
+/// lives right in the inode) lost the names added in between — the first files of every folder
+/// copied to the disk. Hence the order everywhere below: look names up first, open the parent
+/// after, and close it before anything else is looked up.
 static ntfs_inode* navigate_to_inode(ntfs_volume* vol, const std::string& rel_path) {
     return ntfs_pathname_to_inode(vol, nullptr, rel_path.c_str());
+}
+
+enum class NtfsKind { Nothing, File, Directory };
+
+/// What lies under the path. Nothing stays open.
+static NtfsKind kind_at(ntfs_volume* vol, const std::string& rel_path) {
+    ntfs_inode* ni = navigate_to_inode(vol, rel_path);
+    if (ni == nullptr) return NtfsKind::Nothing;
+    const bool is_dir = (ni->mrec->flags & MFT_RECORD_IS_DIRECTORY) != 0;
+    ntfs_inode_close(ni);
+    return is_dir ? NtfsKind::Directory : NtfsKind::File;
+}
+
+static std::string parent_of(const std::vector<std::string>& parts) {
+    std::string parent;
+    for (size_t i = 0; i + 1 < parts.size(); i++) {
+        parent += "/" + parts[i];
+    }
+    return parent;
+}
+
+static ntfs_inode* open_directory(ntfs_volume* vol, const std::string& rel_path) {
+    return rel_path.empty() ? ntfs_inode_open(vol, FILE_root) : navigate_to_inode(vol, rel_path);
+}
+
+/// A free name beside the file, for the copy that is still being written and for the old file
+/// while the new one takes its place.
+static std::string free_name_in(ntfs_volume* vol, const std::string& parent, const char* kind) {
+    for (;;) {
+        char tail[32];
+        snprintf(tail, sizeof(tail), "%08x", arc4random());
+        const std::string path = parent + "/.fcxl-" + kind + "-" + tail;
+        if (kind_at(vol, path) == NtfsKind::Nothing) return path;
+    }
 }
 
 // ─── NtfsWriter ─────────────────────────────────────────────────────────────
@@ -246,11 +288,10 @@ NtfsResult NtfsWriter::mkdir(const std::string& rel_path) {
 
     auto* vol = static_cast<ntfs_volume*>(session_.vol_handle);
 
-    // Check if already exists
-    ntfs_inode* existing = navigate_to_inode(vol, rel_path);
-    if (existing) {
-        ntfs_inode_close(existing);
-        return {true, ""}; // Already exists
+    switch (kind_at(vol, rel_path)) {
+        case NtfsKind::Directory: return {true, ""};
+        case NtfsKind::File: return {false, "A file with this name already exists: " + rel_path};
+        case NtfsKind::Nothing: break;
     }
 
     // Find parent directory
@@ -292,13 +333,69 @@ NtfsResult NtfsWriter::mkdir(const std::string& rel_path) {
 NtfsResult NtfsWriter::copy_file(const std::string& src_path,
                                   const std::string& dst_rel_path,
                                   NtfsProgressCallback progress,
-                                  NtfsCancelCallback cancel) {
+                                  NtfsCancelCallback cancel,
+                                  bool replace_existing) {
     if (!is_open()) return {false, "Volume not open"};
 
-    // Ensure parent directories exist
+    const auto parts = split_path(dst_rel_path);
+    if (parts.empty()) return {false, "Invalid destination path"};
+
     auto prep = ensure_parent_dirs(dst_rel_path);
     if (!prep.success) return prep;
 
+    auto* vol = static_cast<ntfs_volume*>(session_.vol_handle);
+    const NtfsKind present = kind_at(vol, dst_rel_path);
+    if (present == NtfsKind::Directory) {
+        // A folder is never taken away for a file: everything in it would go with it.
+        return {false, "A folder with this name already exists: " + dst_rel_path};
+    }
+    if (present == NtfsKind::File && !replace_existing) {
+        return {false, "A file with this name already exists: " + dst_rel_path};
+    }
+
+    if (present == NtfsKind::Nothing) {
+        auto written = write_new_file(src_path, dst_rel_path, progress, cancel);
+        // Half a file under the real name looks like a whole one.
+        if (!written.success) discard(dst_rel_path);
+        return written;
+    }
+
+    // Replacing: the new file is written whole beside the old one, and only then takes its name.
+    // Cancelled, out of space, unreadable source — the old file is still there, untouched.
+    const std::string parent_path = parent_of(parts);
+    const std::string staged = free_name_in(vol, parent_path, "new");
+    auto written = write_new_file(src_path, staged, progress, cancel);
+    if (!written.success) {
+        discard(staged);
+        return written;
+    }
+    const std::string aside = free_name_in(vol, parent_path, "old");
+    auto moved = rename(dst_rel_path, aside);
+    if (!moved.success) {
+        discard(staged);
+        return moved;
+    }
+    auto placed = rename(staged, dst_rel_path);
+    if (!placed.success) {
+        (void)rename(aside, dst_rel_path);
+        discard(staged);
+        return placed;
+    }
+    discard(aside);
+    return {true, ""};
+}
+
+void NtfsWriter::discard(const std::string& rel_path) {
+    auto* vol = static_cast<ntfs_volume*>(session_.vol_handle);
+    if (kind_at(vol, rel_path) == NtfsKind::File) {
+        (void)remove(rel_path);
+    }
+}
+
+NtfsResult NtfsWriter::write_new_file(const std::string& src_path,
+                                       const std::string& dst_rel_path,
+                                       const NtfsProgressCallback& progress,
+                                       const NtfsCancelCallback& cancel) {
     auto* vol = static_cast<ntfs_volume*>(session_.vol_handle);
 
     // Open source file
@@ -311,84 +408,24 @@ NtfsResult NtfsWriter::copy_file(const std::string& src_path,
     fstat(src_fd, &st);
     int64_t total_bytes = st.st_size;
 
-    // Find parent inode and file name
-    auto parts = split_path(dst_rel_path);
-    if (parts.empty()) {
-        ::close(src_fd);
-        return {false, "Invalid destination path"};
-    }
+    const auto parts = split_path(dst_rel_path);
+    const std::string parent_path = parent_of(parts);
+    const std::string& filename = parts.back();
+    auto uname = to_ntfschar(filename);
 
-    std::string parent_path;
-    for (size_t i = 0; i + 1 < parts.size(); i++) {
-        parent_path += "/" + parts[i];
-    }
-
-    ntfs_inode* parent_ni;
-    if (parent_path.empty()) {
-        parent_ni = ntfs_inode_open(vol, FILE_root);
-    } else {
-        parent_ni = navigate_to_inode(vol, parent_path);
-    }
+    ntfs_inode* parent_ni = open_directory(vol, parent_path);
     if (!parent_ni) {
         ::close(src_fd);
         return {false, "Parent directory not found on NTFS: " + parent_path};
     }
-
-    const std::string& filename = parts.back();
-    auto uname = to_ntfschar(filename);
-
-    // Resolve the destination inode: reuse it if the file already exists,
-    // otherwise create a new one.
-    //
-    // IMPORTANT: for an existing regular file we OVERWRITE IN PLACE (reuse the
-    // inode and truncate its data below) instead of delete-then-create. The
-    // delete+create sequence on the same name mutates the parent directory's
-    // B-tree index twice in one session and was corrupting it — the directory
-    // would read back empty after remount, losing every entry. Overwriting in
-    // place leaves the directory index completely untouched.
-    ntfs_inode* file_ni = navigate_to_inode(vol, dst_rel_path);
-    if (file_ni) {
-        const bool existingIsDir =
-            (file_ni->mrec->flags & MFT_RECORD_IS_DIRECTORY) != 0;
-        if (existingIsDir) {
-            // Replacing a directory with a file (rare): remove the directory
-            // entry, then create a fresh file in its place.
-            auto uname_del = to_ntfschar(filename);
-            int del_rc = ntfs_delete(vol, dst_rel_path.c_str(),
-                                     file_ni, parent_ni,
-                                     uname_del.data(),
-                                     static_cast<u8>(uname_del.size()));
-            // ntfs_delete() closes BOTH file_ni AND parent_ni. Re-open the parent
-            // before creating the replacement file (using it here would be a
-            // use-after-close; closing it again would be a double-close).
-            if (del_rc != 0) {
-                ::close(src_fd);
-                return {false, "Cannot replace directory with file: " + filename};
-            }
-            parent_ni = parent_path.empty()
-                ? ntfs_inode_open(vol, FILE_root)
-                : navigate_to_inode(vol, parent_path);
-            if (!parent_ni) {
-                ::close(src_fd);
-                return {false, "Parent directory lost after delete: " + parent_path};
-            }
-            file_ni = ntfs_create(parent_ni, 0, uname.data(),
-                                   static_cast<u8>(uname.size()), S_IFREG);
-            ntfs_inode_close(parent_ni);
-        } else {
-            // Existing regular file → reuse it, data is truncated below.
-            ntfs_inode_close(parent_ni);
-        }
-    } else {
-        // New file → create it.
-        file_ni = ntfs_create(parent_ni, 0, uname.data(),
-                               static_cast<u8>(uname.size()), S_IFREG);
-        ntfs_inode_close(parent_ni);
-    }
+    ntfs_inode* file_ni = ntfs_create(parent_ni, 0, uname.data(),
+                                      static_cast<u8>(uname.size()), S_IFREG);
+    const int create_errno = errno;
+    ntfs_inode_close(parent_ni);
 
     if (!file_ni) {
         ::close(src_fd);
-        return {false, "Failed to create file on NTFS: " + filename + " — " + strerror(errno)};
+        return {false, "Failed to create file on NTFS: " + filename + " — " + strerror(create_errno)};
     }
 
     // Open the $DATA attribute for writing
@@ -397,16 +434,6 @@ NtfsResult NtfsWriter::copy_file(const std::string& src_path,
         ntfs_inode_close(file_ni);
         ::close(src_fd);
         return {false, "Failed to open $DATA attribute for " + filename};
-    }
-
-    // Clear any previous contents. For a freshly created file this is a no-op
-    // (size already 0); for an overwritten file it drops the old data so no
-    // stale tail remains past the end of the new, shorter file.
-    if (ntfs_attr_truncate(na, 0) != 0) {
-        ntfs_attr_close(na);
-        ntfs_inode_close(file_ni);
-        ::close(src_fd);
-        return {false, "Failed to truncate destination: " + filename};
     }
 
     // Copy data in chunks
@@ -450,7 +477,9 @@ NtfsResult NtfsWriter::copy_file(const std::string& src_path,
     }
 
     ntfs_attr_close(na);
-    ntfs_inode_close(file_ni);
+    if (ntfs_inode_close(file_ni) != 0 && result.success) {
+        result = {false, "Failed to finish the file on NTFS: " + filename + " — " + strerror(errno)};
+    }
     ::close(src_fd);
 
     return result;
@@ -459,53 +488,73 @@ NtfsResult NtfsWriter::copy_file(const std::string& src_path,
 NtfsResult NtfsWriter::copy_tree(const std::string& src_dir,
                                   const std::string& dst_rel_dir,
                                   NtfsProgressCallback progress,
-                                  NtfsCancelCallback cancel) {
+                                  NtfsCancelCallback cancel,
+                                  bool replace_existing) {
     if (!is_open()) return {false, "Volume not open"};
 
-    // Create destination directory
-    auto r = mkdir(dst_rel_dir);
-    if (!r.success) return r;
+    TreeCopy copy{progress, cancel, replace_existing, compute_total_bytes(src_dir), 0, {}};
+    auto result = copy_folder(src_dir, dst_rel_dir, copy);
+    if (!result.success) return result;
+    // What could not be read does not stop the rest, but the folder is not copied: said so, and
+    // a move keeps its source.
+    if (!copy.unreadable.empty()) {
+        return {false, "Cannot read: " + copy.unreadable};
+    }
+    return {true, ""};
+}
 
-    // Compute total bytes for progress
-    int64_t total_bytes = compute_total_bytes(src_dir);
-    int64_t accumulated = 0;
+NtfsResult NtfsWriter::copy_folder(const std::string& src_dir, const std::string& dst_rel_dir,
+                                    TreeCopy& copy) {
+    auto made = mkdir(dst_rel_dir);
+    if (!made.success) return made;
 
-    // Iterate local directory
+    const auto unreadable = [&copy](const std::string& path) {
+        if (copy.unreadable.empty()) copy.unreadable = path;
+    };
+
+    // Every step takes an error code: the iterator throws otherwise, and an exception crossing
+    // the bridge ends the program with the volume open and unmounted.
     std::error_code ec;
-    for (auto& entry : fs::recursive_directory_iterator(src_dir, ec)) {
-        if (cancel && cancel()) {
+    fs::directory_iterator it(src_dir, ec);
+    if (ec) {
+        unreadable(src_dir);
+        return {true, ""};
+    }
+    for (const fs::directory_iterator end; it != end;) {
+        if (copy.cancel && copy.cancel()) {
             return {false, "Cancelled"};
         }
+        const std::string path = it->path().string();
+        const std::string ntfs_path = dst_rel_dir + "/" + it->path().filename().string();
 
-        // Compute relative path
-        std::string rel = entry.path().string().substr(src_dir.size());
-        std::string ntfs_path = dst_rel_dir + rel;
-
-        if (entry.is_directory(ec)) {
-            auto dr = mkdir(ntfs_path);
-            if (!dr.success) return dr;
-        } else if (entry.is_regular_file(ec)) {
-            int64_t file_size = static_cast<int64_t>(entry.file_size(ec));
-            int64_t file_copied = 0;
-
-            auto fr = copy_file(
-                entry.path().string(),
-                ntfs_path,
-                [&](int64_t copied, int64_t /*total*/, const std::string& file) {
-                    file_copied = copied;
-                    if (progress) {
-                        progress(accumulated + copied, total_bytes, file);
-                    }
-                },
-                cancel
-            );
-            if (!fr.success) return fr;
-
-            accumulated += file_size;
+        // Symlinks are judged as before — by what they lead to; special files are skipped.
+        const bool is_link = it->is_symlink(ec);
+        if (it->is_directory(ec)) {
+            auto result = is_link ? mkdir(ntfs_path) : copy_folder(path, ntfs_path, copy);
+            if (!result.success) return result;
+        } else if (it->is_regular_file(ec)) {
+            const int64_t file_size = static_cast<int64_t>(it->file_size(ec));
+            if (access(path.c_str(), R_OK) != 0) {
+                unreadable(path);
+            } else {
+                const int64_t before = copy.done;
+                auto result = copy_file(
+                    path, ntfs_path,
+                    [&copy, before](int64_t copied, int64_t /*total*/, const std::string& file) {
+                        if (copy.progress) copy.progress(before + copied, copy.total, file);
+                    },
+                    copy.cancel, copy.replace_existing);
+                if (!result.success) return result;
+            }
+            copy.done += file_size;
         }
-        // Skip symlinks and special files
-    }
 
+        it.increment(ec);
+        if (ec) {
+            unreadable(src_dir);
+            break;
+        }
+    }
     return {true, ""};
 }
 
@@ -595,79 +644,47 @@ NtfsResult NtfsWriter::rename(const std::string& old_rel_path,
 
     auto* vol = static_cast<ntfs_volume*>(session_.vol_handle);
 
-    // Open the inode to rename
+    const auto old_parts = split_path(old_rel_path);
+    if (old_parts.empty()) return {false, "Invalid source path"};
+    const auto new_parts = split_path(new_rel_path);
+    if (new_parts.empty()) return {false, "Invalid destination path"};
+
+    // Two steps, each with its own inodes opened and closed: in the same folder the "old" and the
+    // "new" parent are one inode, and holding both wrote one copy of it over the other.
+
+    // 1. The new name for the same file.
     ntfs_inode* ni = navigate_to_inode(vol, old_rel_path);
     if (!ni) {
         return {false, "Source not found: " + old_rel_path};
     }
-
-    // Get old parent dir and old name
-    auto old_parts = split_path(old_rel_path);
-    if (old_parts.empty()) {
+    ntfs_inode* new_dir = open_directory(vol, parent_of(new_parts));
+    if (!new_dir) {
         ntfs_inode_close(ni);
-        return {false, "Invalid source path"};
+        return {false, "Destination parent directory not found"};
+    }
+    auto new_uname = to_ntfschar(new_parts.back());
+    int rc = ntfs_link(ni, new_dir, new_uname.data(), static_cast<u8>(new_uname.size()));
+    const int link_errno = errno;
+    ntfs_inode_close(new_dir);
+    ntfs_inode_close(ni);
+    if (rc != 0) {
+        return {false, "Failed to create new link: " + new_rel_path + " — " + strerror(link_errno)};
     }
 
-    std::string old_parent_path;
-    for (size_t i = 0; i + 1 < old_parts.size(); i++) {
-        old_parent_path += "/" + old_parts[i];
+    // 2. The old one goes.
+    ni = navigate_to_inode(vol, old_rel_path);
+    if (!ni) {
+        return {false, "Source not found: " + old_rel_path};
     }
-
-    ntfs_inode* old_dir;
-    if (old_parent_path.empty()) {
-        old_dir = ntfs_inode_open(vol, FILE_root);
-    } else {
-        old_dir = navigate_to_inode(vol, old_parent_path);
-    }
+    ntfs_inode* old_dir = open_directory(vol, parent_of(old_parts));
     if (!old_dir) {
         ntfs_inode_close(ni);
         return {false, "Source parent directory not found"};
     }
-
-    // Get new parent dir and new name
-    auto new_parts = split_path(new_rel_path);
-    if (new_parts.empty()) {
-        ntfs_inode_close(ni);
-        ntfs_inode_close(old_dir);
-        return {false, "Invalid destination path"};
-    }
-
-    std::string new_parent_path;
-    for (size_t i = 0; i + 1 < new_parts.size(); i++) {
-        new_parent_path += "/" + new_parts[i];
-    }
-
-    ntfs_inode* new_dir;
-    if (new_parent_path.empty()) {
-        new_dir = ntfs_inode_open(vol, FILE_root);
-    } else {
-        new_dir = navigate_to_inode(vol, new_parent_path);
-    }
-    if (!new_dir) {
-        ntfs_inode_close(ni);
-        ntfs_inode_close(old_dir);
-        return {false, "Destination parent directory not found"};
-    }
-
     auto old_uname = to_ntfschar(old_parts.back());
-    auto new_uname = to_ntfschar(new_parts.back());
-
-    int rc = ntfs_link(ni, new_dir, new_uname.data(), static_cast<u8>(new_uname.size()));
-    if (rc != 0) {
-        ntfs_inode_close(ni);
-        ntfs_inode_close(old_dir);
-        ntfs_inode_close(new_dir);
-        return {false, "Failed to create new link: " + new_rel_path + " — " + strerror(errno)};
-    }
-
-    // Remove old link
+    // ntfs_delete() closes BOTH `ni` AND `old_dir` (see remove() above).
     rc = ntfs_delete(vol, old_rel_path.c_str(), ni, old_dir,
                      old_uname.data(), static_cast<u8>(old_uname.size()));
-    // ntfs_delete() closes BOTH `ni` AND `old_dir` (see remove() above). Only
-    // `new_dir` (from ntfs_link, which does not close it) must be closed here.
-    // Closing old_dir again was a double-close that corrupted the inode cache.
-    ntfs_inode_close(new_dir);
-
     if (rc != 0) {
         return {false, "Failed to remove old link: " + old_rel_path + " — " + strerror(errno)};
     }
@@ -826,9 +843,12 @@ NtfsResult NtfsWriter::read_file(const std::string& rel_path,
 int64_t NtfsWriter::compute_total_bytes(const std::string& local_path) {
     int64_t total = 0;
     std::error_code ec;
-    for (auto& entry : fs::recursive_directory_iterator(local_path, ec)) {
-        if (entry.is_regular_file(ec)) {
-            total += static_cast<int64_t>(entry.file_size(ec));
+    fs::recursive_directory_iterator it(local_path, fs::directory_options::skip_permission_denied, ec);
+    for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry_ec;
+        if (it->is_regular_file(entry_ec)) {
+            const auto size = it->file_size(entry_ec);
+            if (!entry_ec) total += static_cast<int64_t>(size);
         }
     }
     return total;

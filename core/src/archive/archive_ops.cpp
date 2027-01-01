@@ -6,7 +6,8 @@
 
 #include "fcxl/archive/archive_reader.h"
 #include "fcxl/archive/archive_writer.h"
-#include "single_stream.h"
+#include "entry_names.h"
+#include "read_handle.h"
 
 #include "mz.h"
 #include "mz_strm.h"
@@ -18,6 +19,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -25,20 +27,24 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include <sys/stat.h>
 
 namespace fcxl::archive {
 namespace {
 
 namespace stdfs = std::filesystem;
 
-using ArchiveReadPtr = std::unique_ptr<struct archive, decltype(&archive_read_free)>;
+using detail::ArchiveReadPtr;
 
 std::atomic_bool g_archive_ops_cancelled{false};
 
@@ -55,20 +61,6 @@ auto should_cancel(const std::atomic<bool>* cancelled) -> bool {
         return true;
     }
     return cancelled != nullptr && cancelled->load(std::memory_order_relaxed);
-}
-
-auto to_archive_error(const std::string& message,
-                      const std::string& path,
-                      struct archive* reader = nullptr) -> common::Error {
-    std::string details = message;
-    if (reader != nullptr) {
-        const char* archive_message = archive_error_string(reader);
-        if (archive_message != nullptr && archive_message[0] != '\0') {
-            details += ": ";
-            details += archive_message;
-        }
-    }
-    return make_error(common::ErrorCode::ArchiveError, std::move(details), path);
 }
 
 auto minizip_error_to_result(int32_t code,
@@ -151,54 +143,6 @@ auto is_same_or_child(std::string_view candidate, std::string_view root) -> bool
         return false;
     }
     return candidate.compare(0, root.size(), root) == 0 && candidate[root.size()] == '/';
-}
-
-auto configure_reader(struct archive* reader, const std::string& path) -> common::Result<void> {
-    if (archive_read_support_filter_all(reader) < ARCHIVE_OK) {
-        return to_archive_error("Failed to enable archive filters", path, reader);
-    }
-    if (detail::enable_read_formats(reader, path) < ARCHIVE_OK) {
-        return to_archive_error("Failed to enable archive formats", path, reader);
-    }
-    return {};
-}
-
-auto open_reader(std::string_view path) -> common::Result<ArchiveReadPtr> {
-    if (path.empty()) {
-        return make_error(common::ErrorCode::InvalidArgument,
-                          "Archive path cannot be empty");
-    }
-
-    const stdfs::path archive_path(path);
-    std::error_code ec;
-    if (!stdfs::exists(archive_path, ec)) {
-        return make_error(common::ErrorCode::NotFound,
-                          "Archive does not exist",
-                          archive_path.string());
-    }
-    if (ec) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to access archive path",
-                          archive_path.string());
-    }
-
-    ArchiveReadPtr reader(archive_read_new(), &archive_read_free);
-    if (!reader) {
-        return make_error(common::ErrorCode::ArchiveError,
-                          "Failed to allocate archive reader",
-                          archive_path.string());
-    }
-
-    const auto configure_result = configure_reader(reader.get(), archive_path.string());
-    if (!configure_result.has_value()) {
-        return configure_result.error();
-    }
-
-    if (archive_read_open_filename(reader.get(), archive_path.c_str(), 10240) < ARCHIVE_OK) {
-        return to_archive_error("Failed to open archive", archive_path.string(), reader.get());
-    }
-
-    return reader;
 }
 
 auto lowercase_copy(std::string value) -> std::string {
@@ -364,218 +308,122 @@ auto make_temp_path(std::string_view archive_path, std::string_view suffix) -> s
     return std::string(archive_path) + "." + std::string(suffix) + "." + stamp + ".tmp";
 }
 
-auto directory_file_totals(const stdfs::path& root,
-                          const std::atomic<bool>* cancelled = nullptr)
-    -> common::Result<std::pair<int64_t, int>> {
-    std::error_code ec;
-    int64_t bytes_total = 0;
-    int files_total = 0;
+/// Каким архив был, когда его начали править.
+struct ArchiveState {
+    dev_t device = 0;
+    ino_t inode = 0;
+    off_t size = 0;
+    struct timespec modified {};
 
-    stdfs::recursive_directory_iterator it(
-        root,
-        stdfs::directory_options::skip_permission_denied,
-        ec);
-    if (ec) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to iterate temporary directory",
-                          root.string());
+    static auto of(const std::string& path) -> std::optional<ArchiveState> {
+        struct stat info {};
+        if (::stat(path.c_str(), &info) != 0) {
+            return std::nullopt;
+        }
+        return ArchiveState{info.st_dev, info.st_ino, info.st_size, info.st_mtimespec};
     }
 
-    const stdfs::recursive_directory_iterator end;
-    while (it != end) {
-        if (should_cancel(cancelled)) {
-            return cancelled_error(root.string());
-        }
+    /// Номер файла не сверяется: на флешках и сетевых дисках он меняется сам по себе.
+    [[nodiscard]] auto same_content(const ArchiveState& other) const -> bool {
+        return size == other.size && modified.tv_sec == other.modified.tv_sec &&
+               modified.tv_nsec == other.modified.tv_nsec;
+    }
 
-        const stdfs::directory_entry& entry = *it;
-        if (entry.is_regular_file(ec)) {
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to inspect temporary file",
-                                  entry.path().string());
-            }
-            const uintmax_t file_size = entry.file_size(ec);
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to read temporary file size",
-                                  entry.path().string());
-            }
-            if (file_size > static_cast<uintmax_t>(std::numeric_limits<int64_t>::max()) - bytes_total) {
-                return make_error(common::ErrorCode::InvalidArgument,
-                                  "Temporary archive content is too large",
-                                  entry.path().string());
-            }
-            bytes_total += static_cast<int64_t>(file_size);
-            files_total += 1;
-        }
+    [[nodiscard]] auto is_file(const stdfs::path& path) const -> bool {
+        struct stat info {};
+        return ::stat(path.c_str(), &info) == 0 && info.st_dev == device && info.st_ino == inode;
+    }
+};
 
-        it.increment(ec);
+/// Один архив правят по одному. Вторая правка, начатая рядом с первой, собирала бы новый архив из
+/// старого содержимого — и, закончив, стирала сделанное первой.
+class ArchiveEdit {
+public:
+    /// Ждёт своей очереди. Дальше — только с `path()`: настоящим путём, не ссылкой на архив, иначе
+    /// готовый архив лёг бы на место ссылки.
+    static auto begin(std::string_view archive_path, const std::atomic<bool>* cancelled)
+        -> common::Result<std::shared_ptr<ArchiveEdit>> {
+        std::error_code ec;
+        stdfs::path path = stdfs::canonical(stdfs::path(archive_path), ec);
         if (ec) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed to advance temporary directory iterator",
-                              root.string());
+            path = stdfs::path(archive_path);
         }
-    }
-
-    return std::make_pair(bytes_total, files_total);
-}
-
-auto copy_file_content(const stdfs::path& source,
-                       const stdfs::path& destination,
-                       const std::atomic<bool>* cancelled) -> common::Result<void> {
-    std::ifstream input(source, std::ios::binary);
-    if (!input.is_open()) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to open source file",
-                          source.string());
-    }
-
-    std::ofstream output(destination, std::ios::binary | std::ios::trunc);
-    if (!output.is_open()) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to open destination file",
-                          destination.string());
-    }
-
-    std::array<char, 256 * 1024> buffer{};
-    while (input.good()) {
-        if (should_cancel(cancelled)) {
-            return cancelled_error(source.string());
-        }
-
-        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        const std::streamsize read_size = input.gcount();
-        if (read_size <= 0) {
-            continue;
-        }
-
-        output.write(buffer.data(), read_size);
-        if (!output.good()) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed while writing destination file",
-                              destination.string());
-        }
-    }
-
-    if (!input.eof() && input.fail()) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed while reading source file",
-                          source.string());
-    }
-
-    return {};
-}
-
-auto copy_path_recursive(const stdfs::path& source,
-                         const stdfs::path& destination,
-                         const std::atomic<bool>* cancelled) -> common::Result<void> {
-    std::error_code ec;
-    if (!stdfs::exists(source, ec)) {
-        return make_error(common::ErrorCode::NotFound,
-                          "Source path does not exist",
-                          source.string());
-    }
-    if (ec) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to inspect source path",
-                          source.string());
-    }
-
-    if (stdfs::is_regular_file(source, ec)) {
-        if (ec) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed to inspect source file",
-                              source.string());
-        }
-        stdfs::create_directories(destination.parent_path(), ec);
-        if (ec) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed to create destination directory",
-                              destination.parent_path().string());
-        }
-        return copy_file_content(source, destination, cancelled);
-    }
-
-    if (stdfs::is_directory(source, ec)) {
-        if (ec) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed to inspect source directory",
-                              source.string());
-        }
-
-        stdfs::create_directories(destination, ec);
-        if (ec) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed to create destination directory",
-                              destination.string());
-        }
-
-        stdfs::recursive_directory_iterator it(
-            source,
-            stdfs::directory_options::skip_permission_denied,
-            ec);
-        if (ec) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed to iterate source directory",
-                              source.string());
-        }
-
-        const stdfs::recursive_directory_iterator end;
-        while (it != end) {
+        const std::string key = detail::entry_key(path.string());
+        std::unique_lock<std::mutex> lock(mutex());
+        while (busy().count(key) != 0) {
             if (should_cancel(cancelled)) {
-                return cancelled_error(source.string());
+                return cancelled_error(path.string());
             }
-
-            const stdfs::directory_entry& entry = *it;
-            const stdfs::path relative_path = stdfs::relative(entry.path(), source, ec);
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to compute relative path",
-                                  entry.path().string());
-            }
-
-            const stdfs::path target_path = destination / relative_path;
-            if (entry.is_directory(ec)) {
-                if (ec) {
-                    return make_error(common::ErrorCode::IOError,
-                                      "Failed to inspect directory entry",
-                                      entry.path().string());
-                }
-                stdfs::create_directories(target_path, ec);
-                if (ec) {
-                    return make_error(common::ErrorCode::IOError,
-                                      "Failed to create target directory",
-                                      target_path.string());
-                }
-            } else if (entry.is_regular_file(ec)) {
-                if (ec) {
-                    return make_error(common::ErrorCode::IOError,
-                                      "Failed to inspect file entry",
-                                      entry.path().string());
-                }
-                const auto copy_result = copy_file_content(entry.path(), target_path, cancelled);
-                if (!copy_result.has_value()) {
-                    return copy_result.error();
-                }
-            }
-
-            it.increment(ec);
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to advance source iterator",
-                                  source.string());
-            }
+            released().wait_for(lock, std::chrono::milliseconds(50));
         }
+        const auto state = ArchiveState::of(path.string());
+        if (!state.has_value()) {
+            return make_error(common::ErrorCode::NotFound, "Archive does not exist", path.string());
+        }
+        busy().insert(key);
+        return std::shared_ptr<ArchiveEdit>(new ArchiveEdit(path.string(), key, *state));
+    }
 
+    ~ArchiveEdit() {
+        std::error_code ec;
+        stdfs::remove(stdfs::path(draft_), ec);
+        {
+            const std::lock_guard<std::mutex> lock(mutex());
+            busy().erase(key_);
+        }
+        released().notify_all();
+    }
+    ArchiveEdit(const ArchiveEdit&) = delete;
+    auto operator=(const ArchiveEdit&) -> ArchiveEdit& = delete;
+
+    [[nodiscard]] auto path() const -> const std::string& { return path_; }
+    [[nodiscard]] auto state() const -> const ArchiveState& { return state_; }
+    /// Черновик рядом с архивом: всё делается в нём, не удалось — он исчезает вместе с правкой.
+    [[nodiscard]] auto draft() const -> const std::string& { return draft_; }
+
+    /// Готовый черновик — на место архива, одним переименованием.
+    auto finish(const std::atomic<bool>* cancelled) -> common::Result<void> {
+        if (should_cancel(cancelled)) {
+            return cancelled_error(path_);
+        }
+        const auto now = ArchiveState::of(path_);
+        if (!now.has_value() || !now->same_content(state_)) {
+            return make_error(common::ErrorCode::IOError,
+                              "The archive was changed by another program; your change was not applied",
+                              path_);
+        }
+        // Права и метки Finder — прежнего архива.
+        (void)copyfile(path_.c_str(), draft_.c_str(), nullptr, COPYFILE_SECURITY | COPYFILE_XATTR);
+        std::error_code ec;
+        // Список записей помнят по дате архива, а копия взяла дату прежнего: новая правка была бы
+        // не видна.
+        stdfs::last_write_time(stdfs::path(draft_), stdfs::file_time_type::clock::now(), ec);
+        stdfs::rename(stdfs::path(draft_), stdfs::path(path_), ec);
+        if (ec) {
+            return make_error(common::ErrorCode::IOError, "Failed to replace original archive", path_);
+        }
         return {};
     }
 
-    return make_error(common::ErrorCode::NotSupported,
-                      "Only regular files and directories are supported",
-                      source.string());
-}
+private:
+    ArchiveEdit(std::string path, std::string key, ArchiveState state)
+        : path_(std::move(path)), key_(std::move(key)), draft_(make_temp_path(path_, "edit")), state_(state) {}
 
-struct ZipAddPlan {
+    static auto mutex() -> std::mutex& { static std::mutex value; return value; }
+    static auto busy() -> std::unordered_set<std::string>& {
+        static std::unordered_set<std::string> value;
+        return value;
+    }
+    static auto released() -> std::condition_variable& { static std::condition_variable value; return value; }
+
+    std::string path_;
+    std::string key_;
+    std::string draft_;
+    ArchiveState state_;
+};
+
+/// Что добавляется в архив: папки и файлы под именами записей.
+struct AddPlan {
     struct FileItem {
         std::string source_path;
         std::string archive_entry;
@@ -587,17 +435,22 @@ struct ZipAddPlan {
     int64_t bytes_total = 0;
 };
 
-auto gather_zip_add_plan(const std::vector<std::string>& paths,
-                         std::string_view base_path,
-                         const std::atomic<bool>* cancelled)
-    -> common::Result<ZipAddPlan> {
-    ZipAddPlan plan;
+/// @p names — имя записи для каждого пути (`detail::distinct_entry_names`).
+/// @p archive — сам архив: лежащий в добавляемой папке, в себя он не идёт.
+auto gather_add_plan(const std::vector<std::string>& paths,
+                     const std::vector<std::string>& names,
+                     std::string_view base_path,
+                     const ArchiveState& archive,
+                     const std::atomic<bool>* cancelled)
+    -> common::Result<AddPlan> {
+    AddPlan plan;
     std::set<std::string> seen_directories;
     std::error_code ec;
 
     const std::string normalized_base = normalize_archive_path(base_path);
 
-    for (const std::string& raw_source : paths) {
+    for (std::size_t index = 0; index < paths.size(); ++index) {
+        const std::string& raw_source = paths[index];
         if (should_cancel(cancelled)) {
             return cancelled_error(raw_source);
         }
@@ -614,8 +467,7 @@ auto gather_zip_add_plan(const std::vector<std::string>& paths,
                               source_path.string());
         }
 
-        const std::string source_name = source_path.filename().string();
-        const std::string archive_root = join_archive_paths(normalized_base, source_name);
+        const std::string archive_root = join_archive_paths(normalized_base, names[index]);
 
         if (stdfs::is_regular_file(source_path, ec)) {
             if (ec) {
@@ -629,7 +481,7 @@ auto gather_zip_add_plan(const std::vector<std::string>& paths,
                                   "Failed to read source file size",
                                   source_path.string());
             }
-            plan.files.push_back(ZipAddPlan::FileItem{
+            plan.files.push_back(AddPlan::FileItem{
                 source_path.string(),
                 archive_root,
                 static_cast<int64_t>(file_size)
@@ -689,7 +541,7 @@ auto gather_zip_add_plan(const std::vector<std::string>& paths,
                 if (!dir_entry.empty() && seen_directories.insert(dir_entry).second) {
                     plan.directories.push_back(dir_entry);
                 }
-            } else if (entry.is_regular_file(ec)) {
+            } else if (entry.is_regular_file(ec) && !archive.is_file(entry.path())) {
                 if (ec) {
                     return make_error(common::ErrorCode::IOError,
                                       "Failed to inspect source file entry",
@@ -703,7 +555,7 @@ auto gather_zip_add_plan(const std::vector<std::string>& paths,
                 }
                 const std::string entry_path =
                     join_archive_paths(archive_root, relative.generic_string());
-                plan.files.push_back(ZipAddPlan::FileItem{
+                plan.files.push_back(AddPlan::FileItem{
                     entry.path().string(),
                     entry_path,
                     static_cast<int64_t>(file_size)
@@ -796,19 +648,14 @@ int32_t zip_writer_progress_cb(void* /*handle*/,
     return MZ_OK;
 }
 
-/// Appends straight into `archive_path`. NOT safe on its own — see the wrapper below.
-auto zip_append_files_in_place(const std::string& archive_path,
-                               const std::vector<std::string>& file_paths,
-                               std::string_view base_path,
-                               const std::atomic<bool>* cancelled,
-                               ArchiveOps::ArchiveProgressCallback progress_callback)
+/// Дописывает в `archive_path` — черновик правки, не сам архив: minizip затирает оглавление с первой
+/// же записью и возвращает его, только закрывая файл.
+auto zip_append(const std::string& archive_path,
+                const AddPlan& plan,
+                const std::string& password,
+                const std::atomic<bool>* cancelled,
+                ArchiveOps::ArchiveProgressCallback progress_callback)
     -> common::Result<void> {
-    const auto plan_result = gather_zip_add_plan(file_paths, base_path, cancelled);
-    if (!plan_result.has_value()) {
-        return plan_result.error();
-    }
-    const ZipAddPlan plan = plan_result.value();
-
     void* writer = mz_zip_writer_create();
     if (writer == nullptr) {
         return make_error(common::ErrorCode::ArchiveError,
@@ -828,6 +675,10 @@ auto zip_append_files_in_place(const std::string& archive_path,
     mz_zip_writer_set_compress_level(writer, 6);
     mz_zip_writer_set_follow_links(writer, 0);
     mz_zip_writer_set_store_links(writer, 0);
+    if (!password.empty()) {
+        mz_zip_writer_set_password(writer, password.c_str());
+        mz_zip_writer_set_aes(writer, 1);
+    }
 
     ZipProgressContext progress_context;
     progress_context.progress_callback = std::move(progress_callback);
@@ -835,10 +686,9 @@ auto zip_append_files_in_place(const std::string& archive_path,
     progress_context.total_bytes = std::max<int64_t>(plan.bytes_total, 1);
     progress_context.total_files = static_cast<int>(plan.directories.size() + plan.files.size());
 
-    if (progress_context.progress_callback != nullptr) {
-        mz_zip_writer_set_progress_cb(writer, &progress_context, zip_writer_progress_cb);
-        mz_zip_writer_set_progress_interval(writer, 120);
-    }
+    // И без показа хода: через этот же вызов прерывается запись большого файла.
+    mz_zip_writer_set_progress_cb(writer, &progress_context, zip_writer_progress_cb);
+    mz_zip_writer_set_progress_interval(writer, 120);
 
     int32_t status = mz_zip_writer_open_file(writer, archive_path.c_str(), 0, 1);
     if (status != MZ_OK) {
@@ -846,40 +696,41 @@ auto zip_append_files_in_place(const std::string& archive_path,
         return minizip_error_to_result(status, "Failed to open archive for append", archive_path);
     }
 
+    const auto give_up = [&](common::Error error) -> common::Result<void> {
+        mz_zip_writer_close(writer);
+        delete_writer();
+        return should_cancel(cancelled) ? cancelled_error(archive_path) : error;
+    };
+
     int files_done = 0;
     int64_t bytes_done = 0;
-
-    for (const std::string& directory_entry : plan.directories) {
-        if (should_cancel(cancelled)) {
-            mz_zip_writer_close(writer);
-            delete_writer();
-            return cancelled_error(archive_path);
-        }
-
-        const auto dir_result = add_zip_directory_entry(writer, directory_entry, archive_path);
-        if (!dir_result.has_value()) {
-            mz_zip_writer_close(writer);
-            delete_writer();
-            return dir_result.error();
-        }
-
-        files_done += 1;
+    const auto report = [&](const std::string& entry) {
         if (progress_context.progress_callback != nullptr) {
             progress_context.progress_callback(
-                directory_entry,
-                bytes_done,
+                entry,
+                std::clamp<int64_t>(bytes_done, 0, progress_context.total_bytes),
                 progress_context.total_bytes,
                 files_done,
                 std::max(progress_context.total_files, 1),
                 -1);
         }
+    };
+
+    for (const std::string& directory_entry : plan.directories) {
+        if (should_cancel(cancelled)) {
+            return give_up(cancelled_error(archive_path));
+        }
+        const auto dir_result = add_zip_directory_entry(writer, directory_entry, archive_path);
+        if (!dir_result.has_value()) {
+            return give_up(dir_result.error());
+        }
+        files_done += 1;
+        report(directory_entry);
     }
 
-    for (const ZipAddPlan::FileItem& file_item : plan.files) {
+    for (const AddPlan::FileItem& file_item : plan.files) {
         if (should_cancel(cancelled)) {
-            mz_zip_writer_close(writer);
-            delete_writer();
-            return cancelled_error(archive_path);
+            return give_up(cancelled_error(archive_path));
         }
 
         progress_context.current_file = file_item.archive_entry;
@@ -891,26 +742,21 @@ auto zip_append_files_in_place(const std::string& archive_path,
                                         file_item.source_path.c_str(),
                                         file_item.archive_entry.c_str());
         if (status != MZ_OK) {
-            const bool cancelled_now = should_cancel(cancelled);
-            mz_zip_writer_close(writer);
-            delete_writer();
-            if (cancelled_now) {
-                return cancelled_error(archive_path);
-            }
-            return minizip_error_to_result(status, "Failed to append file to ZIP", archive_path);
+            return give_up(minizip_error_to_result(status, "Failed to append file to ZIP",
+                                                   file_item.source_path));
+        }
+        // Конец файла minizip принимает как есть, даже если файл укоротили на ходу.
+        std::error_code ec;
+        const uintmax_t size_now = stdfs::file_size(file_item.source_path, ec);
+        if (ec || static_cast<int64_t>(size_now) < file_item.size) {
+            return give_up(make_error(common::ErrorCode::IOError,
+                                      "Source file became shorter while it was being read",
+                                      file_item.source_path));
         }
 
         bytes_done += std::max<int64_t>(file_item.size, 0);
         files_done += 1;
-        if (progress_context.progress_callback != nullptr) {
-            progress_context.progress_callback(
-                file_item.archive_entry,
-                std::clamp<int64_t>(bytes_done, 0, progress_context.total_bytes),
-                progress_context.total_bytes,
-                files_done,
-                std::max(progress_context.total_files, 1),
-                -1);
-        }
+        report(file_item.archive_entry);
     }
 
     status = mz_zip_writer_close(writer);
@@ -990,683 +836,477 @@ auto zip_copy_entry_with_info(void* writer,
     return err;
 }
 
-/// Append via a temp copy and swap it in at the very end — the identical protection
-/// zip_delete_entries and zip_rename_entry below already give themselves. Appending was the
-/// one zip mutation still writing into the user's file: minizip's append mode overwrites the
-/// archive's central directory the moment the first entry is written and only rebuilds it on
-/// close, so ANY interruption (cancel, crash, power loss) left the archive with no directory
-/// at all — unopenable, everything inside it lost. There is no atomic in-place append in any
-/// zip library; staging a copy and renaming is what every file manager does.
-auto zip_append_files(const std::string& archive_path,
-                      const std::vector<std::string>& file_paths,
-                      std::string_view base_path,
-                      const std::atomic<bool>* cancelled,
-                      ArchiveOps::ArchiveProgressCallback progress_callback)
-    -> common::Result<void> {
-    const std::string temp_path = make_temp_path(archive_path, "add");
-    std::error_code ec;
+/// Запись, которая уже есть в архиве.
+struct PresentEntry {
+    std::string path;        // без косой черты в конце
+    std::string hard_link;   // на какую запись ведёт жёсткая ссылка; пусто — не ссылка
+    int64_t size = 0;
+    bool directory = false;
+    bool encrypted = false;
+};
 
-    // COPYFILE_CLONE: on APFS this is an instant copy-on-write clone costing no extra space;
-    // on other filesystems it degrades to a normal copy.
-    if (copyfile(archive_path.c_str(), temp_path.c_str(), nullptr,
-                 COPYFILE_CLONE | COPYFILE_ALL) != 0) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to stage a working copy of the archive",
-                          archive_path);
+/// Что лежит в архиве. Имена сравниваются так, как их сравнит диск Mac при распаковке.
+class Present {
+public:
+    explicit Present(std::vector<PresentEntry> entries) : entries_(std::move(entries)) {
+        for (const PresentEntry& entry : entries_) {
+            // У папки может не быть своей записи: её имя занимает то, что в ней лежит.
+            for (auto end = entry.path.find('/'); end != std::string::npos; end = entry.path.find('/', end + 1)) {
+                folders_.emplace(detail::entry_key(entry.path.substr(0, end)), entry.path.substr(0, end));
+            }
+            if (entry.directory) {
+                folders_.emplace(detail::entry_key(entry.path), entry.path);
+            } else {
+                files_[detail::entry_key(entry.path)].push_back(entry.path);
+            }
+        }
     }
 
-    auto result = zip_append_files_in_place(temp_path, file_paths, base_path,
-                                            cancelled, std::move(progress_callback));
-
-    // A cancel raised WHILE a single file was being written cannot stop minizip: it throws
-    // away whatever its progress callback returns (mz_zip_rw.c calls progress_cb and ignores
-    // the result), so the write runs to completion and reports success. Our cancel check only
-    // ever bit BETWEEN files — which is no help at all when the user is adding one big file,
-    // and is exactly why a cancelled file still turned up in the archive.
-    //
-    // Honour the cancel here instead: the staged copy is discarded and the user's archive is
-    // left exactly as it was. The write itself still finishes first (wasted work on the temp),
-    // but the promise the user cares about — "cancel means it is not in there" — holds.
-    if (!result.has_value() || should_cancel(cancelled)) {
-        stdfs::remove(stdfs::path(temp_path), ec);   // original never touched
-        return result.has_value() ? common::Result<void>(cancelled_error(archive_path)) : result;
+    [[nodiscard]] auto entries() const -> const std::vector<PresentEntry>& { return entries_; }
+    [[nodiscard]] auto has_folder(const std::string& path) const -> bool {
+        return folders_.count(detail::entry_key(path)) != 0;
+    }
+    [[nodiscard]] auto has_file(const std::string& path) const -> bool {
+        return files_.count(detail::entry_key(path)) != 0;
+    }
+    /// Файлы под этим именем, как они записаны в архиве.
+    [[nodiscard]] auto files_named(const std::string& path) const -> std::vector<std::string> {
+        const auto found = files_.find(detail::entry_key(path));
+        return found == files_.end() ? std::vector<std::string>() : found->second;
+    }
+    /// Папка, которая в архиве уже есть, — под её прежним написанием: «docs» идёт в «Docs», а не
+    /// становится второй папкой рядом.
+    [[nodiscard]] auto folder_spelling(const std::string& path) const -> std::string {
+        const auto found = folders_.find(detail::entry_key(path));
+        if (found != folders_.end()) return found->second;
+        const auto slash = path.find_last_of('/');
+        if (slash == std::string::npos) return path;
+        return folder_spelling(path.substr(0, slash)) + path.substr(slash);
+    }
+    [[nodiscard]] auto any_encrypted() const -> bool {
+        return std::any_of(entries_.begin(), entries_.end(),
+                           [](const PresentEntry& entry) { return entry.encrypted; });
     }
 
-    stdfs::rename(stdfs::path(temp_path), stdfs::path(archive_path), ec);
-    if (ec) {
-        stdfs::remove(stdfs::path(temp_path), ec);
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to replace original archive",
-                          archive_path);
-    }
+private:
+    std::vector<PresentEntry> entries_;
+    std::unordered_map<std::string, std::string> folders_;
+    std::unordered_map<std::string, std::vector<std::string>> files_;
+};
 
-    // COPYFILE_ALL cloned the original's timestamps onto the staging copy, so the archive
-    // would come out of the swap claiming it was never modified. The reader caches its entry
-    // list by path+mtime, so it would keep serving the OLD listing forever — the file really
-    // is inside, but nothing ever shows it. Stamp the archive as modified now.
-    stdfs::last_write_time(stdfs::path(archive_path),
-                           stdfs::file_time_type::clock::now(), ec);
+auto parent_of(const std::string& path) -> std::string {
+    const auto slash = path.find_last_of('/');
+    return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+/// План под имена архива: папки сливаются с теми, что уже есть, файл не встаёт на место папки и
+/// наоборот. Возвращает файлы архива, которым новые приходят на смену.
+auto fit_plan(AddPlan& plan, const Present& present, const std::string& archive_path)
+    -> common::Result<std::unordered_set<std::string>> {
+    const auto blocked_by_file = [&](std::string path) {
+        for (; !path.empty(); path = parent_of(path)) {
+            if (present.has_file(path)) return true;
+        }
+        return false;
+    };
+    const auto refuse = [&](const char* what, const std::string& entry) {
+        return make_error(common::ErrorCode::AlreadyExists, std::string(what) + ": " + entry, archive_path);
+    };
+
+    std::vector<std::string> new_directories;
+    for (const std::string& directory : plan.directories) {
+        const std::string path = normalize_archive_path(directory);
+        if (blocked_by_file(path)) {
+            return refuse("A file with this name is already in the archive", path);
+        }
+        if (!present.has_folder(path)) {
+            new_directories.push_back(to_directory_entry_name(present.folder_spelling(path)));
+        }
+    }
+    plan.directories = std::move(new_directories);
+
+    std::unordered_set<std::string> replaced;
+    for (AddPlan::FileItem& item : plan.files) {
+        const std::string path = normalize_archive_path(item.archive_entry);
+        const std::string folder = parent_of(path);
+        if (present.has_folder(path)) {
+            return refuse("A folder with this name is already in the archive", path);
+        }
+        if (blocked_by_file(folder)) {
+            return refuse("A file with this name is already in the archive", folder);
+        }
+        for (std::string& name : present.files_named(path)) {
+            replaced.insert(std::move(name));
+        }
+        item.archive_entry = folder.empty()
+            ? path : join_archive_paths(present.folder_spelling(folder), path.substr(folder.size() + 1));
+    }
+    return replaced;
+}
+
+/// Сама запись или то, что в ней, есть среди @p targets.
+auto covers(const std::unordered_set<std::string>& targets, const std::string& path) -> bool {
+    for (auto end = path.find('/'); end != std::string::npos; end = path.find('/', end + 1)) {
+        if (targets.count(path.substr(0, end)) != 0) return true;
+    }
+    return targets.count(path) != 0;
+}
+
+// ─── ZIP ─────────────────────────────────────────────────────────────────────
+
+struct ZipReader {
+    void* handle = mz_zip_reader_create();
+    ZipReader() = default;
+    ~ZipReader() {
+        if (handle != nullptr) {
+            mz_zip_reader_close(handle);
+            mz_zip_reader_delete(&handle);
+        }
+    }
+    ZipReader(const ZipReader&) = delete;
+    auto operator=(const ZipReader&) -> ZipReader& = delete;
+};
+
+auto zip_entry_is_directory(const mz_zip_file* info) -> bool {
+    const std::string_view name = info->filename;
+    return (!name.empty() && name.back() == '/') ||
+           mz_zip_attrib_is_dir(info->external_fa, info->version_madeby) == MZ_OK;
+}
+
+auto zip_present(const std::string& archive_path, const std::atomic<bool>* cancelled)
+    -> common::Result<Present> {
+    ZipReader reader;
+    if (reader.handle == nullptr) {
+        return make_error(common::ErrorCode::ArchiveError, "Failed to allocate ZIP reader", archive_path);
+    }
+    int32_t status = mz_zip_reader_open_file(reader.handle, archive_path.c_str());
+    if (status != MZ_OK) {
+        return minizip_error_to_result(status, "Failed to open ZIP for reading", archive_path);
+    }
+    std::vector<PresentEntry> entries;
+    for (status = mz_zip_reader_goto_first_entry(reader.handle); status == MZ_OK;
+         status = mz_zip_reader_goto_next_entry(reader.handle)) {
+        if (should_cancel(cancelled)) {
+            return cancelled_error(archive_path);
+        }
+        mz_zip_file* info = nullptr;
+        const int32_t info_status = mz_zip_reader_entry_get_info(reader.handle, &info);
+        if (info_status != MZ_OK || info == nullptr || info->filename == nullptr) {
+            return minizip_error_to_result(info_status, "Failed to get ZIP entry info", archive_path);
+        }
+        const bool directory = zip_entry_is_directory(info);
+        entries.push_back(PresentEntry{normalize_archive_path(info->filename), "",
+                                       info->uncompressed_size, directory,
+                                       !directory && (info->flag & MZ_ZIP_FLAG_ENCRYPTED) != 0});
+    }
+    if (status != MZ_END_OF_LIST) {
+        return minizip_error_to_result(status, "Failed to iterate ZIP entries", archive_path);
+    }
+    return Present(std::move(entries));
+}
+
+/// Подходит ли пароль к архиву: расшифровывается самая маленькая из закрытых записей. Иначе в
+/// архив с одним паролем лёг бы файл с другим.
+auto zip_check_password(const std::string& archive_path, const Present& present,
+                        const std::string& password) -> common::Result<void> {
+    const auto refused = [&] {
+        return make_error(common::ErrorCode::PermissionDenied,
+                          "The archive is protected: password required or invalid password", archive_path);
+    };
+    if (password.empty()) {
+        return refused();
+    }
+    const PresentEntry* smallest = nullptr;
+    for (const PresentEntry& entry : present.entries()) {
+        if (entry.encrypted && (smallest == nullptr || entry.size < smallest->size)) smallest = &entry;
+    }
+    ZipReader reader;
+    if (reader.handle == nullptr ||
+        mz_zip_reader_open_file(reader.handle, archive_path.c_str()) != MZ_OK) {
+        return make_error(common::ErrorCode::ArchiveError, "Failed to open ZIP for reading", archive_path);
+    }
+    mz_zip_reader_set_password(reader.handle, password.c_str());
+    for (int32_t status = mz_zip_reader_goto_first_entry(reader.handle); status == MZ_OK;
+         status = mz_zip_reader_goto_next_entry(reader.handle)) {
+        mz_zip_file* info = nullptr;
+        if (mz_zip_reader_entry_get_info(reader.handle, &info) != MZ_OK ||
+            (info->flag & MZ_ZIP_FLAG_ENCRYPTED) == 0 ||
+            normalize_archive_path(info->filename) != smallest->path) {
+            continue;
+        }
+        if (mz_zip_reader_entry_open(reader.handle) != MZ_OK) {
+            return refused();
+        }
+        std::vector<char> buffer(64 * 1024);
+        int32_t got = 0;
+        while ((got = mz_zip_reader_entry_read(reader.handle, buffer.data(),
+                                               static_cast<int32_t>(buffer.size()))) > 0) {
+        }
+        // Закрытие сверяет контрольную сумму: у старого шифрования ZIP чужой пароль узнаётся по ней.
+        const int32_t closed = mz_zip_reader_entry_close(reader.handle);
+        return got < 0 || closed != MZ_OK ? common::Result<void>(refused()) : common::Result<void>();
+    }
     return {};
 }
 
-auto zip_delete_entries(const std::string& archive_path,
-                        const std::vector<std::string>& entry_paths,
-                        const std::atomic<bool>* cancelled,
-                        ArchiveOps::ArchiveProgressCallback progress_callback)
+/// Переписывает ZIP в @p output_path запись за записью, не распаковывая: @p place даёт имя, под
+/// которым запись ляжет, или nullopt — не переносить.
+auto zip_rewrite(const std::string& archive_path,
+                 const std::string& output_path,
+                 const std::function<std::optional<std::string>(const std::string&)>& place,
+                 const std::atomic<bool>* cancelled,
+                 const ArchiveOps::ArchiveProgressCallback& progress_callback)
     -> common::Result<void> {
-    std::unordered_set<std::string> targets;
-    for (const std::string& raw : entry_paths) {
-        const std::string normalized = normalize_archive_path(raw);
-        if (!normalized.empty()) {
-            targets.insert(normalized);
+    ZipReader reader;
+    struct Writer {
+        void* handle = mz_zip_writer_create();
+        ~Writer() {
+            if (handle != nullptr) {
+                mz_zip_writer_close(handle);
+                mz_zip_writer_delete(&handle);
+            }
         }
-    }
-
-    if (targets.empty()) {
-        return make_error(common::ErrorCode::InvalidArgument,
-                          "No archive entries were provided for deletion",
-                          archive_path);
-    }
-
-    const std::string temp_path = make_temp_path(archive_path, "erase");
-
-    void* reader = mz_zip_reader_create();
-    void* writer = mz_zip_writer_create();
-    if (reader == nullptr || writer == nullptr) {
-        if (reader != nullptr) {
-            void* handle = reader;
-            mz_zip_reader_delete(&handle);
-        }
-        if (writer != nullptr) {
-            void* handle = writer;
-            mz_zip_writer_delete(&handle);
-        }
+    } writer;
+    if (reader.handle == nullptr || writer.handle == nullptr) {
         return make_error(common::ErrorCode::ArchiveError,
                           "Failed to allocate ZIP reader/writer",
                           archive_path);
     }
 
-    auto cleanup = [&]() {
-        if (reader != nullptr) {
-            mz_zip_reader_close(reader);
-            void* handle = reader;
-            mz_zip_reader_delete(&handle);
-            reader = nullptr;
-        }
-        if (writer != nullptr) {
-            mz_zip_writer_close(writer);
-            void* handle = writer;
-            mz_zip_writer_delete(&handle);
-            writer = nullptr;
-        }
-        std::error_code ec;
-        stdfs::remove(stdfs::path(temp_path), ec);
-    };
-
-    int32_t status = mz_zip_reader_open_file(reader, archive_path.c_str());
+    int32_t status = mz_zip_reader_open_file(reader.handle, archive_path.c_str());
     if (status != MZ_OK) {
-        cleanup();
         return minizip_error_to_result(status, "Failed to open ZIP for reading", archive_path);
     }
-
-    status = mz_zip_writer_open_file(writer, temp_path.c_str(), 0, 0);
+    status = mz_zip_writer_open_file(writer.handle, output_path.c_str(), 0, 0);
     if (status != MZ_OK) {
-        cleanup();
-        return minizip_error_to_result(status, "Failed to open temporary ZIP", temp_path);
+        return minizip_error_to_result(status, "Failed to open temporary ZIP", output_path);
     }
 
-    int total_entries = zip_entry_count(reader);
-    total_entries = std::max(total_entries, 1);
+    const int total_entries = std::max(zip_entry_count(reader.handle), 1);
     int processed_entries = 0;
-    int removed_entries = 0;
+    int carried_entries = 0;
 
-    status = mz_zip_reader_goto_first_entry(reader);
-    while (status == MZ_OK) {
+    for (status = mz_zip_reader_goto_first_entry(reader.handle); status == MZ_OK;
+         status = mz_zip_reader_goto_next_entry(reader.handle)) {
         if (should_cancel(cancelled)) {
-            cleanup();
             return cancelled_error(archive_path);
         }
 
         mz_zip_file* file_info = nullptr;
-        status = mz_zip_reader_entry_get_info(reader, &file_info);
-        if (status != MZ_OK || file_info == nullptr || file_info->filename == nullptr) {
-            cleanup();
-            return minizip_error_to_result(status, "Failed to get ZIP entry info", archive_path);
+        const int32_t info_status = mz_zip_reader_entry_get_info(reader.handle, &file_info);
+        if (info_status != MZ_OK || file_info == nullptr || file_info->filename == nullptr) {
+            return minizip_error_to_result(info_status, "Failed to get ZIP entry info", archive_path);
         }
 
-        const std::string current_entry = normalize_archive_path(file_info->filename);
-        bool should_remove_entry = false;
-        for (const std::string& target : targets) {
-            if (is_same_or_child(current_entry, target)) {
-                should_remove_entry = true;
-                break;
+        const std::string there = normalize_archive_path(file_info->filename);
+        const std::optional<std::string> here = place(there);
+        if (here.has_value()) {
+            int32_t copied = MZ_OK;
+            if (*here == there) {
+                copied = mz_zip_writer_copy_from_reader(writer.handle, reader.handle);
+            } else {
+                const std::string name = zip_entry_is_directory(file_info)
+                    ? to_directory_entry_name(*here) : *here;
+                mz_zip_file renamed = *file_info;
+                renamed.filename = name.c_str();
+                copied = zip_copy_entry_with_info(writer.handle, reader.handle, &renamed);
             }
-        }
-
-        if (should_remove_entry) {
-            removed_entries += 1;
-        } else {
-            status = mz_zip_writer_copy_from_reader(writer, reader);
-            if (status != MZ_OK) {
-                cleanup();
-                return minizip_error_to_result(status, "Failed to copy ZIP entry", archive_path);
+            if (copied != MZ_OK) {
+                return minizip_error_to_result(copied, "Failed to copy ZIP entry", archive_path);
             }
+            carried_entries += 1;
         }
 
         processed_entries += 1;
         if (progress_callback != nullptr) {
-            progress_callback(
-                current_entry,
-                processed_entries,
-                total_entries,
-                processed_entries,
-                total_entries,
-                -1);
+            progress_callback(here.value_or(there), processed_entries, total_entries,
+                              processed_entries, total_entries, -1);
         }
-
-        status = mz_zip_reader_goto_next_entry(reader);
     }
-
     if (status != MZ_END_OF_LIST) {
-        cleanup();
         return minizip_error_to_result(status, "Failed to iterate ZIP entries", archive_path);
     }
 
-    if (removed_entries == 0) {
-        cleanup();
-        return make_error(common::ErrorCode::NotFound,
-                          "Entry not found in archive",
-                          archive_path);
-    }
-
-    // All entries removed — mz_zip_writer_close hangs on empty ZIP,
-    // so create a minimal empty ZIP file directly.
-    if (removed_entries == processed_entries) {
-        cleanup(); // closes reader/writer, removes temp_path
-
-        // Minimal empty ZIP: end-of-central-directory record (22 bytes)
-        static const uint8_t empty_zip[] = {
-            0x50, 0x4B, 0x05, 0x06,   // EOCD signature
-            0x00, 0x00,               // disk number
-            0x00, 0x00,               // disk with CD
-            0x00, 0x00,               // entries on this disk
-            0x00, 0x00,               // total entries
-            0x00, 0x00, 0x00, 0x00,   // CD size
-            0x00, 0x00, 0x00, 0x00,   // CD offset
-            0x00, 0x00                // comment length
-        };
-
-        std::ofstream out(archive_path, std::ios::binary | std::ios::trunc);
-        if (!out.is_open()) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed to create empty archive",
-                              archive_path);
-        }
-        out.write(reinterpret_cast<const char*>(empty_zip), sizeof(empty_zip));
-        out.close();
-
-        if (progress_callback != nullptr) {
-            progress_callback(
-                "Готово",
-                total_entries,
-                total_entries,
-                total_entries,
-                total_entries,
-                -1);
-        }
-
-        return {};
-    }
-
     uint8_t zip_cd = 0;
-    mz_zip_reader_get_zip_cd(reader, &zip_cd);
-    mz_zip_writer_set_zip_cd(writer, zip_cd);
+    mz_zip_reader_get_zip_cd(reader.handle, &zip_cd);
+    mz_zip_writer_set_zip_cd(writer.handle, zip_cd);
+    const int32_t closed = mz_zip_writer_close(writer.handle);
+    mz_zip_writer_delete(&writer.handle);
 
-    const int32_t close_reader_status = mz_zip_reader_close(reader);
-    void* reader_handle = reader;
-    mz_zip_reader_delete(&reader_handle);
-    reader = nullptr;
-
-    const int32_t close_writer_status = mz_zip_writer_close(writer);
-    void* writer_handle = writer;
-    mz_zip_writer_delete(&writer_handle);
-    writer = nullptr;
-
-    if (close_reader_status != MZ_OK || close_writer_status != MZ_OK) {
-        std::error_code ec;
-        stdfs::remove(stdfs::path(temp_path), ec);
-        return minizip_error_to_result(close_writer_status != MZ_OK ? close_writer_status : close_reader_status,
-                                       "Failed to finalize ZIP rewrite",
-                                       archive_path);
+    if (carried_entries > 0) {
+        return closed == MZ_OK ? common::Result<void>()
+                               : minizip_error_to_result(closed, "Failed to finalize ZIP rewrite", archive_path);
     }
 
-    std::error_code ec;
-    stdfs::rename(stdfs::path(temp_path), stdfs::path(archive_path), ec);
-    if (ec) {
-        stdfs::remove(stdfs::path(temp_path), ec);
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to replace original archive",
-                          archive_path);
+    // Не осталось ни одной записи. Пустого архива minizip не пишет; его весь — 22 байта конца
+    // оглавления.
+    static constexpr std::array<char, 22> kEmptyZip = {'P', 'K', 0x05, 0x06};
+    std::ofstream out(output_path, std::ios::binary | std::ios::trunc);
+    out.write(kEmptyZip.data(), static_cast<std::streamsize>(kEmptyZip.size()));
+    out.close();
+    if (!out) {
+        return make_error(common::ErrorCode::IOError, "Failed to create empty archive", archive_path);
     }
-
-    if (progress_callback != nullptr) {
-        progress_callback(
-            "Готово",
-            total_entries,
-            total_entries,
-            total_entries,
-            total_entries,
-            -1);
-    }
-
     return {};
 }
 
-auto zip_rename_entry(const std::string& archive_path,
-                      std::string_view old_entry_path,
-                      std::string_view new_entry_path,
-                      const std::atomic<bool>* cancelled,
-                      ArchiveOps::ArchiveProgressCallback progress_callback)
-    -> common::Result<void> {
-    const std::string old_entry = normalize_archive_path(old_entry_path);
-    const std::string new_entry = normalize_archive_path(new_entry_path);
+// ─── tar и 7z ────────────────────────────────────────────────────────────────
 
-    if (old_entry.empty() || new_entry.empty()) {
-        return make_error(common::ErrorCode::InvalidArgument,
-                          "Old and new archive entry paths must be non-empty",
-                          archive_path);
+auto stream_present(const std::string& archive_path, const std::atomic<bool>* cancelled)
+    -> common::Result<Present> {
+    auto opened = detail::open_for_reading(archive_path);
+    if (!opened.has_value()) {
+        return opened.error();
     }
-    if (old_entry == new_entry) {
-        return {};
-    }
-
-    const std::string temp_path = make_temp_path(archive_path, "rename");
-
-    void* reader = mz_zip_reader_create();
-    void* writer = mz_zip_writer_create();
-    if (reader == nullptr || writer == nullptr) {
-        if (reader != nullptr) {
-            void* handle = reader;
-            mz_zip_reader_delete(&handle);
-        }
-        if (writer != nullptr) {
-            void* handle = writer;
-            mz_zip_writer_delete(&handle);
-        }
-        return make_error(common::ErrorCode::ArchiveError,
-                          "Failed to allocate ZIP reader/writer",
-                          archive_path);
-    }
-
-    auto cleanup = [&]() {
-        if (reader != nullptr) {
-            mz_zip_reader_close(reader);
-            void* handle = reader;
-            mz_zip_reader_delete(&handle);
-            reader = nullptr;
-        }
-        if (writer != nullptr) {
-            mz_zip_writer_close(writer);
-            void* handle = writer;
-            mz_zip_writer_delete(&handle);
-            writer = nullptr;
-        }
-        std::error_code ec;
-        stdfs::remove(stdfs::path(temp_path), ec);
-    };
-
-    int32_t status = mz_zip_reader_open_file(reader, archive_path.c_str());
-    if (status != MZ_OK) {
-        cleanup();
-        return minizip_error_to_result(status, "Failed to open ZIP for reading", archive_path);
-    }
-
-    status = mz_zip_writer_open_file(writer, temp_path.c_str(), 0, 0);
-    if (status != MZ_OK) {
-        cleanup();
-        return minizip_error_to_result(status, "Failed to open temporary ZIP", temp_path);
-    }
-
-    int total_entries = zip_entry_count(reader);
-    total_entries = std::max(total_entries, 1);
-    int processed_entries = 0;
-    bool renamed_any = false;
-
-    status = mz_zip_reader_goto_first_entry(reader);
-    while (status == MZ_OK) {
+    struct archive* reader = opened.value().get();
+    std::vector<PresentEntry> entries;
+    for (;;) {
         if (should_cancel(cancelled)) {
-            cleanup();
             return cancelled_error(archive_path);
         }
-
-        mz_zip_file* file_info = nullptr;
-        status = mz_zip_reader_entry_get_info(reader, &file_info);
-        if (status != MZ_OK || file_info == nullptr || file_info->filename == nullptr) {
-            cleanup();
-            return minizip_error_to_result(status, "Failed to get ZIP entry info", archive_path);
+        archive_entry* entry = nullptr;
+        const int status = archive_read_next_header(reader, &entry);
+        if (status == ARCHIVE_EOF) {
+            return Present(std::move(entries));
         }
-
-        const std::string current_entry = normalize_archive_path(file_info->filename);
-        std::string renamed_entry;
-
-        mz_zip_file modified_info = *file_info;
-        mz_zip_file* info_to_write = file_info;
-
-        if (is_same_or_child(current_entry, old_entry)) {
-            renamed_entry = new_entry;
-            if (current_entry.size() > old_entry.size()) {
-                renamed_entry += current_entry.substr(old_entry.size());
-            }
-            renamed_entry = normalize_archive_path(renamed_entry, false);
-            const std::string original_name = file_info->filename != nullptr ? file_info->filename : "";
-            const bool is_directory_entry = !original_name.empty() && original_name.back() == '/';
-            if (is_directory_entry && !renamed_entry.empty() && renamed_entry.back() != '/') {
-                renamed_entry.push_back('/');
-            }
-            if (renamed_entry.empty()) {
-                cleanup();
-                return make_error(common::ErrorCode::InvalidArgument,
-                                  "Renamed archive entry path is empty",
-                                  archive_path);
-            }
-            modified_info.filename = renamed_entry.c_str();
-            info_to_write = &modified_info;
-            renamed_any = true;
+        if (status < ARCHIVE_WARN) {
+            return detail::archive_failure("Failed to read archive entry", archive_path, reader);
         }
-
-        status = zip_copy_entry_with_info(writer, reader, info_to_write);
-        if (status != MZ_OK) {
-            cleanup();
-            if (should_cancel(cancelled)) {
-                return cancelled_error(archive_path);
-            }
-            return minizip_error_to_result(status, "Failed to copy ZIP entry", archive_path);
+        // Одиночный сжатый файл («таблица.csv.gz») — не архив, cpio — архив, который мы не пишем:
+        // правка молча превратила бы их в tar.
+        const int kind = archive_format(reader) & ARCHIVE_FORMAT_BASE_MASK;
+        if (kind != ARCHIVE_FORMAT_TAR && kind != ARCHIVE_FORMAT_7ZIP) {
+            return make_error(common::ErrorCode::NotSupported,
+                              "This file is not an archive that can be changed", archive_path);
         }
-
-        processed_entries += 1;
-        if (progress_callback != nullptr) {
-            progress_callback(
-                renamed_entry.empty() ? current_entry : renamed_entry,
-                processed_entries,
-                total_entries,
-                processed_entries,
-                total_entries,
-                -1);
+        if (archive_entry_is_encrypted(entry) != 0) {
+            return make_error(common::ErrorCode::NotSupported,
+                              "A password-protected 7z archive cannot be changed", archive_path);
         }
-
-        status = mz_zip_reader_goto_next_entry(reader);
+        const std::string raw = detail::entry_pathname(reader, entry, archive_path);
+        const char* link = archive_entry_hardlink(entry);
+        entries.push_back(PresentEntry{
+            normalize_archive_path(raw), link == nullptr ? std::string() : normalize_archive_path(link),
+            std::max<int64_t>(archive_entry_size(entry), 0),
+            archive_entry_filetype(entry) == AE_IFDIR || (!raw.empty() && raw.back() == '/'), false});
     }
-
-    if (status != MZ_END_OF_LIST) {
-        cleanup();
-        return minizip_error_to_result(status, "Failed to iterate ZIP entries", archive_path);
-    }
-
-    if (!renamed_any) {
-        cleanup();
-        return make_error(common::ErrorCode::NotFound,
-                          "Entry not found in archive",
-                          archive_path);
-    }
-
-    uint8_t zip_cd = 0;
-    mz_zip_reader_get_zip_cd(reader, &zip_cd);
-    mz_zip_writer_set_zip_cd(writer, zip_cd);
-
-    const int32_t close_reader_status = mz_zip_reader_close(reader);
-    void* reader_handle = reader;
-    mz_zip_reader_delete(&reader_handle);
-    reader = nullptr;
-
-    const int32_t close_writer_status = mz_zip_writer_close(writer);
-    void* writer_handle = writer;
-    mz_zip_writer_delete(&writer_handle);
-    writer = nullptr;
-
-    if (close_reader_status != MZ_OK || close_writer_status != MZ_OK) {
-        std::error_code ec;
-        stdfs::remove(stdfs::path(temp_path), ec);
-        return minizip_error_to_result(close_writer_status != MZ_OK ? close_writer_status : close_reader_status,
-                                       "Failed to finalize ZIP rewrite",
-                                       archive_path);
-    }
-
-    std::error_code ec;
-    stdfs::rename(stdfs::path(temp_path), stdfs::path(archive_path), ec);
-    if (ec) {
-        stdfs::remove(stdfs::path(temp_path), ec);
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to replace original archive",
-                          archive_path);
-    }
-
-    if (progress_callback != nullptr) {
-        progress_callback(
-            "Готово",
-            total_entries,
-            total_entries,
-            total_entries,
-            total_entries,
-            -1);
-    }
-
-    return {};
 }
 
-auto add_directory_children_to_writer(ArchiveWriter* writer,
-                                      const stdfs::path& root,
-                                      const std::atomic<bool>* cancelled)
-    -> common::Result<void> {
-    std::error_code ec;
-    stdfs::directory_iterator it(root, stdfs::directory_options::skip_permission_denied, ec);
-    if (ec) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to iterate temporary directory",
-                          root.string());
+/// Какие записи перенести, когда часть убирают. Жёсткие ссылки tar хранит содержимое один раз — у
+/// первой записи: если убирают её, содержимое переходит к первой из оставшихся.
+auto keep_all_but(const Present& present, std::function<bool(const std::string&)> removed)
+    -> ArchiveWriter::PlaceEntry {
+    std::unordered_map<std::string, std::string> link_of;
+    for (const PresentEntry& entry : present.entries()) {
+        if (!entry.hard_link.empty() && entry.hard_link != entry.path) link_of[entry.path] = entry.hard_link;
     }
-
-    const stdfs::directory_iterator end;
-    while (it != end) {
-        if (should_cancel(cancelled)) {
-            return cancelled_error(root.string());
+    const auto owner = [link_of](std::string name) {
+        for (std::size_t steps = 0; steps <= link_of.size(); ++steps) {
+            const auto next = link_of.find(name);
+            if (next == link_of.end()) break;
+            name = next->second;
         }
-
-        const stdfs::directory_entry& entry = *it;
-        const std::string archive_name = entry.path().filename().generic_string();
-
-        // Ссылка — ссылкой: архив пересобирается таким, каким был. Иначе ссылка верхнего
-        // уровня ложилась копией того, на что ведёт, а битая пропадала.
-        if (entry.is_symlink(ec)) {
-            const auto result = writer->add_symlink(entry.path().string(), archive_name);
-            if (!result.has_value()) {
-                return result.error();
-            }
-        } else if (entry.is_directory(ec)) {
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to inspect temporary directory entry",
-                                  entry.path().string());
-            }
-            const auto result = writer->add_directory(entry.path().string(), archive_name);
-            if (!result.has_value()) {
-                return result.error();
-            }
-        } else if (entry.is_regular_file(ec)) {
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to inspect temporary file entry",
-                                  entry.path().string());
-            }
-            const auto result = writer->add_file(entry.path().string(), archive_name);
-            if (!result.has_value()) {
-                return result.error();
-            }
-        }
-
-        it.increment(ec);
-        if (ec) {
-            return make_error(common::ErrorCode::IOError,
-                              "Failed to advance temporary directory iterator",
-                              root.string());
-        }
-    }
-
-    return {};
-}
-
-auto full_rebuild_archive(const std::string& archive_path,
-                          ArchiveFormat format,
-                          const std::function<common::Result<void>(const stdfs::path&)>& mutate_temp_dir,
-                          const std::atomic<bool>* cancelled,
-                          ArchiveOps::ArchiveProgressCallback progress_callback)
-    -> common::Result<void> {
-    const std::string temp_dir_path = make_temp_path(archive_path, "workdir");
-    const std::string temp_archive_path = make_temp_path(archive_path, "rebuild");
-
-    const stdfs::path temp_dir(temp_dir_path);
-    const stdfs::path temp_archive(temp_archive_path);
-
-    std::error_code ec;
-    stdfs::create_directories(temp_dir, ec);
-    if (ec) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to create temporary directory",
-                          temp_dir.string());
-    }
-
-    auto cleanup = [&]() {
-        std::error_code remove_ec;
-        stdfs::remove_all(temp_dir, remove_ec);
-        stdfs::remove(temp_archive, remove_ec);
+        return name;
     };
-
-    if (progress_callback != nullptr) {
-        progress_callback("Распаковка архива...", 0, 1, 0, 1, -1);
+    std::unordered_map<std::string, std::string> heirs;
+    for (const PresentEntry& entry : present.entries()) {
+        if (entry.hard_link.empty() || removed(entry.path)) continue;
+        const std::string first = owner(entry.path);
+        if (removed(first)) heirs.emplace(first, entry.path);
     }
+    return [removed = std::move(removed), owner, heirs](const CarriedEntry& entry)
+               -> std::optional<CarriedEntry> {
+        if (entry.hard_link.empty()) {
+            if (!removed(entry.path)) return entry;
+            const auto heir = heirs.find(entry.path);
+            if (heir == heirs.end()) return std::nullopt;
+            return CarriedEntry{heir->second, ""};
+        }
+        if (removed(entry.path)) return std::nullopt;
+        const std::string first = owner(entry.path);
+        const auto heir = heirs.find(first);
+        if (heir == heirs.end()) return entry;
+        if (heir->second == entry.path) return std::nullopt;   // уже перенесена с содержимым
+        return CarriedEntry{entry.path, heir->second};
+    };
+}
 
-    // Phase 1: Extract existing archive to temp directory (with progress)
-    ArchiveReader reader;
-    auto open_result = reader.open(archive_path);
-    if (!open_result.has_value()) {
-        cleanup();
-        return open_result.error();
+/// Новый tar или 7z в черновик: записи прежнего — потоком, за ними добавленное.
+auto stream_rewrite(const ArchiveEdit& edit,
+                    ArchiveFormat format,
+                    const Present& present,
+                    const ArchiveWriter::PlaceEntry& place,
+                    const AddPlan& plan,
+                    const std::atomic<bool>* cancelled,
+                    ArchiveOps::ArchiveProgressCallback progress_callback) -> common::Result<void> {
+    int64_t bytes_total = plan.bytes_total;
+    for (const PresentEntry& entry : present.entries()) {
+        bytes_total += entry.size;
     }
-
-    ArchiveReader::ExtractProgressCallback extract_progress = nullptr;
-    if (progress_callback != nullptr) {
-        extract_progress = [&progress_callback](const std::string& current_file,
-                                                 uint64_t bytes_done,
-                                                 uint64_t bytes_total,
-                                                 int files_done,
-                                                 int files_total) {
-            progress_callback(current_file,
-                              static_cast<int64_t>(bytes_done),
-                              static_cast<int64_t>(bytes_total),
-                              files_done,
-                              files_total,
-                              -1);
-        };
-    }
-
-    auto extract_result = reader.extract_all(temp_dir.string(), const_cast<std::atomic<bool>*>(cancelled), true, extract_progress);
-    reader.close();
-    if (!extract_result.has_value()) {
-        cleanup();
-        return extract_result.error();
-    }
-
-    if (should_cancel(cancelled)) {
-        cleanup();
-        return cancelled_error(archive_path);
-    }
-
-    // Phase 2: Apply mutation (add/delete/rename files)
-    if (progress_callback != nullptr) {
-        progress_callback("Применение изменений...", 0, 1, 0, 1, -1);
-    }
-
-    const auto mutation_result = mutate_temp_dir(temp_dir);
-    if (!mutation_result.has_value()) {
-        cleanup();
-        return mutation_result.error();
-    }
-
-    if (should_cancel(cancelled)) {
-        cleanup();
-        return cancelled_error(archive_path);
-    }
-
-    // Phase 3: Calculate totals for repack
-    if (progress_callback != nullptr) {
-        progress_callback("Подсчёт файлов...", 0, 1, 0, 1, -1);
-    }
-
-    const auto totals_result = directory_file_totals(temp_dir, cancelled);
-    if (!totals_result.has_value()) {
-        cleanup();
-        return totals_result.error();
-    }
-
-    const int64_t bytes_total = std::max<int64_t>(totals_result.value().first, 1);
-    const int files_total = std::max(totals_result.value().second, 1);
-
-    // Phase 4: Repack archive (with progress)
-    if (progress_callback != nullptr) {
-        progress_callback("Упаковка архива...", 0, bytes_total, 0, files_total, -1);
-    }
+    const std::size_t files_total = present.entries().size() + plan.directories.size() + plan.files.size();
 
     ArchiveWriter writer;
-    auto create_result = writer.create(
-        temp_archive.string(),
-        format,
-        "",
-        -1,
-        true,
-        progress_callback,
-        bytes_total,
-        files_total);
-    if (!create_result.has_value()) {
-        cleanup();
-        return create_result.error();
+    const auto created = writer.create(edit.draft(), format, "", -1, true, std::move(progress_callback),
+                                       bytes_total, static_cast<int>(files_total));
+    if (!created.has_value()) {
+        return created.error();
     }
+    writer.set_cancel_flag(cancelled);
 
-    const auto add_result = add_directory_children_to_writer(&writer, temp_dir, cancelled);
-    if (!add_result.has_value()) {
-        cleanup();
-        return add_result.error();
+    const auto carried = writer.add_archive(edit.path(), place);
+    if (!carried.has_value()) {
+        return carried.error();
     }
-
-    if (should_cancel(cancelled)) {
-        ArchiveWriter::cancel_current_operation();
-        (void)writer.finalize();
-        cleanup();
-        return cancelled_error(archive_path);
+    for (const std::string& directory : plan.directories) {
+        const auto added = writer.add_folder(directory);
+        if (!added.has_value()) {
+            return added.error();
+        }
     }
-
-    auto finalize_result = writer.finalize();
-    if (!finalize_result.has_value()) {
-        cleanup();
-        return finalize_result.error();
+    for (const AddPlan::FileItem& item : plan.files) {
+        const auto added = writer.add_file(item.source_path, item.archive_entry);
+        if (!added.has_value()) {
+            return added.error();
+        }
     }
+    return writer.finalize();
+}
 
-    std::error_code rename_ec;
-    stdfs::rename(temp_archive, stdfs::path(archive_path), rename_ec);
-    if (rename_ec) {
-        cleanup();
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to replace original archive",
-                          archive_path);
+auto is_stream_format(ArchiveFormat format) -> bool {
+    return format == ArchiveFormat::TAR || format == ArchiveFormat::TAR_GZ ||
+           format == ArchiveFormat::TAR_BZ2 || format == ArchiveFormat::TAR_XZ ||
+           format == ArchiveFormat::TAR_ZST || format == ArchiveFormat::TAR_LZ ||
+           format == ArchiveFormat::TAR_LZ4 || format == ArchiveFormat::SevenZip;
+}
+
+auto read_present(const ArchiveEdit& edit, ArchiveFormat format, const std::atomic<bool>* cancelled)
+    -> common::Result<Present> {
+    return format == ArchiveFormat::ZIP ? zip_present(edit.path(), cancelled)
+                                        : stream_present(edit.path(), cancelled);
+}
+
+// True if a normalized ('/'-separated, no leading slash) path has a ".." component: written into an
+// archive, such an entry would unpack outside the chosen folder. Defense in depth behind the
+// Swift-side name validation.
+auto has_dotdot_component(std::string_view path) -> bool {
+    size_t start = 0;
+    while (start <= path.size()) {
+        const size_t slash = path.find('/', start);
+        const std::string_view component = (slash == std::string_view::npos)
+            ? path.substr(start)
+            : path.substr(start, slash - start);
+        if (component == "..") {
+            return true;
+        }
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        start = slash + 1;
     }
-
-    cleanup();
-    return {};
+    return false;
 }
 
 }  // namespace
-
-// Forward declaration — add_files/delete_entries guard against ".." path traversal with this
-// before its definition further down (same fcxl::archive scope, not the anonymous namespace).
-auto has_dotdot_component(std::string_view path) -> bool;
 
 // A ZIP that lost its tail — the central directory — still reads entry by entry: without
 // the directory libarchive falls back to its streaming reader, which takes the end of the
@@ -1696,7 +1336,7 @@ auto zip_has_central_directory(const std::string& archive_path) -> bool {
 
 auto ArchiveOps::test_integrity(std::string_view path) -> common::Result<bool> {
     ensure_utf8_ctype();
-    auto reader_result = open_reader(path);
+    auto reader_result = detail::open_for_reading(path);
     if (!reader_result.has_value()) {
         return reader_result.error();
     }
@@ -1729,38 +1369,12 @@ auto ArchiveOps::remove_entry(std::string_view archive_path,
     return delete_entries(archive_path, {std::string(entry_path)}, nullptr, nullptr);
 }
 
-// Normalized names already present in a ZIP's central directory. Used to detect
-// collisions before append — minizip's append mode would otherwise create a
-// duplicate entry instead of replacing.
-auto zip_existing_entry_names(const std::string& archive_path)
-    -> std::unordered_set<std::string> {
-    std::unordered_set<std::string> names;
-    void* reader = mz_zip_reader_create();
-    if (reader == nullptr) {
-        return names;
-    }
-    if (mz_zip_reader_open_file(reader, archive_path.c_str()) == MZ_OK) {
-        int32_t status = mz_zip_reader_goto_first_entry(reader);
-        while (status == MZ_OK) {
-            mz_zip_file* file_info = nullptr;
-            if (mz_zip_reader_entry_get_info(reader, &file_info) == MZ_OK
-                && file_info != nullptr && file_info->filename != nullptr) {
-                names.insert(normalize_archive_path(file_info->filename));
-            }
-            status = mz_zip_reader_goto_next_entry(reader);
-        }
-        mz_zip_reader_close(reader);
-    }
-    void* handle = reader;
-    mz_zip_reader_delete(&handle);
-    return names;
-}
-
 auto ArchiveOps::add_files(std::string_view archive_path,
                            const std::vector<std::string>& file_paths,
                            std::string_view base_path,
                            std::atomic<bool>* cancelled,
-                           ArchiveProgressCallback progress_callback) -> common::Result<void> {
+                           ArchiveProgressCallback progress_callback,
+                           std::string_view password) -> common::Result<void> {
     if (archive_path.empty()) {
         return make_error(common::ErrorCode::InvalidArgument,
                           "Archive path cannot be empty");
@@ -1770,89 +1384,93 @@ auto ArchiveOps::add_files(std::string_view archive_path,
                           "No source files were provided",
                           std::string(archive_path));
     }
-
-    const auto format_result = detect_format(archive_path);
-    if (!format_result.has_value()) {
-        return format_result.error();
-    }
-
-    const ArchiveFormat format = format_result.value();
-    if (format == ArchiveFormat::ZIP) {
-        // minizip's append mode adds a SECOND record for a name that already
-        // exists instead of replacing it (duplicate central-directory entries,
-        // inconsistent listings). If any incoming file collides with an existing
-        // entry, delete those entries first (rebuild), then append.
-        const auto plan = gather_zip_add_plan(file_paths, base_path, cancelled);
-        if (plan.has_value()) {
-            const auto existing = zip_existing_entry_names(std::string(archive_path));
-            if (!existing.empty()) {
-                std::vector<std::string> collisions;
-                std::unordered_set<std::string> seen;
-                for (const auto& file_item : plan.value().files) {
-                    const std::string normalized = normalize_archive_path(file_item.archive_entry);
-                    if (existing.count(normalized) != 0 && seen.insert(normalized).second) {
-                        collisions.push_back(normalized);
-                    }
-                }
-                if (!collisions.empty()) {
-                    auto del = zip_delete_entries(std::string(archive_path), collisions,
-                                                  cancelled, nullptr);
-                    if (!del.has_value()) {
-                        return del.error();
-                    }
-                }
-            }
-        }
-        return zip_append_files(
-            std::string(archive_path),
-            file_paths,
-            base_path,
-            cancelled,
-            std::move(progress_callback));
-    }
-
-    if (format != ArchiveFormat::TAR && format != ArchiveFormat::TAR_GZ &&
-        format != ArchiveFormat::TAR_BZ2 && format != ArchiveFormat::TAR_XZ &&
-        format != ArchiveFormat::TAR_ZST && format != ArchiveFormat::TAR_LZ &&
-        format != ArchiveFormat::TAR_LZ4 && format != ArchiveFormat::SevenZip) {
-        return make_error(common::ErrorCode::NotSupported,
-                          "Archive format is not supported for adding files",
-                          std::string(archive_path));
-    }
-
-    const std::string normalized_base = normalize_archive_path(base_path);
-    // Reject a base path that would escape the temp dir during rebuild (ZipSlip). Defense in
-    // depth behind Swift-side validation; matches the rename path's guard.
-    if (has_dotdot_component(normalized_base)) {
+    const std::string base = normalize_archive_path(base_path);
+    if (has_dotdot_component(base)) {
         return make_error(common::ErrorCode::InvalidArgument,
                           "Archive entry path must not contain '..'",
                           std::string(archive_path));
     }
-    return full_rebuild_archive(
-        std::string(archive_path),
-        format,
-        [&](const stdfs::path& temp_dir) -> common::Result<void> {
-            for (const std::string& raw_source : file_paths) {
-                if (should_cancel(cancelled)) {
-                    return cancelled_error(std::string(archive_path));
-                }
 
-                const stdfs::path source_path(raw_source);
-                const stdfs::path destination_dir = temp_dir / normalized_base;
-                const stdfs::path destination_path = destination_dir / source_path.filename();
+    const auto begun = ArchiveEdit::begin(archive_path, cancelled);
+    if (!begun.has_value()) {
+        return begun.error();
+    }
+    ArchiveEdit& edit = *begun.value();
+    const auto format_result = detect_format(edit.path());
+    if (!format_result.has_value()) {
+        return format_result.error();
+    }
+    const ArchiveFormat format = format_result.value();
+    if (format != ArchiveFormat::ZIP && !is_stream_format(format)) {
+        return make_error(common::ErrorCode::NotSupported,
+                          "Archive format is not supported for adding files",
+                          edit.path());
+    }
 
-                std::error_code remove_ec;
-                stdfs::remove_all(destination_path, remove_ec);
+    const auto read = read_present(edit, format, cancelled);
+    if (!read.has_value()) {
+        return read.error();
+    }
+    const Present& present = read.value();
+    const bool encrypted = present.any_encrypted();
+    if (encrypted) {
+        const auto checked = zip_check_password(edit.path(), present, std::string(password));
+        if (!checked.has_value()) {
+            return checked.error();
+        }
+    }
 
-                const auto copy_result = copy_path_recursive(source_path, destination_path, cancelled);
-                if (!copy_result.has_value()) {
-                    return copy_result.error();
-                }
+    const std::vector<std::string> names =
+        detail::distinct_entry_names(file_paths, [&](const std::string& name) {
+            const std::string entry = join_archive_paths(base, name);
+            return present.has_file(entry) || present.has_folder(entry);
+        });
+    auto gathered = gather_add_plan(file_paths, names, base, edit.state(), cancelled);
+    if (!gathered.has_value()) {
+        return gathered.error();
+    }
+    AddPlan& plan = gathered.value();
+    const auto fitted = fit_plan(plan, present, edit.path());
+    if (!fitted.has_value()) {
+        return fitted.error();
+    }
+    const std::unordered_set<std::string>& replaced = fitted.value();
+
+    if (format == ArchiveFormat::ZIP) {
+        // Прежние записи уходят и новые приходят в одном черновике. Раньше это были два шага, каждый
+        // со своей заменой архива: отмена или ошибка между ними оставляла архив без файла.
+        if (!replaced.empty()) {
+            const auto rewritten = zip_rewrite(
+                edit.path(), edit.draft(),
+                [&](const std::string& entry) -> std::optional<std::string> {
+                    return replaced.count(entry) != 0 ? std::nullopt : std::make_optional(entry);
+                },
+                cancelled, nullptr);
+            if (!rewritten.has_value()) {
+                return rewritten.error();
             }
-            return {};
-        },
-        cancelled,
-        std::move(progress_callback));
+        } else if (copyfile(edit.path().c_str(), edit.draft().c_str(), nullptr,
+                            COPYFILE_CLONE | COPYFILE_ALL) != 0) {
+            // COPYFILE_CLONE: на APFS копия мгновенная и места не занимает, на других дисках — обычная.
+            return make_error(common::ErrorCode::IOError,
+                              "Failed to stage a working copy of the archive", edit.path());
+        }
+        const auto appended = zip_append(edit.draft(), plan, encrypted ? std::string(password) : std::string(),
+                                         cancelled, std::move(progress_callback));
+        if (!appended.has_value()) {
+            return appended.error();
+        }
+        return edit.finish(cancelled);
+    }
+
+    const auto rewritten = stream_rewrite(
+        edit, format, present,
+        keep_all_but(present, [replaced](const std::string& entry) { return replaced.count(entry) != 0; }),
+        plan, cancelled, std::move(progress_callback));
+    if (!rewritten.has_value()) {
+        return rewritten.error();
+    }
+    return edit.finish(cancelled);
 }
 
 auto ArchiveOps::delete_entries(std::string_view archive_path,
@@ -1863,104 +1481,60 @@ auto ArchiveOps::delete_entries(std::string_view archive_path,
         return make_error(common::ErrorCode::InvalidArgument,
                           "Archive path cannot be empty");
     }
-    if (entry_paths.empty()) {
+    std::unordered_set<std::string> targets;
+    for (const std::string& raw : entry_paths) {
+        const std::string normalized = normalize_archive_path(raw);
+        if (!normalized.empty()) {
+            targets.insert(normalized);
+        }
+    }
+    if (targets.empty()) {
         return make_error(common::ErrorCode::InvalidArgument,
                           "No archive entries were provided for deletion",
                           std::string(archive_path));
     }
 
-    const auto format_result = detect_format(archive_path);
+    const auto begun = ArchiveEdit::begin(archive_path, cancelled);
+    if (!begun.has_value()) {
+        return begun.error();
+    }
+    ArchiveEdit& edit = *begun.value();
+    const auto format_result = detect_format(edit.path());
     if (!format_result.has_value()) {
         return format_result.error();
     }
-
     const ArchiveFormat format = format_result.value();
-    if (format == ArchiveFormat::ZIP) {
-        return zip_delete_entries(
-            std::string(archive_path),
-            entry_paths,
-            cancelled,
-            std::move(progress_callback));
-    }
-
-    if (format != ArchiveFormat::TAR && format != ArchiveFormat::TAR_GZ &&
-        format != ArchiveFormat::TAR_BZ2 && format != ArchiveFormat::TAR_XZ &&
-        format != ArchiveFormat::TAR_ZST && format != ArchiveFormat::TAR_LZ &&
-        format != ArchiveFormat::TAR_LZ4 && format != ArchiveFormat::SevenZip) {
+    if (format != ArchiveFormat::ZIP && !is_stream_format(format)) {
         return make_error(common::ErrorCode::NotSupported,
                           "Archive format is not supported for deleting entries",
-                          std::string(archive_path));
+                          edit.path());
     }
 
-    std::unordered_set<std::string> normalized_targets;
-    for (const std::string& raw : entry_paths) {
-        const std::string normalized = normalize_archive_path(raw);
-        if (!normalized.empty()) {
-            normalized_targets.insert(normalized);
-        }
+    const auto read = read_present(edit, format, cancelled);
+    if (!read.has_value()) {
+        return read.error();
+    }
+    const Present& present = read.value();
+    const auto removed = [targets](const std::string& entry) { return covers(targets, entry); };
+    if (std::none_of(present.entries().begin(), present.entries().end(),
+                     [&](const PresentEntry& entry) { return removed(entry.path); })) {
+        return make_error(common::ErrorCode::NotFound,
+                          "Entry not found in archive",
+                          edit.path());
     }
 
-    return full_rebuild_archive(
-        std::string(archive_path),
-        format,
-        [&](const stdfs::path& temp_dir) -> common::Result<void> {
-            int removed_entries = 0;
-            for (const std::string& target : normalized_targets) {
-                if (should_cancel(cancelled)) {
-                    return cancelled_error(std::string(archive_path));
-                }
-                // Reject a ".." entry name so remove_all can't escape the temp dir (ZipSlip).
-                if (has_dotdot_component(target)) {
-                    return make_error(common::ErrorCode::InvalidArgument,
-                                      "Archive entry path must not contain '..'",
-                                      std::string(archive_path));
-                }
-
-                std::error_code ec;
-                const stdfs::path absolute_target = temp_dir / target;
-                if (stdfs::exists(absolute_target, ec)) {
-                    stdfs::remove_all(absolute_target, ec);
-                    if (ec) {
-                        return make_error(common::ErrorCode::IOError,
-                                          "Failed to remove archive entry",
-                                          absolute_target.string());
-                    }
-                    removed_entries += 1;
-                }
-            }
-
-            if (removed_entries == 0) {
-                return make_error(common::ErrorCode::NotFound,
-                                  "Entry not found in archive",
-                                  std::string(archive_path));
-            }
-
-            return {};
-        },
-        cancelled,
-        std::move(progress_callback));
-}
-
-// True if a normalized ('/'-separated, no leading slash) path has a ".."
-// component. normalize_archive_path strips leading "/" and "./" but not interior
-// "..", so the rebuild path (temp_dir / normalized_new) could otherwise escape
-// the temp dir. Defense-in-depth behind the Swift-side name validation.
-auto has_dotdot_component(std::string_view path) -> bool {
-    size_t start = 0;
-    while (start <= path.size()) {
-        const size_t slash = path.find('/', start);
-        const std::string_view component = (slash == std::string_view::npos)
-            ? path.substr(start)
-            : path.substr(start, slash - start);
-        if (component == "..") {
-            return true;
-        }
-        if (slash == std::string_view::npos) {
-            break;
-        }
-        start = slash + 1;
+    const auto rewritten = format == ArchiveFormat::ZIP
+        ? zip_rewrite(edit.path(), edit.draft(),
+                      [&](const std::string& entry) -> std::optional<std::string> {
+                          return removed(entry) ? std::nullopt : std::make_optional(entry);
+                      },
+                      cancelled, progress_callback)
+        : stream_rewrite(edit, format, present, keep_all_but(present, removed), AddPlan{}, cancelled,
+                         progress_callback);
+    if (!rewritten.has_value()) {
+        return rewritten.error();
     }
-    return false;
+    return edit.finish(cancelled);
 }
 
 auto ArchiveOps::rename_entry(std::string_view archive_path,
@@ -1973,96 +1547,78 @@ auto ArchiveOps::rename_entry(std::string_view archive_path,
                           "Archive path cannot be empty");
     }
 
-    const std::string normalized_old = normalize_archive_path(old_entry_path);
-    const std::string normalized_new = normalize_archive_path(new_entry_path);
+    const std::string old_entry = normalize_archive_path(old_entry_path);
+    const std::string new_entry = normalize_archive_path(new_entry_path);
 
-    if (normalized_old.empty() || normalized_new.empty()) {
+    if (old_entry.empty() || new_entry.empty()) {
         return make_error(common::ErrorCode::InvalidArgument,
                           "Old and new archive entry paths must be non-empty",
                           std::string(archive_path));
     }
-
-    if (has_dotdot_component(normalized_old) || has_dotdot_component(normalized_new)) {
+    if (has_dotdot_component(old_entry) || has_dotdot_component(new_entry)) {
         return make_error(common::ErrorCode::InvalidArgument,
                           "Archive entry path must not contain '..'",
                           std::string(archive_path));
     }
-
-    if (normalized_old == normalized_new) {
+    if (old_entry == new_entry) {
         return {};
     }
 
-    const auto format_result = detect_format(archive_path);
+    const auto begun = ArchiveEdit::begin(archive_path, cancelled);
+    if (!begun.has_value()) {
+        return begun.error();
+    }
+    ArchiveEdit& edit = *begun.value();
+    const auto format_result = detect_format(edit.path());
     if (!format_result.has_value()) {
         return format_result.error();
     }
-
     const ArchiveFormat format = format_result.value();
-    if (format == ArchiveFormat::ZIP) {
-        return zip_rename_entry(
-            std::string(archive_path),
-            normalized_old,
-            normalized_new,
-            cancelled,
-            std::move(progress_callback));
-    }
-
-    if (format != ArchiveFormat::TAR && format != ArchiveFormat::TAR_GZ &&
-        format != ArchiveFormat::TAR_BZ2 && format != ArchiveFormat::TAR_XZ &&
-        format != ArchiveFormat::TAR_ZST && format != ArchiveFormat::TAR_LZ &&
-        format != ArchiveFormat::TAR_LZ4 && format != ArchiveFormat::SevenZip) {
+    if (format != ArchiveFormat::ZIP && !is_stream_format(format)) {
         return make_error(common::ErrorCode::NotSupported,
                           "Archive format is not supported for renaming entries",
-                          std::string(archive_path));
+                          edit.path());
     }
 
-    return full_rebuild_archive(
-        std::string(archive_path),
-        format,
-        [&](const stdfs::path& temp_dir) -> common::Result<void> {
-            if (should_cancel(cancelled)) {
-                return cancelled_error(std::string(archive_path));
-            }
+    const auto read = read_present(edit, format, cancelled);
+    if (!read.has_value()) {
+        return read.error();
+    }
+    const Present& present = read.value();
+    // Кто останется под своим именем: новое имя не должно быть занято никем из них. Сама запись не
+    // в счёт — иначе не сменить регистр букв.
+    std::vector<PresentEntry> others;
+    for (const PresentEntry& entry : present.entries()) {
+        if (!is_same_or_child(entry.path, old_entry)) others.push_back(entry);
+    }
+    if (others.size() == present.entries().size()) {
+        return make_error(common::ErrorCode::NotFound,
+                          "Entry not found in archive",
+                          edit.path());
+    }
+    const Present rest(std::move(others));
+    if (rest.has_file(new_entry) || rest.has_folder(new_entry)) {
+        return make_error(common::ErrorCode::AlreadyExists,
+                          "Destination entry already exists",
+                          new_entry);
+    }
 
-            const stdfs::path absolute_old = temp_dir / normalized_old;
-            const stdfs::path absolute_new = temp_dir / normalized_new;
-
-            std::error_code ec;
-            if (!stdfs::exists(absolute_old, ec)) {
-                return make_error(common::ErrorCode::NotFound,
-                                  "Entry not found in archive",
-                                  std::string(archive_path));
-            }
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to inspect archive entry",
-                                  absolute_old.string());
-            }
-
-            if (stdfs::exists(absolute_new, ec)) {
-                return make_error(common::ErrorCode::AlreadyExists,
-                                  "Destination entry already exists",
-                                  absolute_new.string());
-            }
-
-            stdfs::create_directories(absolute_new.parent_path(), ec);
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to create destination directory",
-                                  absolute_new.parent_path().string());
-            }
-
-            stdfs::rename(absolute_old, absolute_new, ec);
-            if (ec) {
-                return make_error(common::ErrorCode::IOError,
-                                  "Failed to rename archive entry",
-                                  absolute_old.string());
-            }
-
-            return {};
-        },
-        cancelled,
-        std::move(progress_callback));
+    const auto renamed = [&](const std::string& entry) {
+        return is_same_or_child(entry, old_entry) ? new_entry + entry.substr(old_entry.size()) : entry;
+    };
+    const auto rewritten = format == ArchiveFormat::ZIP
+        ? zip_rewrite(edit.path(), edit.draft(),
+                      [&](const std::string& entry) -> std::optional<std::string> { return renamed(entry); },
+                      cancelled, progress_callback)
+        : stream_rewrite(edit, format, present,
+                         [&](const CarriedEntry& entry) -> std::optional<CarriedEntry> {
+                             return CarriedEntry{renamed(entry.path), renamed(entry.hard_link)};
+                         },
+                         AddPlan{}, cancelled, progress_callback);
+    if (!rewritten.has_value()) {
+        return rewritten.error();
+    }
+    return edit.finish(cancelled);
 }
 
 auto ArchiveOps::detect_format(std::string_view path) -> common::Result<ArchiveFormat> {

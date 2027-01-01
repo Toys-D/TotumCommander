@@ -8,6 +8,7 @@ set(FCXL_CORE_SOURCES
     src/filesystem/attributes.cpp
     src/filesystem/volume_info.cpp
     src/filesystem/symlinks.cpp
+    src/filesystem/ntfs_writer.cpp
     src/search/exclusions.cpp
     src/search/file_search.cpp
     src/search/name_match.cpp
@@ -55,7 +56,21 @@ set(MINIZIP_NG_SOURCES
     ${MINIZIP_NG_DIR}/mz_zip_rw.c
 )
 
+# libntfs-3g — запись на NTFS (core/src/filesystem/ntfs_writer.cpp). Отдельной библиотекой: её
+# исходники чужие, строгие предупреждения проекта к ним не относятся. Список — как в Package.swift.
+set(NTFS_3G_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ntfs-3g)
+set(NTFS_3G_NAMES acls attrib attrlist bitmap bootsect cache collate compat compress debug device
+    dir ea efs index inode ioctl lcnalloc logfile logging mft misc mst object_id realpath reparse
+    runlist security unistr unix_io volume xattrs)
+list(TRANSFORM NTFS_3G_NAMES PREPEND ${NTFS_3G_DIR}/ OUTPUT_VARIABLE NTFS_3G_SOURCES)
+list(TRANSFORM NTFS_3G_SOURCES APPEND .c)
+add_library(fcxl_ntfs STATIC ${NTFS_3G_SOURCES})
+target_include_directories(fcxl_ntfs SYSTEM PUBLIC ${NTFS_3G_DIR} PRIVATE ${NTFS_3G_DIR}/ntfs-3g)
+target_compile_definitions(fcxl_ntfs PRIVATE HAVE_CONFIG_H _DARWIN_C_SOURCE)
+target_compile_options(fcxl_ntfs PRIVATE -w -Wno-error)
+
 add_library(fcxl_core STATIC ${FCXL_CORE_SOURCES})
+target_link_libraries(fcxl_core PUBLIC fcxl_ntfs)
 target_sources(fcxl_core PRIVATE ${MINIZIP_NG_SOURCES})
 
 target_include_directories(fcxl_core

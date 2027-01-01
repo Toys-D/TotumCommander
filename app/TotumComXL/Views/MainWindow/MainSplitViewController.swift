@@ -829,8 +829,7 @@ final class MainSplitViewController: NSViewController {
         // Место одно. Если там правка — сначала закрыть её, и не напрямую: несохранённое
         // спросят, и просмотр откроется уже после ответа.
         if PanelSlot.step(opening: .viewer, current: slotOccupant) == .closeEditorFirst {
-            afterEditorCloses = { [weak self] in self?.openViewerNow(request) }
-            NotificationCenter.default.post(name: .fcxlRequestEditorClose, object: nil)
+            afterEmbeddedEditorCloses { [weak self] in self?.openViewerNow(request) }
             return
         }
         openViewerNow(request)
@@ -841,7 +840,12 @@ final class MainSplitViewController: NSViewController {
     func afterEmbeddedEditorCloses(_ action: @escaping () -> Void) {
         guard isEditorEmbedded else { action(); return }
         afterEditorCloses = action
-        NotificationCenter.default.post(name: .fcxlRequestEditorClose, object: nil)
+        guard embeddedEditorHasUnsaved else { closeEmbeddedEditor(); return }
+        Task { @MainActor in
+            // Ответили «Отмена» — правка осталась, и ждавшее её закрытия отменяется тоже: иначе
+            // оно выскочило бы когда-нибудь потом.
+            if !(await closeEmbeddedEditorAsking()) { afterEditorCloses = nil }
+        }
     }
 
     /// Кто сейчас занимает место рядом с панелью.
@@ -963,6 +967,12 @@ final class MainSplitViewController: NSViewController {
     func showEmbeddedEditor(filePath: String,
                             source: EditorDocumentSource = .fileSystem,
                             operations: FileOperationsService? = nil) {
+        if embeddedEditorHasUnsaved {
+            afterEmbeddedEditorCloses { [weak self] in
+                self?.showEmbeddedEditor(filePath: filePath, source: source, operations: operations)
+            }
+            return
+        }
         clearSlotForEditor()
 
         let onClose: () -> Void = { [weak self] in
@@ -985,6 +995,10 @@ final class MainSplitViewController: NSViewController {
     /// Embed the native RTF editor (NSTextView) instead of Monaco, for .rtf/.rtfd files.
     /// Shares the same panel slot and close path as the Monaco editor.
     func showEmbeddedRTFEditor(filePath: String) {
+        if embeddedEditorHasUnsaved {
+            afterEmbeddedEditorCloses { [weak self] in self?.showEmbeddedRTFEditor(filePath: filePath) }
+            return
+        }
         clearSlotForEditor()
 
         let onClose: () -> Void = { [weak self] in
@@ -1003,8 +1017,8 @@ final class MainSplitViewController: NSViewController {
         placeEditor(hostingView)
     }
 
-    /// Освободить место под правку: просмотр отступает (и вернётся), прежняя правка
-    /// закрывается. Окошко рядом с окном при этом остаётся — в него встанет правка.
+    /// Освободить место под правку: просмотр отступает (и вернётся), прежняя правка — в ней уже
+    /// нечего терять — закрывается. Окошко рядом с окном при этом остаётся — в него встанет правка.
     private func clearSlotForEditor() {
         handOverSlot {
             stepViewerAsideForEditor()

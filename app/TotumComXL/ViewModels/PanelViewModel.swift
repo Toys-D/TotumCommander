@@ -1940,7 +1940,6 @@ final class PanelViewModel: ObservableObject {
         branchScanGeneration &+= 1
         let generation = branchScanGeneration
         let showHidden = showHiddenFiles
-        let keepCursorPath = resetCursor ? nil : cursorItem?.path
 
         let cancelFlag = OSAllocatedUnfairLock(initialState: false)
         branchScanCancelFlag = cancelFlag
@@ -1971,6 +1970,9 @@ final class PanelViewModel: ObservableObject {
             self.data.branchScanDidChange.send()
             var rows = built
             rows.insert(Self.branchParentRow(root: root), at: 0)
+            // Курсор берётся сейчас, а не в начале обхода: пока тот шёл, человек мог щёлкнуть
+            // по другому файлу, и следующая клавиша досталась бы прежнему.
+            let keepCursorPath = resetCursor ? nil : self.cursorItem?.path
             // На экране теперь не список папки: запомнить его под её именем нельзя.
             self.listingStamp = nil
             self.allItems = self.sortItemsForDisplay(rows)
@@ -5168,7 +5170,8 @@ final class PanelViewModel: ObservableObject {
         do {
             try operationsService.openExtractedArchiveEntry(
                 at: activeArchivePath,
-                entryPath: entryPath
+                entryPath: entryPath,
+                readOnly: isNestedArchive
             )
         } catch {
             errorMessage = "\(L("panel.error.openArchiveEntry")): \(error.localizedDescription)"

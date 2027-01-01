@@ -362,3 +362,75 @@ TEST_F(ArchiveWriterTest, should_not_pad_small_archive_to_write_block) {
         EXPECT_FALSE(entries.value().empty());
     }
 }
+
+// Файл стал короче, пока его читали (или диск отдал ошибку посреди файла): архив с половиной,
+// добитой нулями, — не упаковка, а её видимость, и исходник за ней могли бы удалить.
+TEST_F(ArchiveWriterTest, should_refuse_a_file_cut_short_while_reading) {
+    for (const auto& [format, name] : {std::pair{archive::ArchiveFormat::TAR_GZ, "cut.tar.gz"},
+                                       std::pair{archive::ArchiveFormat::ZIP, "cut.zip"},
+                                       std::pair{archive::ArchiveFormat::SevenZip, "cut.7z"}}) {
+        const auto source = test_dir_ / "big.bin";
+        write_file(source, std::string(4 * 1024 * 1024, 'x'));
+        archive::ArchiveWriter writer;
+        ASSERT_TRUE(writer.create((test_dir_ / name).string(), format, "", 1, true,
+                                  [&](const std::string&, int64_t, int64_t, int, int, int64_t) {
+                                      if (stdfs::file_size(source) > 1000) stdfs::resize_file(source, 1000);
+                                  },
+                                  4 * 1024 * 1024, 1).has_value());
+        EXPECT_FALSE(writer.add_file(source.string(), "big.bin").has_value()) << name;
+    }
+}
+
+// Файл вырос — в архив идёт то, что было на момент чтения, как у tar.
+TEST_F(ArchiveWriterTest, should_pack_the_beginning_of_a_growing_file) {
+    const auto source = test_dir_ / "log.txt";
+    write_file(source, std::string(1024 * 1024, 'x'));
+    const auto archive_path = test_dir_ / "grow.tar.gz";
+    bool grown = false;
+    archive::ArchiveWriter writer;
+    ASSERT_TRUE(writer.create(archive_path.string(), archive::ArchiveFormat::TAR_GZ, "", 1, true,
+                              [&](const std::string&, int64_t, int64_t, int, int, int64_t) {
+                                  if (grown) return;
+                                  grown = true;
+                                  std::ofstream(source, std::ios::binary | std::ios::app) << "more";
+                              },
+                              1024 * 1024, 1).has_value());
+    ASSERT_TRUE(writer.add_file(source.string(), "log.txt").has_value());
+    ASSERT_TRUE(writer.finalize().has_value());
+    EXPECT_TRUE(archive_contains_entries(archive_path, {"log.txt"}));
+}
+
+// Архив создают внутри папки, которую пакуют.
+TEST_F(ArchiveWriterTest, should_not_pack_the_archive_into_itself) {
+    std::string noise(3 * 1024 * 1024, '\0');
+    unsigned state = 7;
+    for (char& c : noise) {
+        state = state * 1103515245u + 12345u;
+        c = static_cast<char>(state >> 16);
+    }
+    for (const bool with_progress : {false, true}) {
+        for (const auto& [format, name] : {std::pair{archive::ArchiveFormat::ZIP, "0self.zip"},
+                                           std::pair{archive::ArchiveFormat::TAR, "0self.tar"}}) {
+            const auto folder = test_dir_ / "P";
+            std::error_code ec;
+            stdfs::remove_all(folder, ec);
+            write_file(folder / "a.bin", noise);
+            write_file(folder / "z.txt", "z");
+            archive::ArchiveWriter writer;
+            archive::ArchiveWriter::ArchiveProgressCallback progress = nullptr;
+            if (with_progress) progress = [](const std::string&, int64_t, int64_t, int, int, int64_t) {};
+            ASSERT_TRUE(writer.create((folder / name).string(), format, "", 1, true, progress).has_value());
+            ASSERT_TRUE(writer.add_sources({folder.string()}, true).has_value()) << name;
+            ASSERT_TRUE(writer.finalize().has_value());
+
+            archive::ArchiveReader reader;
+            ASSERT_TRUE(reader.open((folder / name).string()).has_value());
+            const auto list = reader.list_entries();
+            ASSERT_TRUE(list.has_value());
+            for (const auto& entry : list.value()) {
+                EXPECT_EQ(entry.path.find("0self"), std::string::npos) << entry.path;
+            }
+            reader.close();
+        }
+    }
+}

@@ -1,5 +1,9 @@
 #include "fcxl/archive/archive_writer.h"
 
+#include "entry_names.h"
+#include "read_handle.h"
+#include "source_file.h"
+
 #include <archive.h>
 #include <archive_entry.h>
 
@@ -15,7 +19,6 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -50,6 +53,10 @@ struct WriterSession {
     ArchiveWriter::ArchiveProgressCallback progress_callback = nullptr;
     int64_t total_uncompressed_bytes = 0;
     int total_files = 0;
+    const std::atomic<bool>* cancelled = nullptr;
+    // Сам создаваемый архив: в папке, которую пакуют, его обходят.
+    dev_t archive_device = 0;
+    ino_t archive_inode = 0;
 };
 
 std::mutex g_writer_mutex;
@@ -66,6 +73,12 @@ auto cancelled_error(const std::string& path) -> common::Error {
 
 auto is_archive_write_cancelled() -> bool {
     return g_archive_write_cancelled.load(std::memory_order_relaxed);
+}
+
+auto is_cancelled(const WriterSession* session) -> bool {
+    return is_archive_write_cancelled() ||
+           (session != nullptr && session->cancelled != nullptr &&
+            session->cancelled->load(std::memory_order_relaxed));
 }
 
 auto to_archive_error(const std::string& message,
@@ -148,6 +161,14 @@ auto writer_session(const ArchiveWriter* self) -> WriterSession* {
         return nullptr;
     }
     return &it->second;
+}
+
+void remember_archive_file(WriterSession* session) {
+    struct stat info {};
+    if (session != nullptr && ::stat(session->archive_path.c_str(), &info) == 0) {
+        session->archive_device = info.st_dev;
+        session->archive_inode = info.st_ino;
+    }
 }
 
 auto normalized_total_bytes(int64_t value) -> int64_t {
@@ -380,12 +401,6 @@ auto configure_writer(struct archive* writer,
     return {};
 }
 
-auto file_time_to_time_t(stdfs::file_time_type file_time) -> std::time_t {
-    const auto system_time = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-        file_time - stdfs::file_time_type::clock::now() + std::chrono::system_clock::now());
-    return std::chrono::system_clock::to_time_t(system_time);
-}
-
 auto configure_minizip_writer(void* writer,
                               int compression_level,
                               const std::string& archive_path) -> common::Result<void> {
@@ -404,17 +419,6 @@ auto configure_minizip_writer(void* writer,
     mz_zip_writer_set_store_links(writer, 0);
     mz_zip_writer_set_zip_cd(writer, 0);
     return {};
-}
-
-// Права и время файла — как на диске: исполняемый остаётся исполняемым после распаковки, и
-// дата та же. Раньше всем ставилось 0644, и программа, сложенная в архив, из него не запускалась.
-auto source_mode(const stdfs::path& path) -> mode_t {
-    struct stat info {};
-    if (::lstat(path.c_str(), &info) != 0) {
-        return 0644;
-    }
-    const mode_t mode = info.st_mode & 07777;
-    return mode == 0 ? 0644 : mode;
 }
 
 auto source_mtime(const stdfs::path& path) -> std::time_t {
@@ -437,6 +441,30 @@ auto symlink_target(const stdfs::path& link_path) -> common::Result<std::string>
                           link_path.string());
     }
     return target.string();
+}
+
+// Данные записи — в архив целиком. Ноль принятых байт — больше, чем названо в её заголовке.
+auto write_entry_data(WriterSession* session, std::string_view entry_name,
+                      const char* data, std::size_t size) -> common::Result<void> {
+    struct archive* writer = session->libarchive_writer;
+    while (size > 0) {
+        if (is_cancelled(session)) {
+            return cancelled_error(session->archive_path);
+        }
+        const la_ssize_t written = archive_write_data(writer, data, size);
+        if (written < 0) {
+            return to_archive_error("Failed to write file entry data", session->archive_path, writer);
+        }
+        if (written == 0) {
+            return make_error(common::ErrorCode::ArchiveError,
+                              "Archive entry is longer than its header says",
+                              session->archive_path);
+        }
+        data += written;
+        size -= static_cast<std::size_t>(written);
+        report_progress_from_libarchive(session, entry_name);
+    }
+    return {};
 }
 
 auto add_symlink_entry_libarchive(WriterSession* session,
@@ -589,6 +617,8 @@ auto add_directory_entry_minizip(void* writer,
     return {};
 }
 
+// Права и время файла — как на диске: исполняемый остаётся исполняемым после распаковки, и
+// дата та же. Раньше всем ставилось 0644, и программа, сложенная в архив, из него не запускалась.
 auto add_file_entry_libarchive(WriterSession* session,
                                const stdfs::path& file_path,
                                std::string_view archive_entry_path) -> common::Result<void> {
@@ -599,19 +629,9 @@ auto add_file_entry_libarchive(WriterSession* session,
 
     struct archive* writer = session->libarchive_writer;
     const std::string& archive_path = session->archive_path;
-    std::error_code ec;
-    const uintmax_t size = stdfs::file_size(file_path, ec);
-    if (ec) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to read source file size",
-                          file_path.string());
-    }
-
-    std::ifstream input(file_path, std::ios::binary);
-    if (!input.is_open()) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to open source file",
-                          file_path.string());
+    detail::SourceFile source(file_path);
+    if (const auto opened = source.open(); !opened.has_value()) {
+        return opened.error();
     }
 
     std::string entry_name = normalize_archive_path(archive_entry_path);
@@ -628,9 +648,9 @@ auto add_file_entry_libarchive(WriterSession* session,
 
     archive_entry_set_pathname(entry, entry_name.c_str());
     archive_entry_set_filetype(entry, AE_IFREG);
-    archive_entry_set_perm(entry, source_mode(file_path));
-    archive_entry_set_size(entry, static_cast<la_int64_t>(size));
-    archive_entry_set_mtime(entry, source_mtime(file_path), 0);
+    archive_entry_set_perm(entry, source.mode());
+    archive_entry_set_size(entry, static_cast<la_int64_t>(source.size()));
+    archive_entry_set_mtime(entry, source.modified(), 0);
 
     const int header_status = archive_write_header(writer, entry);
     archive_entry_free(entry);
@@ -638,58 +658,19 @@ auto add_file_entry_libarchive(WriterSession* session,
         return to_archive_error("Failed to write file entry header", archive_path, writer);
     }
 
-    std::array<char, 64 * 1024> buffer{};
-    while (input.good()) {
-        if (is_archive_write_cancelled()) {
-            return cancelled_error(archive_path);
-        }
-        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        std::streamsize bytes_read = input.gcount();
-        if (bytes_read <= 0) {
-            continue;
-        }
-
-        const char* current = buffer.data();
-        std::streamsize remaining = bytes_read;
-        while (remaining > 0) {
-            const la_ssize_t written =
-                archive_write_data(writer, current, static_cast<size_t>(remaining));
-            if (written < 0) {
-                return to_archive_error("Failed to write file entry data", archive_path, writer);
-            }
-
-            current += written;
-            remaining -= written;
-            report_progress_from_libarchive(session, entry_name);
-        }
-    }
-
-    if (!input.eof() && input.fail()) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed while reading source file",
-                          file_path.string());
-    }
-
-    return {};
+    return source.read([&](const char* data, std::size_t size) -> common::Result<void> {
+        return write_entry_data(session, entry_name, data, size);
+    });
 }
 
-auto add_file_entry_minizip(void* writer,
+auto add_file_entry_minizip(WriterSession* session,
                             const stdfs::path& file_path,
-                            std::string_view archive_entry_path,
-                            const std::string& archive_path) -> common::Result<void> {
-    std::error_code ec;
-    const uintmax_t size = stdfs::file_size(file_path, ec);
-    if (ec) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to read source file size",
-                          file_path.string());
-    }
-
-    std::ifstream input(file_path, std::ios::binary);
-    if (!input.is_open()) {
-        return make_error(common::ErrorCode::IOError,
-                          "Failed to open source file",
-                          file_path.string());
+                            std::string_view archive_entry_path) -> common::Result<void> {
+    void* writer = session->minizip_writer;
+    const std::string& archive_path = session->archive_path;
+    detail::SourceFile source(file_path);
+    if (const auto opened = source.open(); !opened.has_value()) {
+        return opened.error();
     }
 
     std::string entry_name = normalize_archive_path(archive_entry_path);
@@ -699,16 +680,10 @@ auto add_file_entry_minizip(void* writer,
 
     mz_zip_file file_info = {};
     file_info.filename = entry_name.c_str();
-    file_info.uncompressed_size = static_cast<int64_t>(size);
-    file_info.external_fa = static_cast<uint32_t>(S_IFREG | source_mode(file_path)) << 16;
+    file_info.uncompressed_size = source.size();
+    file_info.external_fa = static_cast<uint32_t>(S_IFREG | source.mode()) << 16;
     file_info.zip64 = MZ_ZIP64_AUTO;
-
-    const auto write_time = stdfs::last_write_time(file_path, ec);
-    if (!ec) {
-        file_info.modified_date = file_time_to_time_t(write_time);
-    } else {
-        file_info.modified_date = std::time(nullptr);
-    }
+    file_info.modified_date = source.modified();
 
     int32_t status = mz_zip_writer_entry_open(writer, &file_info);
     if (status != MZ_OK) {
@@ -718,37 +693,19 @@ auto add_file_entry_minizip(void* writer,
             archive_path);
     }
 
-    std::array<char, 256 * 1024> buffer{};
-    while (input.good()) {
-        if (is_archive_write_cancelled()) {
-            mz_zip_writer_entry_close(writer);
+    const auto result = source.read([&](const char* data, std::size_t size) -> common::Result<void> {
+        if (is_cancelled(session)) {
             return cancelled_error(archive_path);
         }
-
-        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        const std::streamsize bytes_read = input.gcount();
-        if (bytes_read <= 0) {
-            continue;
+        const int32_t written = mz_zip_writer_entry_write(writer, data, static_cast<int32_t>(size));
+        if (written < 0) {
+            return minizip_error_to_result(written, "Failed to write file entry data", archive_path);
         }
-
-        status = mz_zip_writer_entry_write(
-            writer,
-            buffer.data(),
-            static_cast<int32_t>(bytes_read));
-        if (status < 0) {
-            mz_zip_writer_entry_close(writer);
-            return minizip_error_to_result(
-                status,
-                "Failed to write file entry data",
-                archive_path);
-        }
-    }
-
-    if (!input.eof() && input.fail()) {
+        return {};
+    });
+    if (!result.has_value()) {
         mz_zip_writer_entry_close(writer);
-        return make_error(common::ErrorCode::IOError,
-                          "Failed while reading source file",
-                          file_path.string());
+        return result.error();
     }
 
     status = mz_zip_writer_entry_close(writer);
@@ -780,7 +737,7 @@ auto writing_visit(WriterSession* session) -> PackVisit {
         },
         [session](const stdfs::path& source, std::string_view entry) -> common::Result<void> {
             if (session->backend == WriterBackend::Minizip) {
-                return add_file_entry_minizip(session->minizip_writer, source, entry, session->archive_path);
+                return add_file_entry_minizip(session, source, entry);
             }
             return add_file_entry_libarchive(session, source, entry);
         },
@@ -844,8 +801,17 @@ auto source_bounds(const std::vector<std::string>& sources) -> std::vector<stdfs
 // или папка; битая, ведущая на особый файл или в петлю — ссылкой: развернуть её нечем.
 class PackWalk {
 public:
-    PackWalk(SymlinkMode mode, bool preserve_paths, PackVisit visit)
-        : mode_(mode), preserve_paths_(preserve_paths), visit_(std::move(visit)) {}
+    /// @p session — куда пишут; без неё обход только считает.
+    PackWalk(SymlinkMode mode, bool preserve_paths, PackVisit visit, const WriterSession* session = nullptr)
+        : mode_(mode), preserve_paths_(preserve_paths), visit_(std::move(visit)), session_(session) {}
+
+    // Имена выбранного. Без путей файлы вложенных папок ложатся рядом с ним и друг с другом —
+    // и под этими именами, и под своими встречаются одинаковые.
+    void reserve(const std::vector<std::string>& names) {
+        for (const std::string& name : names) {
+            flat_names_.give(name);
+        }
+    }
 
     // Выбранный путь под именем `entry`. `bounds` — всё выбранное: ссылка внутрь него наружу
     // не ведёт.
@@ -920,7 +886,7 @@ private:
     auto place(const stdfs::path& path, stdfs::file_type type, const std::string& entry,
                bool include_subfolders, const std::vector<stdfs::path>& bounds) -> common::Result<void> {
         if (type == stdfs::file_type::regular) {
-            return visit_.file(path, entry);
+            return is_the_archive(path) ? common::Result<void>() : visit_.file(path, entry);
         }
         return include_subfolders ? tree(path, entry, bounds) : children(path, entry, false, bounds);
     }
@@ -938,13 +904,11 @@ private:
 
         const stdfs::directory_iterator end;
         while (it != end) {
-            if (is_archive_write_cancelled()) {
+            if (is_cancelled(session_)) {
                 return cancelled_error(dir.string());
             }
             const stdfs::path child = it->path();
-            const std::string child_entry = preserve_paths_
-                ? join_archive_paths(entry, child.filename().string())
-                : child.filename().string();
+            const std::string child_entry = join_archive_paths(entry, child.filename().string());
 
             // Тип — самой записи, без перехода по ссылке: ссылка на папку — не папка, а битая
             // ссылка — не ошибка. Сокеты и прочее особое в архив не идут.
@@ -961,7 +925,9 @@ private:
                     result = tree(child, child_entry, bounds);
                 }
             } else if (type == stdfs::file_type::regular) {
-                result = visit_.file(child, child_entry);
+                if (!is_the_archive(child)) {
+                    result = visit_.file(child, placed_name(child_entry));
+                }
             } else if (type == stdfs::file_type::symlink) {
                 result = walk_link(child, child_entry, recursive, bounds);
             }
@@ -983,10 +949,11 @@ private:
                  const std::vector<stdfs::path>& bounds) -> common::Result<void> {
         const auto target = follow(link, bounds);
         if (!target.has_value()) {
-            return visit_.link(link, entry);
+            return visit_.link(link, placed_name(entry));
         }
         if (target->type == stdfs::file_type::regular) {
-            return visit_.file(target->path, entry);
+            return is_the_archive(target->path) ? common::Result<void>()
+                                                : visit_.file(target->path, placed_name(entry));
         }
         // Папка за ссылкой — та же папка: без вложенных папок её нет, как и обычной. Внутри
         // неё «своё» — она сама: ссылка из неё вверх ведёт уже не туда, где лежала.
@@ -994,6 +961,18 @@ private:
             return {};
         }
         return tree(target->path, entry, {target->path});
+    }
+
+    // Сам создаваемый архив, лежащий в упаковываемой папке: себя он читал бы, пока не кончится диск.
+    auto is_the_archive(const stdfs::path& path) const -> bool {
+        struct stat info {};
+        return session_ != nullptr && session_->archive_inode != 0 &&
+               ::stat(path.c_str(), &info) == 0 &&
+               info.st_dev == session_->archive_device && info.st_ino == session_->archive_inode;
+    }
+
+    auto placed_name(const std::string& entry) -> std::string {
+        return preserve_paths_ ? entry : flat_names_.give(stdfs::path(entry).filename().string());
     }
 
     // Куда класть ссылку тем, на что она ведёт; ничего — если класть ссылкой.
@@ -1037,7 +1016,9 @@ private:
     SymlinkMode mode_;
     bool preserve_paths_;
     PackVisit visit_;
+    const WriterSession* session_;
     std::vector<DirId> ancestors_;
+    detail::EntryNames flat_names_;
 };
 
 }  // namespace
@@ -1131,6 +1112,7 @@ auto ArchiveWriter::create(std::string_view path,
             normalized_total_uncompressed_bytes,
             normalized_total_files
         };
+        remember_archive_file(writer_session(this));
         return {};
     }
 
@@ -1174,7 +1156,15 @@ auto ArchiveWriter::create(std::string_view path,
         normalized_total_uncompressed_bytes,
         normalized_total_files
     };
+    remember_archive_file(writer_session(this));
     return {};
+}
+
+void ArchiveWriter::set_cancel_flag(const std::atomic<bool>* cancelled) {
+    std::lock_guard<std::mutex> lock(g_writer_mutex);
+    if (WriterSession* session = writer_session(this); session != nullptr) {
+        session->cancelled = cancelled;
+    }
 }
 
 auto ArchiveWriter::add_file(std::string_view file_path,
@@ -1233,11 +1223,7 @@ auto ArchiveWriter::add_file(std::string_view file_path,
     }
 
     if (session->backend == WriterBackend::Minizip) {
-        return add_file_entry_minizip(
-            session->minizip_writer,
-            source_path,
-            entry_path,
-            session->archive_path);
+        return add_file_entry_minizip(session, source_path, entry_path);
     }
 
     return add_file_entry_libarchive(session, source_path, entry_path);
@@ -1335,8 +1321,105 @@ auto ArchiveWriter::add_directory(std::string_view dir_path,
     const std::string root_entry = archive_path.empty()
                                        ? normalize_archive_path(source_root.filename().string())
                                        : normalize_archive_path(archive_path);
-    PackWalk walk(SymlinkMode::Keep, session->preserve_paths, writing_visit(session));
+    PackWalk walk(SymlinkMode::Keep, session->preserve_paths, writing_visit(session), session);
     return walk.tree(source_root, root_entry, {tidy_path(source_root)});
+}
+
+auto ArchiveWriter::add_folder(std::string_view archive_path) -> common::Result<void> {
+    std::lock_guard<std::mutex> lock(g_writer_mutex);
+    WriterSession* session = writer_session(this);
+    if (session == nullptr) {
+        return make_error(common::ErrorCode::ArchiveError,
+                          "Archive writer is not initialized");
+    }
+    if (is_cancelled(session)) {
+        return cancelled_error(session->archive_path);
+    }
+    if (session->backend == WriterBackend::Minizip) {
+        return add_directory_entry_minizip(session->minizip_writer, session->archive_path, archive_path);
+    }
+    return add_directory_entry_libarchive(session, archive_path);
+}
+
+auto ArchiveWriter::add_archive(std::string_view source_path,
+                                const PlaceEntry& place) -> common::Result<void> {
+    const std::string source(source_path);
+    auto opened = detail::open_for_reading(source);
+    if (!opened.has_value()) {
+        return opened.error();
+    }
+    struct archive* reader = opened.value().get();
+
+    std::lock_guard<std::mutex> lock(g_writer_mutex);
+    WriterSession* session = writer_session(this);
+    if (session == nullptr || session->libarchive_writer == nullptr) {
+        return make_error(common::ErrorCode::ArchiveError,
+                          "Archive writer is not initialized");
+    }
+    struct archive* writer = session->libarchive_writer;
+
+    std::vector<char> buffer(256 * 1024);
+    for (;;) {
+        if (is_cancelled(session)) {
+            return cancelled_error(source);
+        }
+        archive_entry* entry = nullptr;
+        // Предупреждение (имя не в той кодировке, незнакомое поле) записи не портит; раньше такую
+        // запись пропускали, и правка архива её теряла.
+        const int status = archive_read_next_header(reader, &entry);
+        if (status == ARCHIVE_EOF) {
+            return {};
+        }
+        if (status < ARCHIVE_WARN) {
+            return detail::archive_failure("Failed to read archive entry", source, reader);
+        }
+
+        const char* link = archive_entry_hardlink(entry);
+        const CarriedEntry there{normalize_archive_path(detail::entry_pathname(reader, entry, source)),
+                                 link == nullptr ? std::string() : normalize_archive_path(link)};
+        const std::optional<CarriedEntry> here = place(there);
+        if (!here.has_value()) {
+            continue;
+        }
+        if (here->path != there.path) {
+            archive_entry_set_pathname(entry, here->path.c_str());
+        }
+        if (here->hard_link != there.hard_link) {
+            archive_entry_set_hardlink(entry, here->hard_link.c_str());
+        }
+
+        if (archive_write_header(writer, entry) < ARCHIVE_WARN) {
+            return to_archive_error("Failed to carry archive entry", session->archive_path, writer);
+        }
+        const int64_t size = archive_entry_hardlink(entry) == nullptr ? archive_entry_size(entry) : 0;
+        int64_t carried = 0;
+        while (carried < size) {
+            if (is_cancelled(session)) {
+                return cancelled_error(source);
+            }
+            const la_ssize_t got = archive_read_data(reader, buffer.data(), buffer.size());
+            if (got < 0) {
+                return detail::archive_failure("Failed to read archive entry data", source, reader);
+            }
+            auto usable = static_cast<std::size_t>(got);
+            if (got == 0) {
+                // Разреженный файл с «дырой» в конце: хвост из нулей читатель не отдаёт.
+                if (archive_entry_sparse_count(entry) == 0) {
+                    return make_error(common::ErrorCode::ArchiveError,
+                                      "Archive entry is shorter than its header says", source);
+                }
+                usable = static_cast<std::size_t>(
+                    std::min<int64_t>(size - carried, static_cast<int64_t>(buffer.size())));
+                std::fill_n(buffer.begin(), usable, '\0');
+            }
+            const auto written = write_entry_data(session, here->path, buffer.data(), usable);
+            if (!written.has_value()) {
+                return written.error();
+            }
+            carried += static_cast<int64_t>(usable);
+        }
+        report_progress_from_libarchive(session, here->path);
+    }
 }
 
 auto ArchiveWriter::add_sources(const std::vector<std::string>& sources,
@@ -1355,11 +1438,12 @@ auto ArchiveWriter::add_sources(const std::vector<std::string>& sources,
                           "Archive writer is not initialized");
     }
 
-    PackWalk walk(links, session->preserve_paths, writing_visit(session));
+    PackWalk walk(links, session->preserve_paths, writing_visit(session), session);
     const std::vector<stdfs::path> bounds = source_bounds(sources);
-    for (const auto& source : sources) {
-        const stdfs::path path(source);
-        const auto result = walk.source(path, path.filename().string(), include_subfolders, bounds);
+    const std::vector<std::string> names = detail::distinct_entry_names(sources);
+    walk.reserve(names);
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const auto result = walk.source(stdfs::path(sources[i]), names[i], include_subfolders, bounds);
         if (!result.has_value()) {
             return result.error();
         }
@@ -1373,9 +1457,9 @@ auto ArchiveWriter::measure_sources(const std::vector<std::string>& sources,
     SourceTotals totals;
     PackWalk walk(links, true, measuring_visit(&totals));
     const std::vector<stdfs::path> bounds = source_bounds(sources);
-    for (const auto& source : sources) {
-        const stdfs::path path(source);
-        const auto result = walk.source(path, path.filename().string(), include_subfolders, bounds);
+    const std::vector<std::string> names = detail::distinct_entry_names(sources);
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const auto result = walk.source(stdfs::path(sources[i]), names[i], include_subfolders, bounds);
         if (!result.has_value()) {
             return result.error();
         }
@@ -1399,7 +1483,7 @@ auto ArchiveWriter::finalize() -> common::Result<void> {
                           "Archive writer is not initialized");
     }
 
-    if (is_archive_write_cancelled()) {
+    if (is_cancelled(session)) {
         const std::string output_path = session->archive_path;
         close_writer_session(session);
         g_writer_sessions.erase(this);

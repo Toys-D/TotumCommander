@@ -14,10 +14,6 @@ final class UploadOverExistingTests: XCTestCase {
         /// Путь → размер.
         var files: [String: Int64]
         private(set) var deleted: [String] = []
-        /// По первому списку папки программа спрашивает о замене — модальным окном, на
-        /// которое в тесте ответить некому. Поэтому прежний файл в этом списке не виден;
-        /// дальше дорога та же, что после ответа «Заменить».
-        private var isFirstListing = true
 
         init(_ files: [String: Int64]) { self.files = files }
 
@@ -26,11 +22,7 @@ final class UploadOverExistingTests: XCTestCase {
         func connect() async throws {}
         func disconnect() {}
         func listDirectory(at path: String) async throws -> [FileItem] {
-            if isFirstListing {
-                isFirstListing = false
-                return []
-            }
-            return files.compactMap { entry -> FileItem? in
+            files.compactMap { entry -> FileItem? in
                 guard parentPath(for: entry.key) == path else { return nil }
                 let name = (entry.key as NSString).lastPathComponent
                 return FileItem(path: entry.key, name: name,
@@ -98,7 +90,11 @@ final class UploadOverExistingTests: XCTestCase {
         let done = expectation(description: "отправка завершилась")
         var failure: Error?
         // С onFailure служба итогового окна не показывает — отчёт забирает тест.
-        RemoteTransferService().uploadItems([item], to: session, remoteDestination: "/",
+        // На вопрос о занятом имени отвечают «Заменить».
+        let service = RemoteTransferService(askConflict: { _, _ in
+            DialogService.FileConflictResult(choice: .replace, applyToAll: false)
+        }, tell: { _, _ in }, drafts: TransferDrafts(defaults: nil))
+        service.uploadItems([item], to: session, remoteDestination: "/",
                                             reporter: SilentReporter(),
                                             onCompletion: { done.fulfill() },
                                             onFailure: { failure = $0 })

@@ -120,6 +120,62 @@ final class PermanentDeleteTests: XCTestCase {
         XCTAssertFalse(exists(link))
         XCTAssertTrue(exists(target), "erasing a link must never reach through it")
     }
+
+    func test_сСтёртымХранилищемУходитИЕгоПароль() async throws {
+        let vault = path("Проба-\(UUID().uuidString).sparsebundle")
+        try FileManager.default.createDirectory(atPath: vault, withIntermediateDirectories: true)
+        defer { VaultService.forgetPassword(for: vault) }
+        XCTAssertTrue(VaultService.rememberPassword("тайна", for: vault))
+
+        try await ops.deleteItemsPermanently([item(vault)])
+
+        XCTAssertFalse(exists(vault))
+        XCTAssertFalse(VaultService.hasStoredPassword(for: vault))
+    }
+
+    // MARK: - Какой вопрос задать
+
+    /// «Не показывать это окно» годится только для корзины: там ошибку можно исправить.
+    func test_насовсемУдаляютТолькоСВопросомКоторыйНеОтключить() {
+        let items = [item(makeFile("a.txt"))]
+        func fate(erasing: Bool = false, archive: Bool = false, remote: Bool = false, noTrash: Bool = false) -> DeletionFate {
+            DeletionFate.of(items, isErasing: erasing, insideArchive: archive, insideRemote: remote,
+                            withoutTrash: { _ in noTrash })
+        }
+        XCTAssertEqual(fate(), .trash)
+        XCTAssertEqual(fate(erasing: true), .erased)
+        XCTAssertEqual(fate(noTrash: true), .noTrash)
+        XCTAssertEqual(fate(remote: true), .server)
+        XCTAssertEqual(fate(archive: true), .archive)
+        XCTAssertEqual(fate(erasing: true, remote: true), .server, "на сервере Shift ничего не меняет")
+    }
+
+    /// На настоящем NTFS (образ собирает сборка тестов ядра) F8 спрашивает, и отказ ничего не трогает.
+    func test_удалениеСNTFSСпрашивает() async throws {
+        let source = "build/tests/ntfs-empty.img", image = path("том.img"), mount = path("том")
+        guard FileManager.default.fileExists(atPath: source) else { throw XCTSkip("образа NTFS нет") }
+        try FileManager.default.copyItem(atPath: source, toPath: image)
+        let attach = TestDiskImage.run("/usr/bin/hdiutil", [
+            "attach", "-quiet", "-nobrowse", "-readonly", "-imagekey", "diskimage-class=CRawDiskImage",
+            "-mountpoint", mount, image])
+        guard attach.status == 0 else { throw XCTSkip("образ NTFS не подключился: \(attach.output)") }
+        defer { _ = TestDiskImage.run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount]) }
+        var asked: [DeletionFate] = []
+        ops.askToErase = { _, fate in asked.append(fate); return false }
+
+        do {
+            try await ops.trashItems([FileOperationsService.itemStub(at: mount + "/файл.txt")])
+            XCTFail("после отказа удаления быть не должно")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(asked, [.noTrash])
+    }
+
+    /// На NTFS пишет сама программа, в обход системы: корзины там нет, хотя диск и местный.
+    func test_дискNTFSТолькоДляЧтенияБезКорзины() {
+        XCTAssertTrue(TrashAvailability.isWithoutTrash(isLocal: true, trashLookupFails: false, isReadOnlyNTFS: true))
+        XCTAssertFalse(TrashAvailability.isWithoutTrash(isLocal: true, trashLookupFails: false, isReadOnlyNTFS: false))
+    }
 }
 
 /// A symlink whose target is gone: the one thing the file manager could not delete.

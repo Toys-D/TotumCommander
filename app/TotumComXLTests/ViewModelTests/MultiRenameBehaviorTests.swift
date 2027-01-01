@@ -36,7 +36,7 @@ final class MultiRenameBehaviorTests: XCTestCase {
 
     private func makeVM(_ items: [FileItem]) -> MultiRenameViewModel {
         let queue = OperationQueueService(fileOps: FileOperationsService(bridgeService: CoreBridgeService()))
-        return MultiRenameViewModel(items: items, rootPath: dir.path, session: nil, queue: queue)
+        return MultiRenameViewModel(items: items, session: nil, queue: queue)
     }
 
     /// Run the rename the VM would perform, on disk, and wait for it (bypasses the async queue but
@@ -389,8 +389,7 @@ final class MultiRenameBehaviorTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
         let store = RenamePresetStore(defaults: defaults)
         let queue = OperationQueueService(fileOps: FileOperationsService(bridgeService: CoreBridgeService()))
-        let vm = MultiRenameViewModel(items: [makeFile("a.txt")], rootPath: dir.path,
-                                      session: nil, queue: queue, presetStore: store)
+        let vm = MultiRenameViewModel(items: [makeFile("a.txt")], session: nil, queue: queue, presetStore: store)
 
         vm.rule.nameMask = "[N]_[C]"; vm.rule.counterStep = 5; vm.rule.caseMode = .upper
         vm.savePreset(name: "MyPreset")

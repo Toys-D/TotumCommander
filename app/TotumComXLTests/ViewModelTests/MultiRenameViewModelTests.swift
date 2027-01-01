@@ -29,7 +29,7 @@ final class MultiRenameViewModelTests: XCTestCase {
 
     private func makeVM(_ items: [FileItem]) -> MultiRenameViewModel {
         let queue = OperationQueueService(fileOps: FileOperationsService(bridgeService: CoreBridgeService()))
-        return MultiRenameViewModel(items: items, rootPath: dir.path, session: nil, queue: queue)
+        return MultiRenameViewModel(items: items, session: nil, queue: queue)
     }
 
     func testLivePreview() {

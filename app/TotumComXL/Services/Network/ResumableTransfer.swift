@@ -107,7 +107,7 @@ enum ResumableTransfer {
         guard let remote = error as? RemoteFileSystemError else { return false }
         switch remote {
         case .transferCancelled, .pathNotFound, .permissionDenied, .authenticationFailed,
-             .loginRefused, .serverKeyUntrusted:
+             .loginRefused, .serverKeyUntrusted, .localDisk:
             return false
         case .notConnected, .connectionFailed, .timeout, .transferFailed,
              .operationFailed, .protocolError, .resumeRefused:

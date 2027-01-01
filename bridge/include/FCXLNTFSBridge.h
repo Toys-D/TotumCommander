@@ -48,6 +48,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// @param cancel       Return YES to cancel
 - (BOOL)copyFileFrom:(NSString*)srcPath
                    to:(NSString*)dstRelPath
+              replace:(BOOL)replace
              progress:(nullable void(^)(int64_t bytesCopied, int64_t totalBytes, NSString* currentFile))progress
                cancel:(nullable BOOL(^)(void))cancel
                 error:(NSError**)error;
@@ -58,6 +59,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Recursively copy a directory tree to NTFS.
 - (BOOL)copyTreeFrom:(NSString*)srcDir
                    to:(NSString*)dstRelDir
+              replace:(BOOL)replace
              progress:(nullable void(^)(int64_t bytesCopied, int64_t totalBytes, NSString* currentFile))progress
                cancel:(nullable BOOL(^)(void))cancel
                 error:(NSError**)error;

@@ -370,6 +370,30 @@ extension TextRecognitionService {
         }
     }
 
+    /// Положить распознанный текст рядом с каждым файлом. Чужого не затирает: имя занято — берётся
+    /// следующее, «лекция (1).txt». Тот же текст уже лежит там — второй раз не пишется.
+    /// - Returns: записанные файлы и документы, текст которых записать не удалось.
+    static func saveBeside(_ texts: [(path: String, text: String)]) -> (saved: [String], failed: [String]) {
+        var saved: [String] = [], failed: [String] = []
+        for (path, text) in texts {
+            let own = Data(text.utf8)
+            func holdsOwn(_ place: String) -> Bool { FileManager.default.contents(atPath: place) == own }
+            let stem = (path as NSString).deletingPathExtension
+            var target = stem + ".txt", number = 0
+            while DarwinFileOperations.rawStat(target).exists, !holdsOwn(target) {
+                number += 1
+                target = "\(stem) (\(number)).txt"
+            }
+            do {
+                if !holdsOwn(target) {
+                    try own.write(to: URL(fileURLWithPath: target), options: .withoutOverwriting)
+                }
+                saved.append(target)
+            } catch { failed.append(path) }
+        }
+        return (saved, failed)
+    }
+
     /// How many pages a document has. A picture is one page; anything unreadable is none.
     static func pageCount(ofFile path: String) -> Int {
         switch fileCategory(extension: (path as NSString).pathExtension) {

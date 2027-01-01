@@ -35,8 +35,18 @@ enum ArchivePasswords {
     nonisolated static func isPasswordFailure(_ error: Error) -> Bool {
         let nsError = error as NSError
         guard nsError.domain == "com.fcxl.error" else { return false }
-        if nsError.code == 2 { return true }   // ErrorCode::PermissionDenied
-        let message = nsError.localizedDescription.lowercased()
+        return nsError.code == 2 || namesPassword(nsError)   // 2 — ErrorCode::PermissionDenied
+    }
+
+    /// То же для добавления в архив. Там «доступ запрещён» говорят и об исходном файле, который
+    /// нельзя прочитать, — пароль архива тут ни при чём, и спрашивать его незачем.
+    nonisolated static func isPasswordFailureWhenAdding(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == "com.fcxl.error" && namesPassword(nsError)
+    }
+
+    private nonisolated static func namesPassword(_ error: NSError) -> Bool {
+        let message = error.localizedDescription.lowercased()
         return message.contains("password") || message.contains("passphrase")
     }
 

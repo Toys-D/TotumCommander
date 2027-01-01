@@ -126,6 +126,10 @@ final class SMBRemoteFileSystem: RemoteFileSystemProtocol {
     func deleteItem(at path: String, isDirectory: Bool) async throws {
         guard isConnected, let mp = mountPoint else { throw RemoteFileSystemError.notConnected }
         let resolved = resolvePath(path, mp: mp)
+        // `removeItem` сносит и папку со всем, что в ней. Просили убрать файл — папку не трогаем.
+        guard isDirectory || !DarwinFileOperations.rawStat(resolved).isDir else {
+            throw RemoteFileSystemError.operationFailed(path)
+        }
         try FileManager.default.removeItem(atPath: resolved)
     }
 

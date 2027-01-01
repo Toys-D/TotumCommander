@@ -309,7 +309,7 @@ extension FileOperationsService {
 
     /// A FileItem for a path the journal remembered — enough of one for the service's own
     /// methods, which work by path.
-    private static func itemStub(at path: String) -> FileItem {
+    static func itemStub(at path: String) -> FileItem {
         let attrs = try? FileManager.default.attributesOfItem(atPath: path)
         let isDirectory = (attrs?[.type] as? FileAttributeType) == .typeDirectory
         let name = (path as NSString).lastPathComponent

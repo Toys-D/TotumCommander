@@ -65,8 +65,26 @@ struct RTFEditorPanel: View {
 
             Divider()
 
+            if let reason = state.readOnlyReason {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "lock").foregroundStyle(accent)
+                    // Без fixedSize: с ним наименьшая высота панели считалась бы по столбику в одну
+                    // букву шириной, и окно вырастало бы до двух тысяч точек.
+                    Text(reason).lineLimit(4)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                Divider()
+            }
+
             RTFTextView(filePath: filePath, state: state, isDirty: $isDirty)
         }
+        // Тот же лист, что под текстом: сквозь прозрачную подложку был виден цвет окна, и тёмные
+        // буквы терялись на тёмном.
+        .background(Color(nsColor: .textBackgroundColor))
         .onAppear {
             printHandle?.action = { printText() }
             closeHandle?.hasUnsaved = { isDirty }
@@ -84,6 +102,7 @@ struct RTFEditorPanel: View {
             Image(systemName: symbol)
         }
         .buttonStyle(.borderless).controlSize(.small).help(tip)
+        .disabled(state.isReadOnly && symbol != "printer")
         .contentShape(Rectangle())
     }
 
@@ -125,15 +144,53 @@ struct RTFEditorPanel: View {
 @MainActor
 final class RTFEditorState: ObservableObject {
     weak var textView: NSTextView?
-    /// Set when the file couldn't be read as RTF — saving is blocked so we don't overwrite it.
-    var isReadOnly = false
+    /// Почему документ открыт только для чтения: он не прочитался или в нём есть то, что при
+    /// записи пропало бы. Сохранение тогда закрыто.
+    private(set) var readOnlyReason: String? {
+        // Ставится, пока SwiftUI строит вид, — сообщить ему можно только следом.
+        didSet { DispatchQueue.main.async { self.objectWillChange.send() } }
+    }
+    var isReadOnly: Bool { readOnlyReason != nil }
+    /// Поля, размер листа, заголовок и автор: в самом тексте их нет.
+    private var documentAttributes: [NSAttributedString.DocumentAttributeKey: Any] = [:]
+
+    /// Системное чтение RTF это молча выбрасывает (проверено на macOS 27), и запись потеряла бы:
+    /// картинки, фигуры, вставленные объекты, колонтитулы, сноски, примечания, рецензирование.
+    private static let lostOnSave = try? NSRegularExpression(
+        pattern: #"(?<!\\)(?:\\\\)*\\(pict|shp|object|header[lrf]?|footer[lrf]?|footnote|annotation|revised|deleted)(?![a-z])"#)
+
+    private static func losesOnSave(_ path: String) -> Bool {
+        guard let data = FileManager.default.contents(atPath: path),
+              let source = String(data: data, encoding: .isoLatin1) else { return false }
+        return lostOnSave?.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)) != nil
+    }
+
+    /// Load the file as RTF/RTFD. On failure open read-only with a placeholder so a save
+    /// can't clobber a file we couldn't parse.
+    func load(_ path: String, into textView: NSTextView) {
+        self.textView = textView
+        let isRTFD = path.lowercased().hasSuffix(".rtfd")
+        let docType: NSAttributedString.DocumentType = isRTFD ? .rtfd : .rtf
+        var attributes: NSDictionary?
+        if let attributed = try? NSAttributedString(
+            url: URL(fileURLWithPath: path),
+            options: [.documentType: docType],
+            documentAttributes: &attributes) {
+            textView.textStorage?.setAttributedString(attributed)
+            documentAttributes = attributes as? [NSAttributedString.DocumentAttributeKey: Any] ?? [:]
+            if Self.losesOnSave(isRTFD ? path + "/TXT.rtf" : path) { readOnlyReason = L("editor.rtf.readOnly") }
+        } else {
+            readOnlyReason = L("editor.error.readOnly")
+            textView.string = "(Cannot read RTF file)"
+        }
+        textView.isEditable = !isReadOnly
+    }
 
     /// Write the current attributed text back out as RTF (RTFD for a .rtfd path).
     func save(to path: String) -> Bool {
         guard let textView, !isReadOnly, let storage = textView.textStorage else {
-            if isReadOnly {
-                DialogService.shared.showWarning(
-                    title: L("editor.error.saveTitle"), message: L("editor.error.readOnly"))
+            if let readOnlyReason {
+                DialogService.shared.showWarning(title: L("editor.error.saveTitle"), message: readOnlyReason)
             }
             return false
         }
@@ -141,9 +198,9 @@ final class RTFEditorState: ObservableObject {
         let isRTFD = path.lowercased().hasSuffix(".rtfd")
         let docType: NSAttributedString.DocumentType = isRTFD ? .rtfd : .rtf
         do {
-            let data = try storage.data(
-                from: fullRange,
-                documentAttributes: [.documentType: docType])
+            var attributes = documentAttributes
+            attributes[.documentType] = docType
+            let data = try storage.data(from: fullRange, documentAttributes: attributes)
             try data.write(to: URL(fileURLWithPath: path), options: .atomic)
             textView.breakUndoCoalescing()
             return true
@@ -156,7 +213,7 @@ final class RTFEditorState: ObservableObject {
 
     /// Toggle bold/italic across the selection by converting each run's font.
     func toggleTrait(_ trait: NSFontTraitMask) {
-        guard let textView, let storage = textView.textStorage else { return }
+        guard !isReadOnly, let textView, let storage = textView.textStorage else { return }
         let range = textView.selectedRange()
         guard range.length > 0 else { return }
         let fontManager = NSFontManager.shared
@@ -182,7 +239,7 @@ final class RTFEditorState: ObservableObject {
 
     /// Toggle underline across the selection.
     func toggleUnderline() {
-        guard let textView, let storage = textView.textStorage else { return }
+        guard !isReadOnly, let textView, let storage = textView.textStorage else { return }
         let range = textView.selectedRange()
         guard range.length > 0 else { return }
 
@@ -209,6 +266,9 @@ struct RTFTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSTextView.scrollableTextView()
         guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
+        // Лист белый и в тёмной теме: цвета букв заданы в файле, и чёрный на тёмном не прочесть.
+        // Перекрашивать их для показа нельзя — новый цвет ушёл бы в файл.
+        scrollView.appearance = NSAppearance(named: .aqua)
 
         textView.isRichText = true
         textView.isEditable = true
@@ -220,23 +280,7 @@ struct RTFTextView: NSViewRepresentable {
         textView.autoresizingMask = [.width]
         textView.textContainerInset = NSSize(width: 6, height: 8)
 
-        // Load the file as RTF/RTFD. On failure open read-only with a placeholder so a save
-        // can't clobber a file we couldn't parse.
-        let url = URL(fileURLWithPath: filePath)
-        let isRTFD = filePath.lowercased().hasSuffix(".rtfd")
-        let docType: NSAttributedString.DocumentType = isRTFD ? .rtfd : .rtf
-        if let attributed = try? NSAttributedString(
-            url: url,
-            options: [.documentType: docType],
-            documentAttributes: nil) {
-            textView.textStorage?.setAttributedString(attributed)
-        } else {
-            state.isReadOnly = true
-            textView.isEditable = false
-            textView.string = "(Cannot read RTF file)"
-        }
-
-        state.textView = textView
+        state.load(filePath, into: textView)
         context.coordinator.install(for: textView)
 
         DispatchQueue.main.async {

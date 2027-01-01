@@ -51,6 +51,11 @@ def canonical_encode(text, encode_slash=True):
     return urllib.parse.quote(text, safe=safe)
 
 
+def listing_encode(text):
+    """Имена в списке Amazon и MinIO кодируют как поля формы: пробел — «+»."""
+    return urllib.parse.quote_plus(text, safe="-._~/")
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -195,16 +200,16 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             data, when = OBJECTS[key]
             contents.append(
-                f"<Contents><Key>{canonical_encode(key, False)}</Key>"
+                f"<Contents><Key>{listing_encode(key)}</Key>"
                 f"<LastModified>{when}</LastModified>"
                 f"<Size>{len(data)}</Size></Contents>")
 
         body = ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                 "<ListBucketResult><Name>" + BUCKET + "</Name>"
-                f"<Prefix>{canonical_encode(prefix, False)}</Prefix>"
+                f"<Prefix>{listing_encode(prefix)}</Prefix>"
                 "<IsTruncated>false</IsTruncated>"
                 + "".join(contents)
-                + "".join(f"<CommonPrefixes><Prefix>{canonical_encode(f, False)}</Prefix>"
+                + "".join(f"<CommonPrefixes><Prefix>{listing_encode(f)}</Prefix>"
                           "</CommonPrefixes>" for f in sorted(folders))
                 + "</ListBucketResult>")
         return self.reply(200, body, {"Content-Type": "application/xml"})
@@ -215,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             items = list(UPLOADS.items())
         body = ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                 "<ListMultipartUploadsResult>"
-                + "".join(f"<Upload><Key>{canonical_encode(u['key'], False)}</Key>"
+                + "".join(f"<Upload><Key>{listing_encode(u['key'])}</Key>"
                           f"<UploadId>{uid}</UploadId></Upload>"
                           for uid, u in items)
                 + "</ListMultipartUploadsResult>")

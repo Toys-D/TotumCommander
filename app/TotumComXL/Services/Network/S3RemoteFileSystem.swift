@@ -375,6 +375,12 @@ final class S3RemoteFileSystem: RemoteFileSystemProtocol {
 
     // MARK: - Скачивание
 
+    private let etagLock = NSLock()
+    private var etags: [String: String] = [:]
+
+    private func etag(of path: String) -> String? { etagLock.withLock { etags[path] } }
+    private func remember(etag: String?, of path: String) { etagLock.withLock { etags[path] = etag } }
+
     func download(remotePath: String, to localPath: String,
                   progress: @escaping (Int64, Int64) -> Bool) async throws {
         try await download(remotePath: remotePath, to: localPath, resumeFrom: 0,
@@ -386,7 +392,11 @@ final class S3RemoteFileSystem: RemoteFileSystemProtocol {
         guard let session else { throw RemoteFileSystemError.notConnected }
 
         var extra: [String: String] = [:]
-        if resumeFrom > 0 { extra["range"] = "bytes=\(resumeFrom)-" }
+        if resumeFrom > 0 {
+            extra["range"] = "bytes=\(resumeFrom)-"
+            // Остаток нужен от того же объекта: заменили его — сервер откажет, и начнём сначала.
+            if let etag = etag(of: remotePath) { extra["if-match"] = etag }
+        }
         let request = try makeRequest(method: "GET", key: key(for: remotePath),
                                       extraHeaders: extra)
 
@@ -403,6 +413,7 @@ final class S3RemoteFileSystem: RemoteFileSystemProtocol {
             throw Self.error(status: http.statusCode, body: Data())
         }
 
+        remember(etag: http.value(forHTTPHeaderField: "ETag"), of: remotePath)
         let total = resumeFrom + max(0, http.expectedContentLength)
         let fileManager = FileManager.default
         if resumeFrom == 0 || !fileManager.fileExists(atPath: localPath) {
@@ -715,6 +726,14 @@ enum S3ListingParser {
         return KeyPage(keys: delegate.rawKeys, nextToken: delegate.nextToken)
     }
 
+    /// Имена объектов закодированы как поля формы: пробел там — «+», а сам плюс — «%2B».
+    /// С нераскодированным плюсом «Мой отчёт.pdf» становился «Мой+отчёт.pdf»: занятое имя не
+    /// узнавалось, и файл затирался без вопроса, а удаление убирало объект, которого нет.
+    static func decodeName(_ text: String) -> String {
+        let spaced = text.replacingOccurrences(of: "+", with: " ")
+        return spaced.removingPercentEncoding ?? spaced
+    }
+
     private final class Delegate: NSObject, XMLParserDelegate {
         private let prefix: String
         private var element = ""
@@ -746,11 +765,12 @@ enum S3ListingParser {
                     namespaceURI: String?, qualifiedName: String?) {
             // Ключи запрошены закодированными (encoding-type=url) — здесь их и
             // раскодируем: показывать человеку «%D0%A4» вместо «Ф» нельзя.
-            let value = Self.decode(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = name == "Key" || name == "Prefix" ? S3ListingParser.decodeName(trimmed) : Self.decode(trimmed)
             switch name {
             case "Key": currentKey = value
             case "Size": currentSize = UInt64(value) ?? 0
-            case "LastModified": currentDate = Self.date(from: value) ?? Date()
+            case "LastModified": currentDate = Self.date(from: value) ?? .distantPast
             case "NextContinuationToken": nextToken = value.isEmpty ? nil : value
             case "Prefix" where element == "Prefix":
                 // Это или свёрнутая «папка» внутри CommonPrefixes, или эхо нашего запроса —
@@ -873,7 +893,7 @@ enum S3MultipartParser {
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
             switch name {
             // Ключ запрошен закодированным, как и в списке файлов.
-            case "Key": key = value.removingPercentEncoding ?? value
+            case "Key": key = S3ListingParser.decodeName(value)
             case "UploadId": id = value
             case "PartNumber": number = Int(value) ?? 0
             case "ETag": etag = value

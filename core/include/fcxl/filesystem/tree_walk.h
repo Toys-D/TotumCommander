@@ -19,6 +19,11 @@ namespace fcxl::fs {
 ///
 /// Order and scope are those of the standard walk: a folder comes before its contents, and a
 /// symbolic link to a folder is an entry, never a way in.
+///
+/// One thing the standard walk shows and this one does not: the second view of the data volume.
+/// macOS shows "/Users" (a firmlink) and the very same folder at "/System/Volumes/Data/Users"; a
+/// walk from "/" met every file of the person twice, and the search for copies then called each
+/// file a copy of itself. A folder whose short name lies in the same walk is left to that name.
 class TreeWalk {
 public:
     /// @p ec is set when @p root itself will not open; the walk is then at its end.
@@ -42,7 +47,10 @@ private:
         std::filesystem::directory_iterator position;
     };
     auto enter(const std::filesystem::path& folder, std::error_code& ec) -> bool;
+    void step();
+    [[nodiscard]] auto is_second_view() const -> bool;
 
+    std::filesystem::path root_;
     std::vector<Level> levels_;
     std::vector<std::filesystem::path> unread_;
     bool descend_ = true;

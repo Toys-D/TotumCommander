@@ -268,6 +268,47 @@ final class EmbeddedEditorOnQuitTests: XCTestCase {
         XCTAssertEqual(try savedText(), "черновик")
     }
 
+    // MARK: - Другой файл на место правки (⇧F4, «Править» в поиске)
+
+    func test_другойФайлНаМестоПравки_сначалаВопрос_отменаОставляетПрежнюю() throws {
+        try openTypeAndHide()
+        let other = folder + "/другая.rtf"
+        try FileManager.default.copyItem(atPath: note, toPath: other)
+
+        var ticks = 0
+        let asked = answering(L("button.cancel"), until: { ticks += 1; return ticks > 30 && NSApp.modalWindow == nil }) {
+            split.showEmbeddedRTFEditor(filePath: other)
+        }
+
+        XCTAssertTrue(asked, "про несохранённое спросили")
+        XCTAssertTrue(split.embeddedEditorHasUnsaved, "прежняя правка на месте")
+        XCTAssertEqual(shownText(), "правка черновик")
+
+        // «Отмена» отменяет и само открытие: закрыли правку позже — другой файл сам не выскочит.
+        XCTAssertEqual(closeAsking(answer: L("button.discard")).closed, true)
+        XCTAssertFalse(split.isEditorEmbedded)
+    }
+
+    func test_другойФайлНаМестоПравки_послеОтветаОткрывается() throws {
+        try openTypeAndHide()
+        let other = folder + "/другая.rtf"
+        try write("другой текст")
+        try FileManager.default.moveItem(atPath: note, toPath: other)
+        try write("черновик")
+
+        let asked = answering(L("button.save"), until: { shownText() == "другой текст" }) {
+            split.showEmbeddedRTFEditor(filePath: other)
+        }
+
+        XCTAssertTrue(asked)
+        XCTAssertEqual(shownText(), "другой текст")
+        XCTAssertEqual(try savedText(), "правка черновик", "прежняя правка сохранена")
+    }
+
+    private func shownText() -> String? {
+        view(NSTextView.self, in: split.slotPopupWindow?.contentView)?.string
+    }
+
     /// В вопросе названо, о каком файле речь: панель спрятана, и правки человек не видит.
     func test_вВопросеИмяФайла() throws {
         try openTypeAndHide()
@@ -378,8 +419,18 @@ final class EmbeddedEditorOnQuitTests: XCTestCase {
     /// Закрыть правку с вопросом и ответить на него кнопкой `answer`. `asked` — вопрос был.
     private func closeAsking(answer: String, look: @escaping (NSWindow) -> Void = { _ in })
         -> (asked: Bool, closed: Bool?) {
-        var asked = false, pressed = false
         var closed: Bool?
+        let split = split!
+        let asked = answering(answer, look: look, until: { closed != nil }) {
+            Task { @MainActor in closed = await split.closeEmbeddedEditorAsking() }
+        }
+        return (asked, closed)
+    }
+
+    /// Сделать `action` и нажать `answer` в вопросе, если он появится. true — вопрос был.
+    private func answering(_ answer: String, look: @escaping (NSWindow) -> Void = { _ in },
+                           until done: () -> Bool, _ action: () -> Void) -> Bool {
+        var asked = false, pressed = false
         // Часы на общих режимах идут и внутри модального окна — ими и нажимаем.
         let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
             MainActor.assumeIsolated {
@@ -392,15 +443,14 @@ final class EmbeddedEditorOnQuitTests: XCTestCase {
         RunLoop.main.add(timer, forMode: .common)
         defer { timer.invalidate() }
 
-        let split = split!
-        Task { @MainActor in closed = await split.closeEmbeddedEditorAsking() }
+        action()
         let deadline = Date().addingTimeInterval(8)
-        while Date() < deadline, closed == nil {
+        while Date() < deadline, !done() {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
         if NSApp.modalWindow != nil { NSApp.abortModal() }
         settle(0.3)   // окно вопроса уходит с анимацией
-        return (asked, closed)
+        return asked
     }
 }
 
@@ -490,5 +540,108 @@ final class EditorWindowOnQuitTests: XCTestCase {
         XCTAssertTrue(closedOnSave)
         XCTAssertEqual(closedWindows, 1, "окно закрылось")
         XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "A с правкой")
+    }
+}
+
+/// Встроенный редактор RTF пишет обратно только то, что понимает система. Чего она не понимает,
+/// пропасть из документа не должно.
+@MainActor
+final class RTFEditorSafetyTests: XCTestCase {
+
+    private var path = ""
+
+    override func setUp() {
+        super.setUp()
+        path = NSTemporaryDirectory() + "договор-\(UUID().uuidString).rtf"
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(atPath: path)
+        super.tearDown()
+    }
+
+    private func open(_ body: String) throws -> (RTFEditorState, NSTextView) {
+        let text = #"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}{\info{\title Lease}}\paperw11906\paperh16838\margl1701\margr850"#
+            + body + "}"
+        try text.write(toFile: path, atomically: true, encoding: .ascii)
+        let state = RTFEditorState(), view = NSTextView()
+        state.load(path, into: view)
+        return (state, view)
+    }
+
+    private func saved() throws -> String { try String(contentsOfFile: path, encoding: .utf8) }
+
+    /// Строка «Только чтение» не растит окно, а читается и в светлой теме, и в тёмной: подложка у
+    /// панели своя, окно под ней бывает любого цвета.
+    func test_строкаТолькоЧтение_неРаститОкноИЧитается() throws {
+        _ = try open(#"{\header\pard HEAD\par}\pard\f0\fs24 Hello"#)
+        for (name, isLight) in [(NSAppearance.Name.aqua, true), (.darkAqua, false)] {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                  styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: name)
+            window.backgroundColor = isLight ? .black : .white
+            let host = NSHostingView(rootView: RTFEditorPanel(filePath: path, onClose: {}))
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            window.contentView = root
+            host.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: root.leadingAnchor), host.topAnchor.constraint(equalTo: root.topAnchor),
+                host.trailingAnchor.constraint(equalTo: root.trailingAnchor), host.bottomAnchor.constraint(equalTo: root.bottomAnchor)])
+            window.orderFront(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertEqual(root.frame.height, 300, accuracy: 1, "\(name.rawValue): окно выросло")
+
+            let picture = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+            root.cacheDisplay(in: root.bounds, to: picture)
+            let scale = CGFloat(picture.pixelsWide) / root.bounds.width
+            // Левый край: заголовок и строка «Только чтение» под ним.
+            for y in [4.0, 34.0] {
+                let color = try XCTUnwrap(picture.colorAt(x: Int(3 * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+                XCTAssertEqual(color.alphaComponent, 1, accuracy: 0.01, "\(name.rawValue), \(y): подложка прозрачна")
+                XCTAssertEqual(color.brightnessComponent > 0.5, isLight, "\(name.rawValue), \(y): \(color)")
+            }
+            // Лист — бумага: цвета букв взяты из файла, и чёрный обязан читаться в любой теме.
+            let sheet = try XCTUnwrap(picture.colorAt(x: Int(200 * scale), y: Int(220 * scale))?.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(sheet.brightnessComponent, 0.9, "\(name.rawValue): лист тёмный, а буквы чёрные")
+            window.close()
+        }
+    }
+
+    func test_поляИРазмерЛистаПереживаютСохранение() throws {
+        let (state, view) = try open(#"\pard\f0\fs24 Hello {\b bold}"#)
+        XCTAssertFalse(state.isReadOnly)
+        view.insertText("X", replacementRange: NSRange(location: 0, length: 0))
+
+        XCTAssertTrue(state.save(to: path))
+
+        for mark in [#"\margl1701"#, #"\margr850"#, #"\paperw11906"#, "Lease", "XHello"] {
+            XCTAssertTrue(try saved().contains(mark), "пропало: \(mark)")
+        }
+    }
+
+    func test_документСТемЧтоРедакторНеСохранит_толькоДляЧтения() throws {
+        for lost in [#"{\header\pard HEAD\par}"#, #"{\footerr\pard FOOT\par}"#, #"{\footnote note}"#,
+                     #"{\*\shppict{\pict\pngblip 89504e47}}"#, #"{\shp{\*\shpinst{\shptxt boxed\par}}}"#,
+                     #"{\object\objemb{\*\objdata 00}}"#, #"{\*\annotation com}"#, #"{\deleted old}"#] {
+            let (state, view) = try open(lost + #"\pard\f0\fs24 Hello"#)
+            XCTAssertTrue(state.isReadOnly, lost)
+            XCTAssertFalse(view.isEditable, lost)
+            view.setSelectedRange(NSRange(location: 0, length: 3))
+            let before = NSAttributedString(attributedString: view.attributedString())
+            state.toggleTrait(.boldFontMask)
+            state.toggleUnderline()
+            XCTAssertEqual(view.attributedString(), before, "кнопки оформления тоже ничего не меняют")
+        }
+    }
+
+    /// Слова «\\pict» в самом тексте и служебные сноски-разделители Word — не повод запрещать правку.
+    func test_обычныйДокументПравитсяКакРаньше() throws {
+        let (state, view) = try open(
+            #"{\*\ftnsep\chftnsep\par}{\stylesheet{\s1 heading;}}\headery708\footery708\pard\f0\fs24 a \\pict b {\*\bkmkstart _GoBack}{\*\bkmkend _GoBack}"#)
+        XCTAssertFalse(state.isReadOnly)
+        XCTAssertTrue(view.isEditable)
+        XCTAssertTrue(view.string.contains(#"a \pict b"#))
     }
 }

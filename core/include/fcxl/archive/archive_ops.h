@@ -21,11 +21,15 @@ public:
 
     [[nodiscard]] auto test_integrity(std::string_view path) -> common::Result<bool>;
     [[nodiscard]] auto remove_entry(std::string_view archive_path, std::string_view entry_path) -> common::Result<void>;
+    /// Добавить файлы и папки; одноимённые файлы архива заменяются, папки сливаются. В ZIP, где хоть
+    /// одна запись закрыта паролем, новое закрывается тем же: @p password нужен и сверяется с архивом,
+    /// без него — PermissionDenied.
     [[nodiscard]] auto add_files(std::string_view archive_path,
                                  const std::vector<std::string>& file_paths,
                                  std::string_view base_path,
                                  std::atomic<bool>* cancelled = nullptr,
-                                 ArchiveProgressCallback progress_callback = nullptr) -> common::Result<void>;
+                                 ArchiveProgressCallback progress_callback = nullptr,
+                                 std::string_view password = "") -> common::Result<void>;
     [[nodiscard]] auto delete_entries(std::string_view archive_path,
                                       const std::vector<std::string>& entry_paths,
                                       std::atomic<bool>* cancelled = nullptr,

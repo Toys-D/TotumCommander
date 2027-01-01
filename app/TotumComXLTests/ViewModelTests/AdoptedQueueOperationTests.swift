@@ -21,6 +21,20 @@ final class AdoptedQueueOperationTests: XCTestCase {
         OperationQueueService(fileOps: FileOperationsService(bridgeService: CoreBridgeService()))
     }
 
+    /// Передача с сервера, отданная в очередь из окна хода, приносит свою память: какое имя
+    /// какому файлу досталось и на что уже ответили. Без неё «Продолжить» спрашивало о своих же
+    /// готовых файлах, а недокачанный начинался с нуля под новым номером.
+    func test_отданнаяВОчередьПередачаПриноситСвоюПамять() {
+        let queue = makeQueue()
+        let memory = TransferMemory()
+        let id = queue.adoptRunningOperation(kind: .remoteDownload, items: [], destination: NSTemporaryDirectory(),
+                                             currentProgress: 0.5, currentFile: "", bytesDone: 0, bytesTotal: 0,
+                                             filesDone: 0, filesTotal: 2, transferMemory: memory).0
+        XCTAssertTrue(queue.transferMemory(for: id) === memory)
+        let other = adoptExtract(queue)
+        XCTAssertFalse(queue.transferMemory(for: other) === memory)
+    }
+
     func test_отданнаяВОчередьЗакрываетсяТамЖе() {
         let queue = makeQueue()
         var refreshed = false

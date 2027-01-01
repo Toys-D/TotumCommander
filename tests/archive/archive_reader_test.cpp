@@ -895,6 +895,79 @@ TEST_F(ArchiveReaderTest, should_extract_entries_from_large_zip_by_position) {
 }
 
 // Сколько байт выйдет по каждому пути: папка — всё, что под ней; соседняя с похожим именем — нет.
+// Имена, которые в архиве разные, а на диске Mac — одно: «Makefile» и «makefile», «й» одним знаком и
+// двумя. Раньше второй файл молча пропускался или ложился поверх первого.
+TEST_F(ArchiveReaderTest, should_unpack_both_files_whose_names_are_one_on_disk) {
+    for (const auto& [format, name] : {std::pair{archive::ArchiveFormat::ZIP, "twins.zip"},
+                                       std::pair{archive::ArchiveFormat::TAR_GZ, "twins.tar.gz"},
+                                       std::pair{archive::ArchiveFormat::SevenZip, "twins.7z"}}) {
+        std::vector<std::pair<std::string, std::string>> files = {
+            {"src/Makefile", "big"}, {"src/makefile", "small"}, {"src/makefile (1)", "third"}};
+        // В tar и 7z libarchive сама сводит «й» к одному виду, отдельным именем оно там не бывает.
+        if (format == archive::ArchiveFormat::ZIP) {
+            files.insert(files.end(), {{"src/\u0439.txt", "one sign"}, {"src/\u0438\u0306.txt", "two signs"}});
+        }
+        std::vector<std::string> expected;
+        for (const auto& file : files) expected.push_back(file.second);
+        std::sort(expected.begin(), expected.end());
+
+        archive::ArchiveWriter writer;
+        const auto archive_path = test_dir_ / name;
+        ASSERT_TRUE(writer.create(archive_path.string(), format).has_value());
+        for (std::size_t i = 0; i < files.size(); ++i) {
+            const auto source = test_dir_ / "in" / std::to_string(i);
+            write_file(source, files[i].second);
+            ASSERT_TRUE(writer.add_file(source.string(), files[i].first).has_value());
+        }
+        ASSERT_TRUE(writer.finalize().has_value());
+
+        archive::ArchiveReader reader;
+        ASSERT_TRUE(reader.open(archive_path.string()).has_value());
+        for (const int way : {0, 1, 2}) {
+            const auto out = test_dir_ / ("out-" + std::to_string(way) + name);
+            const auto result = way == 2 ? reader.extract_entry("src", out.string())
+                                         : reader.extract_all(out.string(), nullptr, way == 1, nullptr);
+            ASSERT_TRUE(result.has_value()) << result.error().message;
+            std::vector<std::string> contents;
+            for (const auto& item : stdfs::directory_iterator(out / "src")) {
+                contents.push_back(read_file(item.path()));
+            }
+            std::sort(contents.begin(), contents.end());
+            EXPECT_EQ(contents, expected) << name << " " << way;
+            EXPECT_EQ(read_file(out / "src/Makefile"), "big") << name << " " << way;
+        }
+        reader.close();
+    }
+}
+
+// Не перезаписывать — значит не трогать и не плодить копий рядом с тем, что уже лежит.
+TEST_F(ArchiveReaderTest, should_not_number_files_that_were_there_before) {
+    const auto archive_path = create_archive(archive::ArchiveFormat::ZIP, "once.zip", {{"readme.txt", "new"}});
+    const auto out = test_dir_ / "there";
+    write_file(out / "README.txt", "mine");
+    archive::ArchiveReader reader;
+    ASSERT_TRUE(reader.open(archive_path.string()).has_value());
+    ASSERT_TRUE(reader.extract_all(out.string(), nullptr, false, nullptr).has_value());
+    EXPECT_EQ(std::distance(stdfs::directory_iterator(out), stdfs::directory_iterator()), 1);
+    EXPECT_EQ(read_file(out / "README.txt"), "mine");
+}
+
+// Жёсткая ссылка в tar указывает на другую запись архива, а искали её в текущей папке программы.
+TEST_F(ArchiveReaderTest, should_unpack_hard_links_from_tar) {
+    write_file(test_dir_ / "tree/first.txt", "shared");
+    stdfs::create_hard_link(test_dir_ / "tree/first.txt", test_dir_ / "tree/second.txt");
+    const auto archive_path = test_dir_ / "links.tar";
+    ASSERT_EQ(std::system(("tar -cf " + shell_quote(archive_path.string()) + " -C " +
+                           shell_quote(test_dir_.string()) + " tree").c_str()), 0);
+    const auto out = test_dir_ / "linked";
+    archive::ArchiveReader reader;
+    ASSERT_TRUE(reader.open(archive_path.string()).has_value());
+    const auto result = reader.extract_all(out.string());
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(read_file(out / "tree/first.txt"), "shared");
+    EXPECT_EQ(read_file(out / "tree/second.txt"), "shared");
+}
+
 TEST_F(ArchiveReaderTest, should_plan_bytes_per_entry) {
     const auto source = test_dir_ / "src";
     write_file(source / "docs" / "a.txt", std::string(10, 'a'));

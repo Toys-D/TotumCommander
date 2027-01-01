@@ -316,8 +316,34 @@ final class SentToQueueCompletionTests: XCTestCase {
         }
     }
 
+    /// Перенос в архив, отданный в очередь: исходники убирает она — и только когда архив готов.
+    func test_переносВАрхив_ИзОчередиУбираетТолькоЛёгшее() async throws {
+        let foreign = foreignRunning(.pack)
+        let archive = path("a", "архив.zip")
+        try makeZip(archive, containing: ["было.txt"])
+        let skipped = try write("a", "было.txt", text: "новое")
+        let source = try write("a", "новый.txt")
+        let removals = SourceRemovals()
+        var packedBeforeRemoval = false
+        ops.trashPackedSources = { items in
+            packedBeforeRemoval = self.entryNames(of: archive).contains("новый.txt")
+            removals.paths.append(items.map(\.path))
+        }
+        ops.askArchiveConflict = { _, _ in .skip }
+
+        try await runThroughQueueButton(foreign: foreign, expecting: .completed) {
+            try await self.ops.addItemsToArchive([self.item(at: skipped), self.item(at: source)],
+                                                 archivePath: archive, destinationRelativePath: "",
+                                                 removingSources: true, queueService: self.queue,
+                                                 onCompletion: { self.ownCompletions += 1 })
+        }
+
+        XCTAssertEqual(removals.paths, [[source]], "пропущенное в архив не легло")
+        XCTAssertTrue(packedBeforeRemoval, "сначала архив, потом Корзина")
+    }
+
     func test_удалениеИзАрхива_завершаетСвоюСтроку() async throws {
-        UserDefaults.standard.set(true, forKey: DialogService.skipDeleteDialogKey)
+        ops.askToErase = { _, _ in true }
         let foreign = foreignRunning(.archiveDelete)
         let archive = path("a", "архив.zip")
         try makeZip(archive, containing: ["лишнее.txt", "нужное.txt"])
@@ -332,7 +358,7 @@ final class SentToQueueCompletionTests: XCTestCase {
     }
 
     func test_удалениеИзАрхива_сбойПоказываетСвояСтрока() async throws {
-        UserDefaults.standard.set(true, forKey: DialogService.skipDeleteDialogKey)
+        ops.askToErase = { _, _ in true }
         let foreign = foreignRunning(.archiveDelete)
         let archive = path("a", "битый.zip")
         try makeBrokenZip(archive)
@@ -342,6 +368,20 @@ final class SentToQueueCompletionTests: XCTestCase {
                                                         queueService: self.queue,
                                                         onCompletion: { self.ownCompletions += 1 })
         }
+    }
+
+    /// В архиве корзины нет: вопрос задают и тому, кто отключил обычный.
+    func test_удалениеИзАрхива_СпрашиваетДажеКогдаОбычныйВопросОтключён() async throws {
+        UserDefaults.standard.set(true, forKey: DialogService.skipDeleteDialogKey)
+        let archive = path("a", "архив.zip")
+        try makeZip(archive, containing: ["лишнее.txt", "нужное.txt"])
+        var asked: [DeletionFate] = []
+        ops.askToErase = { _, fate in asked.append(fate); return false }
+
+        try await ops.deleteEntriesFromArchive([entry("лишнее.txt")], archivePath: archive, queueService: queue)
+
+        XCTAssertEqual(asked, [.archive])
+        XCTAssertEqual(Set(entryNames(of: archive)), ["лишнее.txt", "нужное.txt"])
     }
 
     func test_переименованиеВАрхиве_завершаетСвоюСтроку() async throws {

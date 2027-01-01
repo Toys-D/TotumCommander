@@ -21,6 +21,21 @@ final class OperationQueueService: ObservableObject {
     /// and quietly leave the originals behind — the operation would look done and not be.
     /// Dropped when the operation truly ends: completed, cancelled, or thrown out of the list.
     private var onSuccessForRetry: [UUID: () -> Void] = [:]
+    /// Что передача уже решила о своих файлах — живёт столько же, и по той же причине:
+    /// «Продолжить» должна досылать каждый файл туда, куда он шёл, а не раздавать имена заново.
+    private var transferMemories: [UUID: TransferMemory] = [:]
+
+    private func dropRetryState(_ id: UUID) {
+        onSuccessForRetry.removeValue(forKey: id)
+        transferMemories.removeValue(forKey: id)
+    }
+
+    func transferMemory(for id: UUID) -> TransferMemory {
+        if let memory = transferMemories[id] { return memory }
+        let memory = TransferMemory()
+        transferMemories[id] = memory
+        return memory
+    }
     /// Local copy/move operations that may still ASK something — a conflict dialog in their
     /// opening phase. While any is in here, no new local operation starts: two modal
     /// questions on one screen answer each other. Cleared by the operation itself the moment
@@ -129,7 +144,8 @@ final class OperationQueueService: ObservableObject {
                        destination: String?,
                        remoteParams: RemoteTransferParams,
                        onCompletion: (() -> Void)? = nil,
-                       onSuccess: (() -> Void)? = nil) -> UUID {
+                       onSuccess: (() -> Void)? = nil,
+                       transferMemory: TransferMemory? = nil) -> UUID {
         var op = QueuedOperation(
             id: UUID(),
             kind: kind,
@@ -139,6 +155,7 @@ final class OperationQueueService: ObservableObject {
             filesTotal: items.count
         )
         op.remoteParams = remoteParams
+        if let transferMemory { transferMemories[op.id] = transferMemory }
         operations.append(op)
         if let onCompletion {
             onCompletionCallbacks[op.id] = onCompletion
@@ -167,7 +184,8 @@ final class OperationQueueService: ObservableObject {
                                filesDone: Int,
                                filesTotal: Int,
                                onCompletion: (() -> Void)? = nil,
-                               onSuccess: (() -> Void)? = nil) -> (UUID, QueueOperationReporter) {
+                               onSuccess: (() -> Void)? = nil,
+                               transferMemory: TransferMemory? = nil) -> (UUID, QueueOperationReporter) {
         var op = QueuedOperation(
             id: UUID(),
             kind: kind,
@@ -186,6 +204,8 @@ final class OperationQueueService: ObservableObject {
         op.bytesTotal = bytesTotal
         op.filesDone = filesDone
         operations.append(op)
+        // Что передача уже решила — имена и ответы — нужно её «Продолжить» в очереди.
+        if let transferMemory { transferMemories[op.id] = transferMemory }
 
         let reporter = QueueOperationReporter(operationId: op.id, queueService: self)
         reporters[op.id] = reporter
@@ -230,7 +250,7 @@ final class OperationQueueService: ObservableObject {
         // when it finally finishes, the move it belonged to has to finish too. Nothing fires
         // it before that — onSuccess only ever runs on a real success.
         if index(of: id).map({ !operations[$0].canBeResumed }) ?? true {
-            onSuccessForRetry.removeValue(forKey: id)
+            dropRetryState(id)
         }
         Self.log.info("cancel id=\(id)")
         // Пакет переименования после «Отмены» ещё возвращает файлы с временных имён. О его конце
@@ -245,14 +265,14 @@ final class OperationQueueService: ObservableObject {
     }
 
     func removeCompleted() {
-        for op in operations where op.isFinished { onSuccessForRetry.removeValue(forKey: op.id) }
+        for op in operations where op.isFinished { dropRetryState(op.id) }
         operations.removeAll(where: \.isFinished)
     }
 
     func removeOperation(_ id: UUID) {
         if let idx = index(of: id), operations[idx].isFinished {
             operations.remove(at: idx)
-            onSuccessForRetry.removeValue(forKey: id)
+            dropRetryState(id)
         }
     }
 
@@ -286,11 +306,18 @@ final class OperationQueueService: ObservableObject {
             guard removingSources.insert(id).inserted else { return }
             if operations[idx].status == .paused { operations[idx].status = .running }
             let items = operations[idx].items
+            let params = operations[idx].archiveParams
             Task { @MainActor in
                 var failure: Error?
                 // Cancelled in the instant before the removal began — the sources stay.
                 if self.isActive(id) {
-                    do { try await self.trashSources(of: id, items) } catch { failure = error }
+                    do {
+                        var sources = params?.packedSources
+                        if sources == nil {
+                            sources = await .taken(items, includeSubfolders: params?.includeSubfolders ?? true)
+                        }
+                        if let sources { try await self.trashSources(of: id, sources) }
+                    } catch { failure = error }
                 }
                 self.removingSources.remove(id)
                 if self.isActive(id) {
@@ -314,12 +341,12 @@ final class OperationQueueService: ObservableObject {
     /// Send the sources of a packed archive to the Trash — the same road the pack takes when it
     /// is not in the queue. A failure comes back worded for the row: the archive exists, the
     /// sources are still where they were.
-    private func trashSources(of id: UUID, _ items: [FileItem]) async throws {
+    private func trashSources(of id: UUID, _ sources: PackedSources) async throws {
         removingSources.insert(id)
         defer { removingSources.remove(id) }
         if let idx = index(of: id) { operations[idx].currentFile = L("queue.pack.removingSources") }
         do {
-            try await fileOps.trashPackedSources(items)
+            try await fileOps.removePackedSources(sources)
         } catch {
             let nsError = error as NSError
             // The person said no inside the removal itself: the archive is there, nothing failed.
@@ -356,7 +383,7 @@ final class OperationQueueService: ObservableObject {
         onSuccessCallbacks.removeValue(forKey: id)
         // …but a FAILED transfer keeps its copy: pressing "continue" has to be able to finish
         // the move it belonged to.
-        if !operations[idx].canBeResumed { onSuccessForRetry.removeValue(forKey: id) }
+        if !operations[idx].canBeResumed { dropRetryState(id) }
         processQueue()
     }
 
@@ -498,6 +525,8 @@ final class OperationQueueService: ObservableObject {
         var done = 0
         var errors: [String] = []
         var ledger = RenameExecutionPlanner.Ledger(steps: steps)
+        // Сервер при переименовании может затирать молча, поэтому за занятостью имён следим сами.
+        let names = ServerNames(session)
         for step in steps {
             if reporter.isCancelled { break }
             if !ledger.shouldSkip(step) {
@@ -507,7 +536,11 @@ final class OperationQueueService: ObservableObject {
                     await ensureRemoteDirectory(fs: fs, path: dstParent)
                 }
                 do {
+                    guard try await !names.isTaken(step.to, byOtherThan: step.from) else {
+                        throw RemoteFileSystemError.operationFailed(L("rename.exists"))
+                    }
                     try await fs.moveItem(from: step.from, to: step.to)
+                    names.moved(from: step.from, to: step.to)
                     ledger.record(step, succeeded: true)
                 } catch {
                     ledger.record(step, succeeded: false)
@@ -520,12 +553,13 @@ final class OperationQueueService: ObservableObject {
                             bytesDone: 0, bytesTotal: 0, filesDone: done, filesTotal: total)
         }
         // Отмена или сбой: файлы, успевшие встать на временное имя, возвращаются на прежнее
-        // либо на новое — только на те имена, которые пакет сам не занял (сервер при
-        // переименовании может затирать молча, поэтому проверять нечем, кроме своего учёта).
+        // либо на новое — только на те имена, которые никем не заняты.
         while let stranded = ledger.nextStranded() {
             var settled = false
             for name in stranded.candidates {
+                guard (try? await names.isTaken(name, byOtherThan: stranded.temp)) == false else { continue }
                 if (try? await fs.moveItem(from: stranded.temp, to: name)) != nil {
+                    names.moved(from: stranded.temp, to: name)
                     ledger.settled(stranded, at: name)
                     settled = true
                     break
@@ -541,6 +575,43 @@ final class OperationQueueService: ObservableObject {
         if !errors.isEmpty {
             throw NSError(domain: "com.fcxl.queue.remoteRename", code: -2,
                           userInfo: [NSLocalizedDescriptionKey: errors.joined(separator: "\n")])
+        }
+    }
+
+    /// Что лежит в папках сервера по ходу пакета: папка читается перед первым переездом в неё,
+    /// дальше ведётся счёт своим переездам.
+    @MainActor
+    private final class ServerNames {
+        private let session: RemoteSession
+        /// Папка → имя без учёта регистра → как оно там написано.
+        private var folders: [String: [String: Set<String>]] = [:]
+
+        init(_ session: RemoteSession) { self.session = session }
+
+        /// Регистр букв наверняка различает только S3; где неизвестно, имя считаем занятым.
+        private func key(_ name: String) -> String {
+            session.connection.proto == .s3 ? name : name.folding(options: .caseInsensitive, locale: nil)
+        }
+
+        private func split(_ path: String) -> (folder: String, name: String) {
+            (session.fileSystem.parentPath(for: path), (path as NSString).lastPathComponent)
+        }
+
+        /// Не узнав, что в папке лежит, бросает: незнание — не разрешение затирать.
+        func isTaken(_ path: String, byOtherThan source: String) async throws -> Bool {
+            let (folder, name) = split(path), own = split(source)
+            if folders[folder] == nil {
+                let items = try await session.fileSystem.listDirectory(at: folder).filter { $0.name != ".." }
+                folders[folder] = Dictionary(grouping: items.map(\.name), by: key).mapValues(Set.init)
+            }
+            let holders = folders[folder]?[key(name)] ?? []
+            return !holders.subtracting(own.folder == folder ? [own.name] : []).isEmpty
+        }
+
+        func moved(from source: String, to target: String) {
+            let old = split(source), new = split(target)
+            folders[old.folder]?[key(old.name)]?.remove(old.name)
+            folders[new.folder]?[key(new.name), default: []].insert(new.name)
         }
     }
 
@@ -657,6 +728,9 @@ final class OperationQueueService: ObservableObject {
                     throw NSError(domain: "com.fcxl.queue", code: -1,
                                   userInfo: [NSLocalizedDescriptionKey: "Missing archive params for pack"])
                 }
+                try await CloudAppStatus.prepareForTransfer(op.items.map(\.path))
+                let sources = params.deleteSourcesAfterPack
+                    ? await PackedSources.taken(op.items, includeSubfolders: params.includeSubfolders) : nil
                 try fileOps.packSingleArchiveBackground(
                     op.items,
                     to: params.archivePath,
@@ -670,8 +744,8 @@ final class OperationQueueService: ObservableObject {
                 )
                 // The "delete after packing" box: the archive is written — now the sources go.
                 // A pack that was stopped never gets here with its sources at stake.
-                if params.deleteSourcesAfterPack, !reporter.isCancelled, isActive(id) {
-                    try await trashSources(of: id, op.items)
+                if let sources, !reporter.isCancelled, isActive(id) {
+                    try await trashSources(of: id, sources)
                 }
 
             case .unpack:
@@ -755,6 +829,7 @@ final class OperationQueueService: ObservableObject {
                         from: downloadSession,
                         to: params.localPath,
                         reporter: reporter,
+                        memory: transferMemory(for: op.id),
                         onCompletion: {
                             downloadSession.fileSystem.disconnect()
                             continuation.resume()
@@ -786,6 +861,7 @@ final class OperationQueueService: ObservableObject {
                         to: uploadSession,
                         remoteDestination: params.remotePath,
                         reporter: reporter,
+                        memory: transferMemory(for: op.id),
                         onCompletion: {
                             uploadSession.fileSystem.disconnect()
                             continuation.resume()
@@ -813,6 +889,7 @@ final class OperationQueueService: ObservableObject {
                     RemoteTransferService().deleteRemoteItems(
                         op.items,
                         from: deleteSession,
+                        only: params.onlyArrived,
                         onCompletion: {
                             deleteSession.fileSystem.disconnect()
                             continuation.resume()
@@ -883,7 +960,7 @@ final class OperationQueueService: ObservableObject {
         // A transfer that can still be continued keeps the aside copy, so that pressing
         // "continue" finishes the move it was part of instead of only half of it.
         if index(of: id).map({ !operations[$0].canBeResumed }) ?? true {
-            onSuccessForRetry.removeValue(forKey: id)
+            dropRetryState(id)
         }
         // Release the server slot claimed in startOperation — every exit lands here except the
         // downgrade path, which releases it itself before requeueing.

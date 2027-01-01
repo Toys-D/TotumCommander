@@ -455,6 +455,14 @@ enum VaultService {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
+    /// Пароль уходит вслед за хранилищем, стёртым насовсем, и только за ним: ушедшее в корзину
+    /// могут вернуть, а без пароля в связке ключей его тогда не открыть.
+    static func forgetPasswordsOfErased(_ paths: [String]) {
+        for path in paths where isVault(path) && !DarwinFileOperations.rawStat(path).exists {
+            forgetPassword(for: path)
+        }
+    }
+
     @discardableResult
     static func forgetPassword(for path: String) -> Bool {
         let query: [String: Any] = [

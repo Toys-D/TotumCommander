@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -242,4 +243,40 @@ TEST_F(DuplicateFinderTest, should_not_call_files_copies_when_they_were_not_read
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result.value().size(), static_cast<std::size_t>(1));
     EXPECT_EQ(finder_.unchecked(), emptied);
+}
+
+// From the root every file of the data volume used to be met twice ("/Users/…" and
+// "/System/Volumes/Data/Users/…") and was reported as a copy of itself: "select the extra ones"
+// then marked the only copy there is.
+TEST(DuplicateFinderRootTest, should_not_call_a_file_a_copy_of_itself_when_searching_from_the_root) {
+    const std::string mine = "fcxl_test_root_dup_" + std::to_string(::getpid());
+    const stdfs::path folder = stdfs::path("/private/tmp") / mine;
+    stdfs::create_directories(folder);
+    std::ofstream(folder / "only.bin") << "one of a kind";
+
+    // Everything that does not lead to the folder is left out by name, so that the walk from "/"
+    // reads nothing else.
+    search::DuplicateOptions options;
+    options.include_hidden = true;
+    const std::vector<std::string> way = {"private", "tmp", mine, "System", "Volumes", "Data"};
+    for (const char* where : {"/", "/System", "/System/Volumes", "/System/Volumes/Data", "/Volumes",
+                              "/private", "/private/tmp"}) {
+        std::error_code ec;
+        for (const auto& entry : stdfs::directory_iterator(where, ec)) {
+            const std::string name = entry.path().filename().string();
+            if (std::find(way.begin(), way.end(), name) == way.end()) {
+                options.exclude_patterns.push_back(name);
+            }
+        }
+    }
+
+    search::DuplicateFinder finder;
+    const auto result = finder.find("/", options);
+    std::error_code ec;
+    stdfs::remove_all(folder, ec);
+
+    ASSERT_TRUE(result.has_value());
+    for (const auto& group : result.value()) {
+        for (const auto& file : group.files) ADD_FAILURE() << file;
+    }
 }

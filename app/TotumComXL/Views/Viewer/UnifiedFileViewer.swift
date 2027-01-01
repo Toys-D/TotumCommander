@@ -1667,6 +1667,8 @@ struct UnifiedFileViewer: View {
     private func saveImageEdits(as format: ImageSaveFormat?, asCopy: Bool) {
         guard let item = targetItem, !imageSaving else { return }
         let sourcePath = item.path
+        // Файл с сервера правится в местной копии: заменив её, правку надо ещё отправить.
+        let remote = viewModel.insideRemote ? viewModel.cursorItem : nil, session = viewModel.remoteSession
         let own = ImageSaveFormat.matching(extension: item.fileExtension) ?? .png
         let target = format ?? own
         let destination = asCopy
@@ -1674,6 +1676,15 @@ struct UnifiedFileViewer: View {
             : sourcePath
         Task { @MainActor in
             if destination == sourcePath {
+                if ImageEditor.holdsSeveralPictures(sourcePath) {
+                    await fcxlPresentModalAsync {
+                        DialogService.shared.showWarning(
+                            title: L("viewer.image.replaceOriginal"),
+                            message: String(format: L("viewer.image.severalPictures"),
+                                            (sourcePath as NSString).lastPathComponent))
+                    }
+                    return
+                }
                 // Replacing the original cannot be undone — say so before doing it.
                 let replace = await fcxlPresentModalAsync {
                     DialogService.shared.showDestructiveConfirmation(
@@ -1689,15 +1700,8 @@ struct UnifiedFileViewer: View {
             let edits = imageEdits
             let keepInfo = keepImageMetadata
             let failure: Error? = await Task.detached(priority: .userInitiated) { () -> Error? in
-                guard let original = ImageEditor.loadOriginal(path: sourcePath) else {
-                    return ImageEditor.SaveError.cannotWrite(target.rawValue)
-                }
-                guard let edited = ImageEditor.apply(edits, to: original) else {
-                    return ImageEditor.SaveError.cannotWrite(target.rawValue)
-                }
-                let info = keepInfo ? ImageEditor.metadata(ofFile: sourcePath) : nil
                 do {
-                    try ImageEditor.write(edited, to: destination, format: target, metadata: info)
+                    try ImageEditor.save(edits, of: sourcePath, to: destination, format: target, keepsInfo: keepInfo)
                 } catch { return error }
                 return nil
             }.value
@@ -1711,7 +1715,12 @@ struct UnifiedFileViewer: View {
             // The file on disk is now the edited one: start over from it, so a second round of
             // edits does not stack on top of what is already written.
             resetImageEdits()
-            if destination == sourcePath { startLoadingPreview() }
+            if destination == sourcePath {
+                if let remote, let session {
+                    RemoteEditWatcher.shared.watch(localPath: sourcePath, item: remote, session: session)
+                }
+                startLoadingPreview()
+            }
         }
     }
 

@@ -559,6 +559,78 @@ enum FolderRules {
 /// Единственное место правил, которое читает диск: что лежит в папке и какие на нём метки.
 /// Только верхний уровень, без скрытого — как видит папку автоматика.
 enum FolderRuleDisk {
+    /// Лежит ли в папке недокачанное — на любой глубине. Обломок, в который давно никто не
+    /// писал, не в счёт: иначе папка с брошенной когда-то закачкой не разбиралась бы никогда.
+    static func holdsPartial(_ folder: String, now: Date = Date()) -> Bool {
+        guard let names = FileManager.default.enumerator(atPath: folder) else { return false }
+        for case let name as String in names {
+            let ext = FolderRules.bareExtension((name as NSString).pathExtension)
+            // Забытый кем-то .tmp лежит в папке годами — это ещё не «качается».
+            guard ext != "tmp", FolderRuleWatch.partialExtensions.contains(ext) else { continue }
+            let written = names.fileAttributes?[.modificationDate] as? Date
+            if written.map({ now.timeIntervalSince($0) < FolderRuleWatch.partialLifetime }) ?? true { return true }
+        }
+        return false
+    }
+
+    /// Что программы держат открытым для записи — снятое за один обход всех процессов.
+    ///
+    /// Обход стоит около десятой доли секунды, поэтому делается раз на разбор папки, а не на
+    /// каждый файл: тысяча фотографий ждала бы его полторы минуты.
+    struct OpenFiles {
+        fileprivate struct Node: Hashable { let device: UInt32, number: UInt64 }
+        fileprivate var nodes: Set<Node> = []
+        fileprivate var paths: [String] = []
+
+        /// Держит ли кто-нибудь открытым для записи этот файл — или что-то внутри этой папки.
+        func holds(_ path: String) -> Bool {
+            // Путь в том виде, в каком его назовёт система: «/tmp» для неё — «/private/tmp».
+            let handle = open(path, O_EVTONLY | O_NONBLOCK)
+            guard handle >= 0 else { return false }
+            defer { close(handle) }
+            var info = stat()
+            var name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fstat(handle, &info) == 0, fcntl(handle, F_GETPATH, &name) == 0 else { return false }
+            guard (info.st_mode & S_IFMT) == S_IFDIR else {
+                return nodes.contains(Node(device: UInt32(bitPattern: info.st_dev), number: UInt64(info.st_ino)))
+            }
+            let inside = (String(cString: name) + "/").utf8
+            return paths.contains { $0.utf8.starts(with: inside) }
+        }
+    }
+
+    /// Размер и дата стоят на месте и тогда, когда замерла связь: по ним одним недокачанное не
+    /// отличить от готового. Видны только программы этого пользователя — чужих система не
+    /// показывает. Обходит все процессы, поэтому зовётся вне главного потока и лишь тогда,
+    /// когда по остальным признакам всё уже готово.
+    static func openForWriting() -> OpenFiles {
+        var open = OpenFiles()
+        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let found = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        for pid in pids.prefix(max(0, Int(found))) where pid > 0 {
+            let room = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+            guard room > 0 else { continue }
+            var files = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(room) / MemoryLayout<proc_fdinfo>.stride)
+            let used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &files, room)
+            for file in files.prefix(max(0, Int(used)) / MemoryLayout<proc_fdinfo>.stride)
+            where file.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+                var node = vnode_fdinfowithpath()
+                let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+                guard proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDVNODEPATHINFO, &node, size) == size,
+                      node.pfi.fi_openflags & UInt32(FWRITE) != 0 else { continue }
+                open.nodes.insert(OpenFiles.Node(device: node.pvip.vip_vi.vi_stat.vst_dev,
+                                                 number: node.pvip.vip_vi.vi_stat.vst_ino))
+                open.paths.append(withUnsafeBytes(of: &node.pvip.vip_path) { raw in
+                    String(cString: raw.baseAddress!.assumingMemoryBound(to: CChar.self))
+                })
+            }
+        }
+        return open
+    }
+
+    /// Держит ли какая-нибудь программа файл — или что-то внутри папки — открытым для записи.
+    static func isBeingWritten(_ path: String) -> Bool { openForWriting().holds(path) }
+
     static func listing(of folder: String) -> (items: [FileItem], tags: [String: [FinderTag]]) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
         var items: [FileItem] = []

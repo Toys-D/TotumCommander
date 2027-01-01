@@ -1,7 +1,9 @@
 #pragma once
 /// @file archive_writer.h
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,8 +27,18 @@ struct SourceTotals {
     int files = 0;
 };
 
+/// Запись другого архива: под каким именем она там и на какую запись ведёт жёсткая ссылка
+/// (пусто — не ссылка).
+struct CarriedEntry {
+    std::string path;
+    std::string hard_link;
+};
+
 class ArchiveWriter {
 public:
+    /// Под каким именем перенести запись; nullopt — не переносить.
+    using PlaceEntry = std::function<std::optional<CarriedEntry>(const CarriedEntry&)>;
+
     using ArchiveProgressCallback =
         std::function<void(const std::string& current_file,
                            int64_t bytes_read,
@@ -49,6 +61,13 @@ public:
     /// Символическая ссылка — ссылкой, с тем же путём внутри, как её хранят zip и tar. Цель не
     /// читается: битая ссылка упаковывается так же, как целая.
     [[nodiscard]] auto add_symlink(std::string_view link_path, std::string_view archive_path = "") -> common::Result<void>;
+    /// Сама папка, без того, что в ней.
+    [[nodiscard]] auto add_folder(std::string_view archive_path) -> common::Result<void>;
+    /// Записи другого архива (tar или 7z) — как есть, минуя диск: с правами, датами, владельцем и
+    /// ссылками. Через папку на диске Mac из «Makefile» и «makefile» оставалась одна.
+    [[nodiscard]] auto add_archive(std::string_view source_path, const PlaceEntry& place) -> common::Result<void>;
+    /// Флаг отмены этой упаковки, кроме общего `cancel_current_operation`. Ставится после `create`.
+    void set_cancel_flag(const std::atomic<bool>* cancelled);
     /// Выбранное целиком, как упаковка из панели: каждый путь — под своим именем, папки — с
     /// вложенным или только верхний уровень, ссылки — по `links`. Наружу ведёт ссылка по
     /// полному пути или за пределы всего `sources`.

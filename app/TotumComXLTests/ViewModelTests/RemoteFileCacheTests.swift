@@ -62,7 +62,9 @@ final class RemoteFileCacheTests: XCTestCase {
     private func item(at path: String) async throws -> FileItem {
         let folder = (path as NSString).deletingLastPathComponent
         let items = try await session.fileSystem.listDirectory(at: folder.isEmpty ? "/" : folder)
-        return try XCTUnwrap(items.first { $0.name == (path as NSString).lastPathComponent })
+        return try XCTUnwrap(items.first { $0.name == (path as NSString).lastPathComponent },
+                             "в списке «\(folder)»: \(items.map(\.name)), на диске: "
+                                + "\((try? FileManager.default.contentsOfDirectory(atPath: storage)) ?? [])")
     }
 
     // MARK: - Копия
@@ -226,7 +228,7 @@ final class RemoteFileCacheTests: XCTestCase {
         let copy = try await RemoteFileCache.shared.localCopy(of: target, session: session)
 
         let watcher = RemoteEditWatcher()
-        watcher.makeProgress = { _, _ in nil }
+        watcher.makeProgress = { _ in nil }
         watcher.complain = { _, _ in }
         watcher.askToSend = { _, _ in true }
         watcher.watch(localPath: copy, item: target, session: session)

@@ -7,6 +7,7 @@
 #import <Security/Security.h>
 #include "fcxl/filesystem/ntfs_writer.h"
 #include <sys/stat.h>
+#include <exception>
 
 // Keychain coordinates for the optional saved admin password. MUST match the
 // Swift side (NTFSPasswordStore).
@@ -17,6 +18,19 @@ static NSError* makeError(const std::string& msg) {
     return [NSError errorWithDomain:@"FCXLNTFSBridge"
                                code:-1
                            userInfo:@{NSLocalizedDescriptionKey: @(msg.c_str())}];
+}
+
+/// Runs a call into the core. An exception must not leave the bridge: Swift does not catch it,
+/// and the program would end with the volume open and unmounted.
+template <typename Work>
+static fcxl::NtfsResult guarded(Work work) {
+    try {
+        return work();
+    } catch (const std::exception& e) {
+        return {false, e.what()};
+    } catch (...) {
+        return {false, "Unknown error"};
+    }
 }
 
 /// Reads the admin password the user optionally saved in the Keychain, or nil.
@@ -260,7 +274,7 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
     }
 
     // Step 2: Open via libntfs-3g (device is now accessible)
-    auto result = _writer.open_volume(devicePath.UTF8String, mountPoint.UTF8String);
+    auto result = guarded([&] { return _writer.open_volume(devicePath.UTF8String, mountPoint.UTF8String); });
     if (!result.success) {
         [self restoreVolumeIgnoringError];
         if (error) *error = makeError(result.error);
@@ -271,7 +285,7 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
 
 - (BOOL)closeVolumeWithError:(NSError**)error {
     // Step 1: Close libntfs-3g
-    auto result = _writer.close_volume();
+    auto result = guarded([&] { return _writer.close_volume(); });
 
     // Step 2: Re-mount (always try, even if close failed)
     [self restoreVolumeIgnoringError];
@@ -304,6 +318,7 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
 
 - (BOOL)copyFileFrom:(NSString*)srcPath
                    to:(NSString*)dstRelPath
+              replace:(BOOL)replace
              progress:(nullable void(^)(int64_t, int64_t, NSString*))progress
                cancel:(nullable BOOL(^)(void))cancel
                 error:(NSError**)error {
@@ -326,8 +341,10 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
         };
     }
 
-    auto result = _writer.copy_file(srcPath.UTF8String, dstRelPath.UTF8String,
-                                     progressCB, cancelCB);
+    auto result = guarded([&] {
+        return _writer.copy_file(srcPath.UTF8String, dstRelPath.UTF8String,
+                                 progressCB, cancelCB, replace == YES);
+    });
     if (!result.success) {
         if (error) *error = makeError(result.error);
         return NO;
@@ -336,7 +353,7 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
 }
 
 - (BOOL)mkdirAtPath:(NSString*)relPath error:(NSError**)error {
-    auto result = _writer.mkdir(relPath.UTF8String);
+    auto result = guarded([&] { return _writer.mkdir(relPath.UTF8String); });
     if (!result.success) {
         if (error) *error = makeError(result.error);
         return NO;
@@ -346,6 +363,7 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
 
 - (BOOL)copyTreeFrom:(NSString*)srcDir
                    to:(NSString*)dstRelDir
+              replace:(BOOL)replace
              progress:(nullable void(^)(int64_t, int64_t, NSString*))progress
                cancel:(nullable BOOL(^)(void))cancel
                 error:(NSError**)error {
@@ -368,8 +386,10 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
         };
     }
 
-    auto result = _writer.copy_tree(srcDir.UTF8String, dstRelDir.UTF8String,
-                                     progressCB, cancelCB);
+    auto result = guarded([&] {
+        return _writer.copy_tree(srcDir.UTF8String, dstRelDir.UTF8String,
+                                 progressCB, cancelCB, replace == YES);
+    });
     if (!result.success) {
         if (error) *error = makeError(result.error);
         return NO;
@@ -378,7 +398,7 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
 }
 
 - (BOOL)removeAtPath:(NSString*)relPath error:(NSError**)error {
-    auto result = _writer.remove(relPath.UTF8String);
+    auto result = guarded([&] { return _writer.remove(relPath.UTF8String); });
     if (!result.success) {
         if (error) *error = makeError(result.error);
         return NO;
@@ -389,7 +409,7 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
 - (BOOL)renameAtPath:(NSString*)oldRelPath
               toPath:(NSString*)newRelPath
                error:(NSError**)error {
-    auto result = _writer.rename(oldRelPath.UTF8String, newRelPath.UTF8String);
+    auto result = guarded([&] { return _writer.rename(oldRelPath.UTF8String, newRelPath.UTF8String); });
     if (!result.success) {
         if (error) *error = makeError(result.error);
         return NO;
@@ -400,7 +420,7 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
 - (nullable NSArray<NSDictionary<NSString*, id>*>*)listDirectoryAtPath:(NSString*)relPath
                                                                  error:(NSError**)error {
     std::vector<fcxl::NtfsFileEntry> entries;
-    auto result = _writer.list_directory(relPath.UTF8String, entries);
+    auto result = guarded([&] { return _writer.list_directory(relPath.UTF8String, entries); });
     if (!result.success) {
         if (error) *error = makeError(result.error);
         return nil;
@@ -444,8 +464,9 @@ static BOOL runPrivilegedStep(NSArray<NSString*>* commandLine,
         };
     }
 
-    auto result = _writer.read_file(relPath.UTF8String, localDestPath.UTF8String,
-                                     progressCB, cancelCB);
+    auto result = guarded([&] {
+        return _writer.read_file(relPath.UTF8String, localDestPath.UTF8String, progressCB, cancelCB);
+    });
     if (!result.success) {
         if (error) *error = makeError(result.error);
         return NO;

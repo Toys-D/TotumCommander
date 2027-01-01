@@ -457,6 +457,7 @@ auto make_archive_modify_progress_callback(
 - (BOOL)addFilesToArchive:(NSString *)archivePath
                     files:(NSArray<NSString *> *)filePaths
                  basePath:(NSString *)basePath
+                 password:(NSString *)password
          progressCallback:(FCXLArchiveCreateProgressCallback)progressCallback
                     error:(NSError **)error {
     FCXLInvalidateArchiveListing();
@@ -493,7 +494,8 @@ auto make_archive_modify_progress_callback(
         paths,
         base,
         nullptr,
-        std::move(core_progress)
+        std::move(core_progress),
+        password != nil ? std::string(password.UTF8String) : std::string()
     );
     return assign_void_result(result, error);
 }

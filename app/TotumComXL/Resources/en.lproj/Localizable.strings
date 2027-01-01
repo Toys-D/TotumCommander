@@ -514,6 +514,7 @@
 "conflict.cancel" = "Cancel";
 "conflict.makeCopy" = "Create copy";
 "conflict.message" = "A file with this name already exists at the destination.";
+"conflict.messageFolder" = "One is a file, the other is a folder with the same name. Replace isn’t possible: the folder would be erased with everything in it.";
 "conflict.sourceNew" = "Source (new):";
 "conflict.destinationExisting" = "Destination (existing):";
 "conflict.hint.newer" = "newer";
@@ -579,6 +580,7 @@
 "error.archivePrepareEdit" = "Failed to prepare archive file for editing";
 "error.archivePathUnknown" = "Failed to determine archive path";
 "error.destinationOccupied" = "Destination path is occupied by file: %@";
+"error.archiveInsideSource" = "The archive “%@” is inside “%@”, which you asked to remove afterwards: the archive would go with it. Choose another folder for the archive, or keep the source files.";
 "error.copyIntoSelf" = "Cannot copy folder \"%@\" into itself";
 "error.deletedWithErrors" = "Deleted with errors";
 "error.deletedWithErrorsMessage" = "Succeeded: %d of %d\n\nFailed:\n%@";
@@ -781,6 +783,7 @@
 "editor.save.tooltip" = "Save (Cmd+S)";
 "editor.rtf.bold" = "Bold";
 "editor.rtf.italic" = "Italic";
+"editor.rtf.readOnly" = "Read only: the document has pictures, headers or footers, footnotes, comments or tracked changes. This editor cannot save them. Edit the document in Word or LibreOffice.";
 "editor.rtf.underline" = "Underline";
 "editor.archiveUpdate.title" = "Update archive?";
 "editor.archiveUpdate.message" = "the file was edited — write the changes back into the archive?";
@@ -874,7 +877,9 @@
 "transfer.partialFailure" = "%d file(s) could not be copied, the rest were copied:";
 "copy.notCopiedOne" = "Not copied: “%@” — %@";
 "copy.notCopiedMany" = "%d items were not copied. The first: “%@” — %@";
+"move.sourceChanged" = "“%@” changed while it was being moved, so it stays where it was. Try again once nothing is writing to it.";
 "move.sourceNotRemoved" = "The copy is in place, but the source was not fully removed: %@";
+"move.sourceGrew" = "“%@” was moved, but something new was written into it meanwhile. Those files were left where they were — move them separately.";
 "replace.keptOriginal" = "Could not replace; the existing item was left in place: %@";
 "replace.oldNotRemoved" = "Replaced, but the previous “%1$@” was not fully removed — what is left of it is named “%2$@”: %3$@";
 "replace.oldLeftAside" = "Could not replace; the previous “%1$@” is now named “%2$@”: %3$@";
@@ -1088,6 +1093,10 @@
 "network.error.permissionDenied" = "Permission denied: %@";
 "network.error.transferFailed" = "Transfer failed: %@";
 "network.error.transferCancelled" = "Transfer cancelled";
+"network.error.localDisk" = "Cannot write the file to the disk: %@";
+"network.error.truncated" = "the file did not arrive whole: %@ of %@. Check that there is enough space on the disk.";
+"network.error.sourceChanged" = "the file changed while it was being transferred in parts. Start the transfer again.";
+"network.move.leftOnServer" = "These items stay on the server because the move did not take them: they appeared or changed while it was running.\n\n%@";
 "network.error.resumeRefused" = "The server cannot continue an interrupted transfer; the file has to be sent again from the start: %@";
 "transfer.trouble.stalled" = "No data for a few seconds: the server is silent or rate-limiting. Waiting…";
 "transfer.trouble.waiting" = "No connection. Next attempt in %d s (%d of %d)";
@@ -2018,6 +2027,7 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 "join.deleteParts.hintUnverified" = "Without a checksum there is no way to prove the result is complete. The parts go to the Trash and can be put back, but check the joined file opens before emptying it.";
 "join.partsTrashed" = "The parts and the checksum file were moved to the Trash.";
 "join.partsKept" = "The parts were NOT deleted — right now they are the only intact copy.";
+"join.oldKept" = "The old file was left as it was.";
 "context.revealInFinder" = "Show in Finder";
 "context.tags" = "Tags";
 "context.tags.clear" = "Clear tags";
@@ -2064,6 +2074,8 @@ Example: find «IMG», replace with «Photo» → «IMG_1.jpg» becomes «Photo_
 /* Permanent delete (Shift+Del) */
 "delete.permanent.title" = "Delete permanently";
 "delete.noTrash.warning" = "This disk has no Trash: the items will be erased at once. There will be no way to get them back.";
+"delete.server.warning" = "These items are on a server and will not go to the Mac's Trash. The app will not be able to bring them back.";
+"delete.archive.warning" = "These items will be erased from the archive itself, without going to the Trash. There will be no way to get them back.";
 "delete.permanent.warning" = "These items will be erased without going to the Trash. There will be no way to get them back.";
 "delete.permanent.confirm" = "Erase forever";
 
@@ -2495,6 +2507,7 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "ocr.dialog.textLayer" = "the document's own text";
 "ocr.dialog.save" = "Save .txt beside";
 "ocr.dialog.saved" = "Files saved: %d";
+"ocr.dialog.saveFailed" = "Could not save: %@";
 "ocr.dialog.copied" = "Copied to the clipboard";
 "search.readPictures" = "Read pictures too (recognition)";
 "search.readPictures.hint" = "macOS recognises the text in pictures, scans and PDFs: up to %d files per search, listed last.";
@@ -2670,6 +2683,7 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "viewer.image.copySuffix" = "edited";
 "viewer.image.replaceTitle" = "Replace the original?";
 "viewer.image.replaceMessage" = "“%@” will be written over with the edits. There is no way back to the old one. If in doubt, save a copy beside it.";
+"viewer.image.severalPictures" = "\"%@\" holds several pages or frames, and the edit applies only to the first one. Replacing the file would erase the rest, so it was left as it is. Save the edit as a copy — the copy will hold this one picture.";
 "viewer.image.replaceConfirm" = "Replace";
 "viewer.image.resize" = "Resize";
 "viewer.image.resizeTitle" = "Resize";
@@ -2716,6 +2730,10 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "convert.subfolder.default" = "Converted";
 "convert.error.unreadable" = "“%@” could not be read as a picture.";
 "convert.error.unwritable" = "“%@” could not be written.";
+"convert.error.several" = "“%@” holds several pictures, and replacing the file with one of them would lose the rest. Choose another place for the result.";
+"convert.error.cannotWrite" = "“%@”: macOS cannot write pictures in this format. Choose another format from the list.";
+"convert.error.tooLarge" = "“%@” was left as it was: all its pages would not fit into this computer’s memory.";
+"convert.error.losesColours" = "“%@”: this would leave the picture poorer than the original — its colour depth, CMYK or brighter-than-white light would be lost. The original was not replaced; save the result to another place.";
 "convert.error.nothing" = "Nothing would change with these settings.";
 "convert.title" = "Convert the images";
 "convert.subtitle" = "%d picture(s) chosen. Below is what will be done to each.";
@@ -3058,7 +3076,7 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 
 /* Edits in a file opened from the cloud */
 "remoteEdit.changed.title" = "File changed";
-"remoteEdit.changed.message" = "\"%1$@\" has changed. Send the changes back to \"%2$@\"?\n\nIf you don't, the edits stay in a temporary copy and are lost when you disconnect.";
+"remoteEdit.changed.message" = "\"%1$@\" has changed. Send the changes back to \"%2$@\"?\n\nIf you don't, the edits stay in a temporary copy. You will be asked about them again before disconnecting.";
 "remoteEdit.send" = "Send";
 "remoteEdit.keepLocal" = "Don't send";
 "remoteEdit.uploading" = "Sending: %@";
@@ -3066,6 +3084,16 @@ Totum Commander can take its F-keys back while it is in front — that needs the
 "remoteEdit.exit.title" = "Changes not sent";
 "remoteEdit.exit.message" = "These changed files have not been sent to the storage yet:\n%@\n\nDisconnecting without sending loses those edits.";
 "remoteEdit.exit.send" = "Send and disconnect";
+"remoteEdit.quit.message" = "The edits in these files have not gone back to where they belong — the storage or the archive:\n%@\n\nIf you quit without sending, these edits are lost.";
+"remoteEdit.quit.send" = "Send and Quit";
+"remoteEdit.quit.discard" = "Quit Without Sending";
+"remoteEdit.archive.message" = "\"%1$@\" was opened from an archive and has changed. Write the changes to the archive \"%2$@\"?\n\nIf you don't, the edits stay in a temporary copy. You will be asked about them again before quitting.";
+"remoteEdit.archive.send" = "Write";
+"remoteEdit.archive.keep" = "Don't Write";
+"remoteEdit.rescued.title" = "Edits Saved on the Mac";
+"remoteEdit.rescued.message" = "These edits could not go back to where they belong:\n%1$@\n\nThey are in the folder:\n%2$@";
+"remoteEdit.rescued.folder" = "Unsent Edits";
+"remoteEdit.rescued.failed" = "The edits could not be saved on the Mac. They are still in the temporary copy: %@";
 "remoteEdit.exit.discard" = "Disconnect without sending";
 
 /* Tunnel: folders and operations */

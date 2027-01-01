@@ -1,4 +1,6 @@
 #include "fcxl/network/ftp_client.h"
+
+#include "local_file_sink.h"
 #include <curl/curl.h>
 #include <fstream>
 #include <sstream>
@@ -61,9 +63,9 @@ static size_t control_reply_cb(char* ptr, size_t size, size_t nmemb, void* ud) {
     return bytes;
 }
 
+/// Меньше, чем дали, — знак для curl, что писать некуда: передача тут же останавливается.
 static size_t write_file_cb(char* ptr, size_t size, size_t nmemb, void* ud) {
-    static_cast<std::ofstream*>(ud)->write(ptr, static_cast<std::streamsize>(size * nmemb));
-    return size * nmemb;
+    return static_cast<LocalFileSink*>(ud)->write(ptr, size * nmemb) ? size * nmemb : 0;
 }
 
 static size_t read_file_cb(char* buf, size_t size, size_t nmemb, void* ud) {
@@ -655,10 +657,8 @@ auto FtpClient::download(std::string_view remote, std::string_view local,
     if (resume_from < 0) resume_from = 0;
     // Continuing keeps what is already on disk and writes after it; starting over truncates,
     // so leftovers from an abandoned attempt can never end up as the head of a new file.
-    std::ofstream file(std::string(local),
-                       resume_from > 0 ? (std::ios::binary | std::ios::app)
-                                       : (std::ios::binary | std::ios::trunc));
-    if (!file)
+    LocalFileSink file{std::string(local), resume_from};
+    if (!file.is_open())
         return common::Error::make(common::ErrorCode::IOError, "Cannot open " + std::string(local));
 
     curl_easy_setopt(impl_->curl, CURLOPT_URL, make_url(remote).c_str());
@@ -685,8 +685,10 @@ auto FtpClient::download(std::string_view remote, std::string_view local,
     }
 
     CURLcode res = curl_easy_perform(impl_->curl);
-    file.close();
+    auto saved = file.close();
 
+    // Диск отказал — причина в нём, а не в связи: curl об этом знает только «писать не дали».
+    if (!saved && !pd.cancelled) return saved;
     if (res != CURLE_OK) {
         if (pd.cancelled) return common::Error::make(common::ErrorCode::Cancelled, "Cancelled");
         if (is_transport_dead(res)) impl_->connected = false;

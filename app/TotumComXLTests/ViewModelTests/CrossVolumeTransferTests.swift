@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import TotumComXLApp
 
@@ -12,6 +13,7 @@ final class CrossVolumeTransferTests: XCTestCase {
 
     override class func setUp() {
         super.setUp()
+        _ = NSApplication.shared
         volume = try? TestDiskImage(megabytes: 16)
     }
 
@@ -107,6 +109,182 @@ final class CrossVolumeTransferTests: XCTestCase {
         XCTAssertTrue(exists(folder + "/locked.txt"), "неудаляемый файл источника на месте")
     }
 
+    // MARK: - Источник меняется, пока переносится
+
+    /// Дописать к источнику, как только его прежнее содержимое целиком легло на другой диск:
+    /// этот кусок в копию уже не попадёт. Зовётся изнутри копирования.
+    private func appendOnceCopied(_ path: String, size: Int) -> () -> Bool {
+        var done = false
+        let target = target!
+        return {
+            guard !done else { return false }
+            let sizes = (FileManager.default.subpaths(atPath: target) ?? []).map {
+                (try? FileManager.default.attributesOfItem(atPath: target + "/" + $0))?[.size] as? Int ?? 0
+            }
+            guard sizes.contains(size) else { return false }
+            done = true
+            if let handle = FileHandle(forWritingAtPath: path) {
+                handle.seekToEndOfFile(); handle.write(Data("хвост".utf8)); try? handle.close()
+            }
+            return false
+        }
+    }
+
+    private let half = Data(repeating: 65, count: 3_000_000)
+    private var whole: Data { half + Data("хвост".utf8) }
+
+    private func leftovers() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: target).sorted()
+    }
+
+    func test_дописанныйПриПереносеФайлОстаётсяНаМесте() throws {
+        let file = source + "/фильм.mp4"
+        let roads: [(String, (@escaping () -> Bool) throws -> Void)] = [
+            ("move", { try DarwinFileOperations.move(from: file, to: self.target + "/фильм.mp4", shouldCancel: $0) }),
+            ("moveWhole", { try DarwinFileOperations.moveWhole(from: file, to: self.target + "/фильм.mp4", shouldCancel: $0) }),
+        ]
+        for (name, road) in roads {
+            try half.write(to: URL(fileURLWithPath: file))
+            XCTAssertThrowsError(try road(appendOnceCopied(file, size: half.count)), name) {
+                XCTAssertTrue(DarwinFileOperations.isSourceChanged($0), name)
+            }
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file)), whole, name)
+            XCTAssertEqual(try leftovers(), [], "\(name): неполной копии не осталось")
+        }
+    }
+
+    /// Между последней сверкой и удалением источника проходит время: сохранённое в папку в этот
+    /// миг в копию не попало. Удаляется только то, что видела сверка; новое и изменённое остаётся.
+    func test_послеСверкиУдаляетсяТолькоУвиденное() throws {
+        let folder = try makeTree(["a.txt": "альфа", "вложено/b.txt": "бета", "вложено/c.txt": "гамма",
+                                   "пусто/.DS_Store": "вид"])
+        let seen = try XCTUnwrap(DarwinFileOperations.TreeListing.of(folder))
+        // После сверки: новый файл, новая папка, изменённый файл.
+        try Data("новое".utf8).write(to: URL(fileURLWithPath: folder + "/вложено/новый.txt"))
+        try FileManager.default.createDirectory(atPath: folder + "/свежая", withIntermediateDirectories: true)
+        try Data("гамма и ещё".utf8).write(to: URL(fileURLWithPath: folder + "/вложено/c.txt"))
+
+        XCTAssertThrowsError(try DarwinFileOperations.removeMovedSource(folder, seen: seen)) {
+            XCTAssertTrue(DarwinFileOperations.isSourceChanged($0), "\($0)")
+        }
+        XCTAssertEqual(read(folder + "/вложено/новый.txt"), "новое")
+        XCTAssertEqual(read(folder + "/вложено/c.txt"), "гамма и ещё")
+        XCTAssertTrue(exists(folder + "/свежая"))
+        XCTAssertFalse(exists(folder + "/a.txt"), "увиденное удалено")
+        XCTAssertFalse(exists(folder + "/вложено/b.txt"))
+        XCTAssertFalse(exists(folder + "/пусто"), "папка с одной заметкой Finder уходит")
+    }
+
+    /// Ничего не менялось — источник уходит целиком, и это не ошибка.
+    func test_послеСверкиНетронутыйИсточникУходитЦеликом() throws {
+        let folder = try makeTree(["a.txt": "альфа", "вложено/b.txt": "бета", "вложено/.DS_Store": "вид"])
+        try FileManager.default.createSymbolicLink(atPath: folder + "/ссылка", withDestinationPath: "нет-такого")
+        let seen = try XCTUnwrap(DarwinFileOperations.TreeListing.of(folder))
+        XCTAssertNoThrow(try DarwinFileOperations.removeMovedSource(folder, seen: seen))
+        XCTAssertFalse(exists(folder))
+
+        let file = source + "/один.txt"
+        try Data("один".utf8).write(to: URL(fileURLWithPath: file))
+        let one = try XCTUnwrap(DarwinFileOperations.TreeListing.of(file))
+        try Data("один, дописан".utf8).write(to: URL(fileURLWithPath: file))
+        XCTAssertThrowsError(try DarwinFileOperations.removeMovedSource(file, seen: one))
+        XCTAssertEqual(read(file), "один, дописан", "изменённый после сверки файл остаётся")
+        // Источник пропал, а на его месте завели другое: его не видели — не трогается.
+        XCTAssertThrowsError(try DarwinFileOperations.removeMovedSource(file, seen: nil))
+        XCTAssertTrue(exists(file))
+    }
+
+    /// Пока папка переносится, на её месте завели такую же и положили в неё своё. Откат
+    /// убирает только то, что принёс сам перенос.
+    func test_чужоеНаМестеНазначенияПереживаетОткат() throws {
+        let folder = source + "/сериал", place = target + "/сериал"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try half.write(to: URL(fileURLWithPath: folder + "/серия.mkv"))
+        let append = appendOnceCopied(folder + "/серия.mkv", size: half.count)
+        var isPut = false
+        let hook: () -> Bool = {
+            _ = append()
+            let grown = (try? FileManager.default.attributesOfItem(atPath: folder + "/серия.mkv"))?[.size] as? Int
+            if !isPut, grown == self.whole.count {
+                isPut = true
+                try? FileManager.default.createDirectory(atPath: place, withIntermediateDirectories: true)
+                try? Data("чужое".utf8).write(to: URL(fileURLWithPath: place + "/фото.jpg"))
+            }
+            return false
+        }
+        XCTAssertThrowsError(try DarwinFileOperations.move(from: folder, to: place, shouldCancel: hook)) {
+            XCTAssertTrue(DarwinFileOperations.isSourceChanged($0), "\($0)")
+        }
+        XCTAssertTrue(isPut)
+        XCTAssertEqual(read(place + "/фото.jpg"), "чужое")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: folder + "/серия.mkv")), whole)
+        XCTAssertEqual(try leftovers(), ["сериал"], "черновика не осталось")
+    }
+
+    /// То же без изменений в источнике: имя заняли — перенос отказывается, а не вливается в чужое.
+    func test_занятоеВоВремяПереносаИмяНеТрогается() throws {
+        let folder = source + "/сериал", place = target + "/сериал"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try half.write(to: URL(fileURLWithPath: folder + "/серия.mkv"))
+        var isPut = false
+        let hook: () -> Bool = {
+            if !isPut {
+                isPut = true
+                try? FileManager.default.createDirectory(atPath: place, withIntermediateDirectories: true)
+                try? Data("чужое".utf8).write(to: URL(fileURLWithPath: place + "/фото.jpg"))
+            }
+            return false
+        }
+        XCTAssertThrowsError(try DarwinFileOperations.move(from: folder, to: place, shouldCancel: hook))
+        XCTAssertTrue(isPut)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: place), ["фото.jpg"])
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: folder + "/серия.mkv")), half)
+        XCTAssertEqual(try leftovers(), ["сериал"])
+    }
+
+    func test_дописанныйПриПереносеФайлНеЗаменяетСтарый() throws {
+        let file = source + "/фильм.mp4", old = target + "/фильм.mp4"
+        try half.write(to: URL(fileURLWithPath: file))
+        try Data("прежний".utf8).write(to: URL(fileURLWithPath: old))
+        XCTAssertThrowsError(try DarwinFileOperations.replace(
+            from: file, to: old, move: true, shouldCancel: appendOnceCopied(file, size: half.count))) {
+            XCTAssertTrue(DarwinFileOperations.isSourceChanged($0))
+        }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file)), whole)
+        XCTAssertEqual(read(old), "прежний")
+        XCTAssertEqual(try leftovers(), ["фильм.mp4"])
+    }
+
+    /// Та же беда дорогой всей операции: ошибку узнаёт и автоматика, чтобы вернуться к файлу позже.
+    @MainActor
+    func test_папкаВКоторуюПишутОстаётсяНаМесте() async throws {
+        final class Reporter: OperationProgressReporter, @unchecked Sendable {
+            let hook: () -> Bool
+            init(_ hook: @escaping () -> Bool) { self.hook = hook }
+            nonisolated var isCancelled: Bool { hook() }
+            nonisolated var isPaused: Bool { false }
+            nonisolated var isSentToQueue: Bool { false }
+            nonisolated var announcesCompletion: Bool { false }
+            @MainActor func update(currentFile: String, progress: Double, bytesDone: Int64, bytesTotal: Int64,
+                                   filesDone: Int, filesTotal: Int) {}
+            @MainActor func close() {}
+        }
+        let folder = source + "/Сезон"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try half.write(to: URL(fileURLWithPath: folder + "/серия.mkv"))
+        let ops = FileOperationsService(bridgeService: CoreBridgeService())
+        do {
+            try await ops.moveItems([try XCTUnwrap(FileItem.fromPath(folder))], to: target,
+                                    reporter: Reporter(appendOnceCopied(folder + "/серия.mkv", size: half.count)),
+                                    onConflict: { _ in .cancel })
+            XCTFail("перенос должен сказать, что папка изменилась")
+        } catch {
+            XCTAssertTrue(DarwinFileOperations.isSourceChanged(error), "\(error)")
+        }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: folder + "/серия.mkv")), whole)
+        XCTAssertEqual(try leftovers(), [])
+    }
+
     // MARK: - Только чтение
 
     func test_папкаСПодпапкойТолькоЧтениеКопируетсяЦеликом() throws {
@@ -170,6 +348,44 @@ final class CrossVolumeTransferTests: XCTestCase {
             XCTAssertEqual(read(destination + "/ro/c.txt"), "гамма", fileSystem)
             XCTAssertTrue(DarwinFileOperations.rawStat(destination + "/пусто").isDir, fileSystem)
             Self.unlock(destination)
+            checked += 1
+        }
+        if checked == 0 { throw XCTSkip("ни один образ не подключился") }
+    }
+
+    /// Перенос на флешку идёт той же дорогой — под скрытым именем и переименованием «без
+    /// замены», которого FAT не умеет: там оно проверяется самим.
+    func test_переносНаФлешкуПриходитЦеликом() throws {
+        var checked = 0
+        for fileSystem in ["ExFAT", "MS-DOS FAT32"] {
+            guard let disk = try? TestDiskImage(megabytes: 40, fileSystem: fileSystem) else { continue }
+            defer { disk.detach() }
+            let folder = try makeTree(["a.txt": "альфа", "вложено/b.txt": "бета"])
+            XCTAssertEqual(setxattr(folder, "com.fcxl.test", "метка", 10, 0, 0), 0)
+            let destination = disk.mountPoint + "/Папка"
+            XCTAssertNoThrow(try DarwinFileOperations.move(
+                from: folder, to: destination, shouldCancel: { false }), fileSystem)
+            XCTAssertEqual(read(destination + "/a.txt"), "альфа", fileSystem)
+            XCTAssertEqual(read(destination + "/вложено/b.txt"), "бета", fileSystem)
+            XCTAssertFalse(exists(folder), fileSystem)
+
+            let file = source + "/один.txt"
+            try Data("один".utf8).write(to: URL(fileURLWithPath: file))
+            XCTAssertNoThrow(try DarwinFileOperations.move(
+                from: file, to: disk.mountPoint + "/один.txt", shouldCancel: { false }), fileSystem)
+            XCTAssertEqual(read(disk.mountPoint + "/один.txt"), "один", fileSystem)
+            XCTAssertFalse(exists(file), fileSystem)
+            // Занятое имя остаётся как было, и переносимое — на своём месте.
+            try Data("новый".utf8).write(to: URL(fileURLWithPath: file))
+            XCTAssertThrowsError(try DarwinFileOperations.move(
+                from: file, to: disk.mountPoint + "/один.txt", shouldCancel: { false }), fileSystem)
+            XCTAssertEqual(read(disk.mountPoint + "/один.txt"), "один", fileSystem)
+            XCTAssertEqual(read(file), "новый", fileSystem)
+            try FileManager.default.removeItem(atPath: file)
+
+            let left = try FileManager.default.contentsOfDirectory(atPath: disk.mountPoint)
+                .filter { $0.contains(DarwinFileOperations.stagingPrefix) }
+            XCTAssertEqual(left, [], "\(fileSystem): черновиков не осталось")
             checked += 1
         }
         if checked == 0 { throw XCTSkip("ни один образ не подключился") }

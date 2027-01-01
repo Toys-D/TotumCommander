@@ -1,8 +1,11 @@
 #include "fcxl/tools/file_splitter.h"
 
+#include <unistd.h>
+
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
@@ -125,7 +128,25 @@ auto FileSplitter::join(const std::vector<std::string>& parts,
     uint64_t done = 0;
 
     const std::string out_path(output_path);
-    FILE* dst = std::fopen(out_path.c_str(), "wb");
+    const auto taken = [&out_path] {
+        std::error_code ec;
+        return std::filesystem::exists(std::filesystem::symlink_status(out_path, ec));
+    };
+    const auto already_exists = [&out_path] {
+        return common::Error::make(common::ErrorCode::AlreadyExists,
+                                   "A file with this name already exists", out_path);
+    };
+    // The name next to the parts is the original's own: after a split into the same folder the
+    // file usually still lies there, and has been worked on since.
+    if (taken()) return already_exists();
+
+    // Assembled under a hidden name and given the real one when whole: whatever stops the join
+    // leaves neither a stump nor a hole where a file was.
+    const std::filesystem::path target(out_path);
+    const std::string draft =
+        (target.parent_path() /
+         (".fcxl-join-" + std::to_string(::getpid()) + "-" + std::to_string(arc4random()))).string();
+    FILE* dst = std::fopen(draft.c_str(), "wbx");
     if (dst == nullptr) {
         return common::Error::make(common::ErrorCode::IOError,
                                    "Cannot create output file", out_path);
@@ -137,6 +158,7 @@ auto FileSplitter::join(const std::vector<std::string>& parts,
         FILE* src = std::fopen(part_path.c_str(), "rb");
         if (src == nullptr) {
             std::fclose(dst);
+            discard({draft});
             return common::Error::make(common::ErrorCode::NotFound,
                                        "Cannot open part file", part_path);
         }
@@ -146,7 +168,7 @@ auto FileSplitter::join(const std::vector<std::string>& parts,
             if (std::fwrite(buffer.data(), 1, read, dst) != read) {
                 std::fclose(src);
                 std::fclose(dst);
-                discard({out_path});
+                discard({draft});
                 return common::Error::make(common::ErrorCode::DiskFull,
                                            "Cannot write output file", out_path);
             }
@@ -154,8 +176,7 @@ auto FileSplitter::join(const std::vector<std::string>& parts,
             if (progress && progress(done, total)) {
                 std::fclose(src);
                 std::fclose(dst);
-                // A half-joined file is worse than none: it looks complete to the eye.
-                discard({out_path});
+                discard({draft});
                 return common::Error::make(common::ErrorCode::Cancelled, "Join cancelled");
             }
         }
@@ -163,7 +184,28 @@ auto FileSplitter::join(const std::vector<std::string>& parts,
         std::fclose(src);
     }
 
-    std::fclose(dst);
+    // The last buffer goes to the disk here: a full disk may show up only now.
+    if (std::fclose(dst) != 0) {
+        discard({draft});
+        return common::Error::make(common::ErrorCode::DiskFull,
+                                   "Cannot write output file", out_path);
+    }
+
+    // RENAME_EXCL: a file that appeared meanwhile is not written over. Where the volume cannot
+    // (exFAT, some network shares), ask and rename.
+    if (::renamex_np(draft.c_str(), out_path.c_str(), RENAME_EXCL) != 0) {
+        const int reason = errno;
+        const bool unsupported = reason == ENOTSUP || reason == EINVAL || reason == ENOSYS;
+        if (reason == EEXIST || (unsupported && taken())) {
+            discard({draft});
+            return already_exists();
+        }
+        if (!unsupported || std::rename(draft.c_str(), out_path.c_str()) != 0) {
+            discard({draft});
+            return common::Error::make(common::ErrorCode::IOError,
+                                       "Cannot name the joined file", out_path);
+        }
+    }
     if (progress) progress(total, total);
     return common::Result<void>();
 }

@@ -153,7 +153,7 @@ final class FolderRuleWatcher {
     private func scan() async {
         guard !scanning else { rescanWanted = true; return }
         scanning = true
-        var unsettled = false
+        var unsettled = false, busy = false
         for folder in folders {
             // Чтение папки — не на главном потоке: в «Загрузках» тысячи файлов, а пока что-то
             // качается, разбор идёт каждую секунду — панель не должна от этого подтормаживать.
@@ -164,24 +164,56 @@ final class FolderRuleWatcher {
                 return (listing, ids)
             }.value
             let now = Date()
+            let planned = rules
             let steps = FolderRuleWatch.automaticPlan(items: listing.items, rules: rules, folder: folder,
                                                       seen: seen, fileIDs: ids, now: now, tags: listing.tags)
-            let byPath = Dictionary(listing.items.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
-            // Ещё пишется — подождать: возьмём, когда размер и дата постоят спокойно.
-            let ready = steps.filter { step in
-                guard let item = byPath[step.source] else { return false }
-                let settled = tracker.isSettled(path: step.source, size: item.size,
-                                                modified: item.dateModified, now: now)
-                if !settled { unsettled = true }
-                return settled
+            // Ещё пишется — подождать: возьмём, когда всё постоит спокойно и никто не держит его
+            // открытым. У папки смотрится вся глубина — тоже не на главном потоке.
+            let states = await Task.detached(priority: .utility) {
+                steps.map { DarwinFileOperations.TreeState.of($0.source) }
+            }.value
+            let settled = zip(steps, states).compactMap { step, state -> RuleStep? in
+                guard let state else { return nil }
+                if tracker.isSettled(path: step.source, state: state, now: now) { return step }
+                unsettled = true
+                return nil
             }
+            guard !settled.isEmpty else { continue }
+            let (free, held) = await Task.detached(priority: .utility) { () -> ([RuleStep], Bool) in
+                // Недокачанное внутри папки разбудит журнал диска, когда получит своё имя.
+                let whole = settled.filter { !FolderRuleDisk.holdsPartial($0.source, now: now) }
+                guard !whole.isEmpty else { return ([], false) }
+                // Процессы обходятся один раз на всю папку, а не на каждый файл.
+                let open = FolderRuleDisk.openForWriting()
+                let free = whole.filter { !open.holds($0.source) }
+                return (free, free.count < whole.count)
+            }.value
+            if held { busy = true }
+            // Пока шли проверки, правила могли выключить, а файл — переименовать или подменить.
+            // Что уже не в силе, не исполняется; папка разбирается заново.
+            let ready = FolderRuleWatch.stillWanted(free, planned: planned, rules: rules, listed: ids)
+            if ready.count < free.count { unsettled = true }
             guard !ready.isEmpty else { continue }
-            let done = await FolderRuleRunner.run(ready, ops: ops, mode: .quiet)
+            // И перед каждым шагом ещё раз: пачка на внешний диск идёт минуты.
+            let done = await FolderRuleRunner.run(ready, ops: ops, mode: .quiet) { [weak self] step in
+                guard let self else { return false }
+                return !FolderRuleWatch.stillWanted([step], planned: planned, rules: self.rules,
+                                                    listed: ids).isEmpty
+            }
             // Взятое — один раз, удачно или нет: ошибка уже в журнале, а повтор каждую секунду
             // только забил бы его одной и той же строкой.
+            let taken = Set(done.outcomes.map(\.source))
+            let failed = Set(done.outcomes.filter { $0.error != nil }.map(\.source))
             for step in ready {
-                if let id = ids[step.source] { seen.insert(folder: folder, fileID: id) }
                 tracker.forget(step.source)
+                // Без строки — в файл писали прямо во время переноса: вернуться к нему ещё раз.
+                guard taken.contains(step.source) else { unsettled = true; continue }
+                // Не оказалось на месте — его унесли или переименовали в последний миг. Запомнить
+                // такой как разобранный нельзя: под новым именем он ещё придёт.
+                if failed.contains(step.source), FolderRuleWatch.fileID(path: step.source) != ids[step.source] {
+                    continue
+                }
+                if let id = ids[step.source] { seen.insert(folder: folder, fileID: id) }
             }
             // Распакованная папка пришла в эту же папку новой — её не разбирать.
             for outcome in done.outcomes where outcome.kind == .unpack && outcome.error == nil {
@@ -194,6 +226,10 @@ final class FolderRuleWatcher {
         if rescanWanted || unsettled {
             rescanWanted = false
             scheduleScan(after: 1)
+        } else if busy {
+            // Закрытие файла журнал диска не отмечает — заглядывать самим, но не каждую секунду:
+            // образ диска или база бывают открыты часами.
+            scheduleScan(after: 5)
         }
     }
 

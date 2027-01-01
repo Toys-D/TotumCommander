@@ -123,6 +123,23 @@ final class FolderRuleRunnerTests: XCTestCase {
         XCTAssertEqual(read("Картинки/есть.jpg"), "x")
     }
 
+    /// Пачка идёт долго: правило могли выключить посреди неё. Перед каждым шагом спрашивается,
+    /// в силе ли он ещё; отменённый не исполняется и строки в журнале не получает.
+    func test_шагПерепроверяетсяПрямоПередИсполнением() async {
+        let first = make("Загрузки/первый.jpg"), second = make("Загрузки/второй.jpg")
+        var asked: [String] = []
+        let result = await FolderRuleRunner.run(
+            [step(first, move(to: "Картинки")), step(second, move(to: "Картинки"))], ops: ops, mode: .quiet,
+            stillWanted: { step in
+                asked.append((step.source as NSString).lastPathComponent)
+                return asked.count == 1     // после первого шага правило выключили
+            })
+        XCTAssertEqual(asked, ["первый.jpg", "второй.jpg"])
+        XCTAssertEqual(result.outcomes.map { ($0.source as NSString).lastPathComponent }, ["первый.jpg"])
+        XCTAssertEqual(read("Картинки/первый.jpg"), "x")
+        XCTAssertEqual(read("Загрузки/второй.jpg"), "x", "второй остался на месте")
+    }
+
     func test_полкаВТихомРежимеНеВыполняется() async {
         let source = make("Загрузки/на полку.txt")
         var shelf = RuleAction(); shelf.kind = .shelf
